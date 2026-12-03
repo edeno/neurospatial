@@ -5492,8 +5492,11 @@ The recipes are:
 - `DIBA_BUZSAKI_2007`: first spikes, 500 cell-order permutations, and a
   correlation more extreme than 95% of the shuffles in either direction (a
   two-sided p below 0.10). At least 5 and at least 30% of the ≥ 5 Hz
-  template cells must be active. With both directions' templates, the
-  template on which the event is replay with more active cells is reported.
+  template cells must be active. With both directions' templates, the event
+  goes to the template on which it has enough active cells and the most of
+  them, then the larger |rho|, significant there or not: the paper assigns
+  an event "detected twice" to "the trajectory with the greater number of
+  participating cells, or else, the template with the stronger correlation".
 
 `compare_replay_methods(..., spike_times=)` puts rank-order and decoded
 methods in one table. A rank-order method scores each event's spikes from

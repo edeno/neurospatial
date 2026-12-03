@@ -1264,10 +1264,15 @@ class RankOrderMethod:
     template_choice : {"most_active"} or None
         With several templates (one rate-map set per running direction) and
         no ``template=``, which template is reported. ``"most_active"``
-        takes, among the templates on which the event is replay, the one
-        with the most active cells and then the larger ``|rho|`` (Diba &
-        Buzsáki 2007); without such a template, the same rule over all
-        templates. Each template draws its shuffles from its own random
+        takes, among the templates on which the event is a candidate (its
+        active template cells meet ``min_active_cells`` and
+        ``min_active_fraction``), the one with the most active cells and
+        then the larger ``|rho|``, whether or not it is significant there
+        (Diba & Buzsáki 2007: "If an event was detected twice ..., it was
+        assigned to the trajectory with the greater number of participating
+        cells, or else, the template with the stronger correlation");
+        without a candidate template, the same rule over all templates.
+        Each template draws its shuffles from its own random
         stream, derived from ``rng`` and the template's name, so results do
         not depend on the templates' order. None needs ``template=``.
     notes : tuple of str
@@ -3378,7 +3383,7 @@ def detect_rank_order_replay(
     ]
     if len(results) == 1:
         return results[0]
-    detected = [result for result in results if result.is_replay]
+    candidates = [result for result in results if all(result.criteria.values())]
 
     def strength(result: ReplayDetectionResult) -> tuple[float, float]:
         cells = result.values[  # noqa: PD011  # a dataclass field holding a mapping, not a DataFrame
@@ -3386,7 +3391,7 @@ def detect_rank_order_replay(
         ]  # a dataclass field holding a mapping, not a DataFrame
         return cells, abs(result.score) if np.isfinite(result.score) else -1.0
 
-    return max(detected or results, key=strength)
+    return max(candidates or results, key=strength)
 
 
 def _rank_order_verdict(
@@ -6202,9 +6207,9 @@ DIBA_BUZSAKI_2007 = RankOrderMethod(
         "field peaking at 5 Hz or more; the peak rule is applied, stability "
         "and single fields are left to the rate maps passed.",
         "Events were detected for each trajectory template; an event "
-        "detected on both was assigned to the one with more participating "
-        "cells, or else the stronger correlation: pass a mapping of both "
-        "templates' rate maps.",
+        "detected on both (a candidate on both, significant or not) was "
+        "assigned to the one with more participating cells, or else the "
+        "stronger correlation: pass a mapping of both templates' rate maps.",
         "Events are 300 ms windows, preceded by at least 60 ms of silence, "
         "in which at least 30% or 5 of a template's place cells fired, "
         "whichever was greater; the cell thresholds are applied, the "
