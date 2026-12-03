@@ -170,10 +170,12 @@ MIN_SPEED_2017 = 10.0
 IMMOBILE_SPEED = 3.0
 #: A corner stop starts when the animal comes within CORNER_ZONE of a corner,
 #: along the track, and ends when it was last that near before going
-#: CORNER_LEAVE away, cm. Our choice: the paper names no distance, and on the
-#: default day the samples below 3 cm/s near a corner lie within 20 cm of it;
-#: the head LED swings past 20 cm and back while the rat eats, which the
-#: second, wider bound does not count as leaving.
+#: CORNER_LEAVE away, cm. Our choice: the paper names no distance. Of the
+#: samples below 3 cm/s within 40 cm of a corner, 87% are within 20 cm of it on
+#: the default day and 73% on R2192-2014-09-17
+#: (scripts/reproductions/olafsdottir_2016/corner_stops.py); the head LED swings
+#: past 20 cm and back while the rat eats, which the second, wider bound does
+#: not count as leaving.
 CORNER_ZONE = 20.0
 CORNER_LEAVE = 40.0
 #: The paper's engaged periods: the first and last 5 s of a corner stop, s. A
@@ -292,8 +294,10 @@ WORKED_RESULT: dict[str, Any] = {
         ),
         "parameters": (
             "default session R2336-2015-11-01. Place cells: CA1 units with a "
-            "field of 20 cm or more above their mean track rate and a peak above "
-            "1 Hz in the outbound or inbound map (2 cm bins, 3 cm/s, Gaussian "
+            "field of 20 cm or more above their mean track rate (the paper: at "
+            "least 20 cm long; the bound at the mean rate is the 2017 paper's) "
+            "and a peak above 1 Hz in the outbound or inbound map (2 cm bins, "
+            "3 cm/s, Gaussian "
             "sigma 10 cm, ends and corners left out), mean rate 5 Hz or less: 52. "
             "Candidates: literature_methods.olafsdottir_2016 at ripple_detection "
             "0eddae64 on the rest alone at 1 kHz: 1,118. Judged by "
@@ -1624,12 +1628,16 @@ def load_session(
             inside = np.zeros(times.size, dtype=bool)
             for start, stop in stops:
                 inside |= (times >= start) & (times <= stop)
-            slow = float(np.nanmean(speed[inside] < IMMOBILE_SPEED))
+            known = np.isfinite(speed[inside])
+            slow = float(np.mean(speed[inside][known] < IMMOBILE_SPEED))
             notes.append(
-                f"At the corners the speed is below {IMMOBILE_SPEED:g} cm/s in "
-                f"{slow:.1%} of the stops' samples (compute_speed's defaults): "
-                "the head LED moves while the rat eats, and the 2017 paper's "
-                "events must stay below that speed."
+                f"At the corners the speed (compute_speed's defaults) is unknown "
+                f"in {1 - known.mean():.1%} of the stops' samples (the big LED "
+                f"not found at or next to them) and below {IMMOBILE_SPEED:g} cm/s in "
+                f"{slow:.1%} of the others: the head LED moves while the rat "
+                "eats. The 2017 paper's events must stay below that speed, and "
+                "ripple_detection leaves out an event with any sample of unknown "
+                "speed."
             )
     return Recording(
         **entry.identity(path_or_stream),

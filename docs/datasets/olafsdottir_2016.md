@@ -219,10 +219,13 @@ of 41.7%, from 31.7% to 51.7%.
 
 The route, on `R2336-2015-11-01`:
 
-- **Place cells**, the paper's rule: a CA1 unit with a field of 20 cm or more
-  above its mean rate on the track and a peak above 1 Hz, in the outbound or the
-  inbound map (2 cm bins, 3 cm/s, a Gaussian of sigma 10 cm, the last 10 cm of
-  each end and 5 cm around each corner left out). The paper excludes
+- **Place cells**: the paper asks that a cell's "firing field's peak firing
+  rate exceeded 1 Hz and was at least 20 cm long". It does not say what bounds
+  a field; here, as in the 2017 paper, a field is contiguous bins above the
+  cell's mean rate on the track. So a CA1 unit is a place cell with a field of
+  20 cm or more above its mean rate and a peak above 1 Hz, in the outbound or
+  the inbound map (2 cm bins, 3 cm/s, a Gaussian of sigma 10 cm, the last 10 cm
+  of each end and 5 cm around each corner left out). The paper excludes
   interneurons by "narrow waveforms and high firing rates" with no numbers; we
   chose a mean track rate above 5 Hz before the run. 52 of 56 CA1 units.
 - **Candidates**: `literature_methods.olafsdottir_2016` (place-cell multi-unit
@@ -270,10 +273,17 @@ the deposit's days.
 
 The loader gives what the analysis needs. `rec.epochs["corner_stops"]` holds
 each stay at a corner, from arriving within 20 cm of it (along the track) to
-the last sample that near before the rat is 40 cm away; the paper gives no
-distance, and on the default day the samples below 3 cm/s near a corner lie
-within 20 cm of it. `rec.params["corner_stop_direction"]` gives the run each stop
-arrived on. `rec.epochs["engaged"]` and `["disengaged"]` are the paper's
+the last sample that near before the rat is 40 cm away. The paper gives no
+distance. Of the samples below 3 cm/s within 40 cm of a corner, 87% are within
+20 cm of it on the default day and 73% on `R2192-2014-09-17`
+(`scripts/reproductions/olafsdottir_2016/corner_stops.py`).
+`rec.params["corner_stop_direction"]` gives the run each stop arrived on. The
+paper calls a reactivation congruent when its arm belongs to "the run the
+animal was carrying out at the time of the event"; here that is the run the rat
+arrived on. After most stops the rat goes on in that direction, but not
+always: 6 of the default day's 147 stops, and 7 of `R2192-2014-09-17`'s 91,
+end with the rat leaving on the side it came from (after one stop on each day
+the trial ends first). `rec.epochs["engaged"]` and `["disengaged"]` are the paper's
 sections: the first and last 5 s of a stop and the time between, a stop shorter
 than 10 s engaged throughout, and sections under 2 s left out.
 

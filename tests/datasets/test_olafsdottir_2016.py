@@ -836,7 +836,7 @@ def test_the_papers_code_against_the_preset(compared):
     ],
 )
 def test_days_matched_to_the_papers_sessions(session, n_ca1, n_place, paper_session):
-    """CA1 units bound the paper's place cells; place-cell order agrees within a rat."""
+    """A day holds at least as many CA1 units as its session's place cells."""
     from neurospatial.datasets import load
 
     day = load("olafsdottir_2016", session)
@@ -1289,7 +1289,7 @@ def test_a_deposit_file_zero_filled_loses_unsorted_spikes_only():
     Its SHA-256 is the registry's, so the deposit holds it so. The zeros
     begin on a 4,096-byte boundary and cut one spike in half: storage lost the
     bytes. Tetrode 4 is sorted in no trial of the day, so no unit loses
-    spikes; the marks of T4 stop 45,749 spikes early, which the watch-out says.
+    spikes; the marks of T4 stop 45,750 spikes early, which the watch-out says.
     """
     rec = _load_day("R2192-2014-10-01")
     assert rec.failed_checks == ()
