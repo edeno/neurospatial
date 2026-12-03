@@ -204,19 +204,30 @@
   which puts 35 of JS14's 72 units in the wrong area.
 - The W-maze is a track graph fitted to the run sessions' samples, with the
   three wells as regions; trials keep the file's start and end well,
-  outbound or inbound, and correct.
+  outbound or inbound, and correct. The trials conversion quotes the table's
+  column descriptions, which name well 1 the centre, well 2 the left and
+  well 3 the right.
 - Worked result, not met: the paper's per-visit counts at the reward wells,
   attempted on its six rats with `ripple_detection`'s `shin_2019` detector and
-  the `SHIN_2019` replay recipe. Over 1,488 visits we find 9.46 s of
-  immobility, 6.68 SWRs, 2.98 candidate events and 1.02 replay events per
-  visit, against the paper's 10.3 s, 7.3, 2.3 and 0.9, each within the mark
-  fixed before the run; 75.5% of visits hold two or more SWRs against 85.7%,
-  10.2 points apart against a mark of 10. The dataset's page lists what the
-  files lack (the infrared beam times, interneuron labels, the ripple
-  tetrodes) and the SWR counts measured without the detector's 15 ms minimum.
-- `SHIN_2019`'s notes give how the Jadhav lab's line-fit p-value changes its
-  verdicts on the same candidates: on JS14, 36 events are replay only for the
-  recipe and 15 only for the lab code.
+  the `SHIN_2019` replay recipe. Over 1,488 visits we find 11.51 s of
+  immobility, 7.93 SWRs and 1.29 replay events per visit, against the paper's
+  10.3 s, 7.3 and 0.9, and 87.0% of visits with two or more SWRs against
+  85.7%, each within the mark fixed before the run; candidate events are 3.69
+  per visit against 2.3, and 73.1% of visits hold two or more against 53.4%,
+  outside their marks. The first run met five of the six marks (75.5% of
+  visits with two or more SWRs failed); after it was seen, the visit was
+  corrected to one stay when the head LEDs swing out of the 15 cm circle and
+  back (116 visits had been 0 s), the 3 Hz place-cell peak is read before the
+  15 cm well cut, and the templates leave out SWR times, as the paper and the
+  lab's code do. The dataset's page lists what the files lack (the infrared
+  beam times, interneuron labels, the ripple tetrodes) and the SWR counts
+  measured without the detector's 15 ms minimum.
+- `SHIN_2019`'s notes give how the line fit of the Jadhav lab's sleep-replay
+  script (its sampling and p-value, run on the same candidates) changes the
+  verdicts: on JS14, 51 events are replay only for the recipe and 21 only
+  for the script. The differences come from its sampling and the random
+  draws; the recipe's +1 in the p-value changes no verdict at 1,500
+  shuffles.
 
 ### Environment: bin sequences, region subsets and the cost of smoothing
 

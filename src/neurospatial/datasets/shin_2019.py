@@ -112,9 +112,9 @@ __all__ = [
 ]
 
 #: The paper's per-visit counts of SWRs, candidate events and replay events,
-#: attempted on its six rats; five of the six conditions fixed before the run
-#: hold. The numbers are ``PER_VISIT``, recomputed by
-#: ``tests/datasets/test_shin_2019.py``.
+#: attempted on its six rats; four of the six conditions fixed before the run
+#: hold (five held before the analysis was corrected, see ``criterion``). The
+#: numbers are ``PER_VISIT``, recomputed by ``tests/datasets/test_shin_2019.py``.
 WORKED_RESULT: dict[str, Any] = {
     "status": "not possible yet",
     "level": None,
@@ -127,59 +127,73 @@ WORKED_RESULT: dict[str, Any] = {
     "parameters": None,
     "unmatched": (),
     "attempted": {
-        "value": 1.023,
+        "value": 1.287,
         "criterion": (
             "fixed after the well-visit rule was written and JS14's visits counted, "
             "before any SWR was detected: over the six rats' correct trials, each "
             "per-visit mean within half the paper's SD of its mean (immobility "
             "10.3 +/- 2.85 s, SWRs 7.3 +/- 2.75, candidates 2.3 +/- 1.2, replay "
             "0.9 +/- 0.6) and each share of visits with two or more events within "
-            "10 percentage points (SWRs 85.7%, candidates 53.4%). Five hold: "
-            "immobility 9.46 s, SWRs 6.68, candidates 2.98 and replay 1.02 per "
-            "visit (the value above), and 62.2% of visits with two or more "
-            "candidates; 75.5% with two or more SWRs is 10.2 points short of "
-            "85.7%, so the criterion is not met"
+            "10 percentage points (SWRs 85.7%, candidates 53.4%). Four hold: "
+            "immobility 11.51 s, SWRs 7.93 and replay 1.29 per visit (the value "
+            "above), and 87.0% of visits with two or more SWRs; candidates, 3.69 "
+            "per visit, are 1.39 above the paper's 2.3, and 73.1% of visits hold "
+            "two or more candidates, 19.7 points above 53.4%, so the criterion is "
+            "not met. First run, before three corrections made after its result "
+            "was seen: five held (immobility 9.46 s, SWRs 6.68, candidates 2.98, "
+            "replay 1.02, 62.2% with two or more candidates) and 75.5% with two "
+            "or more SWRs was 10.2 points short. The corrections: a visit split "
+            "by the head LED leaving the 15 cm circle had been cut to its last "
+            "piece (116 visits of 0 s); the 3 Hz place-cell peak had been read "
+            "after the 15 cm well cut; the templates had kept SWR times"
         ),
         "parameters": (
             "1,488 visits of the 1,537 correct trials (the others: the rat never "
-            "within 15 cm of the start well before the trial); a visit is the stay "
-            "at a correct trial's start well, arrival and departure the first and "
-            "last sample of the last stay within 15 cm of the well, entry the "
-            "first sample from arrival at or below 4 cm/s, exit the start of the "
-            "last stretch above 4 cm/s reaching departure, speed by "
+            "within 15 cm of the start well between the previous trial's start "
+            "and the trial's); a visit is the stay at a correct trial's start "
+            "well, the last stretch of samples within 50 cm of the well that comes "
+            "within 15 cm (during a stay the head LED leaves the 15 cm circle and "
+            "comes back within 33 cm; trips down the arm pass 76 cm), arrival and "
+            "departure its first and last sample within 15 cm, entry the first "
+            "sample from arrival at or below 4 cm/s, exit the start of the last "
+            "stretch above 4 cm/s reaching departure (no visit is 0 s; 10 are "
+            "shorter than 1 s, the rat stopping under a second), speed by "
             "compute_speed(smooth_window=0.5); SWRs by ripple_detection's "
             "shin_2019 at 0eddae64 per run session on the Ref ON channel of every "
             "CA1 tetrode holding a unit, counted by start; candidates by its "
             "decoding_candidates stage, place cells the CA1 units with 100 spikes "
-            "in every run session and a 3 Hz peak in that session's maps; "
-            "templates per session and trajectory from its trials above 5 cm/s, "
+            "in every run session and a 3 Hz peak in that session's whole "
+            "linearized maps, before the well cut; templates per session and "
+            "trajectory from its trials above 5 cm/s without the session's SWRs, "
             "2 cm bins, a 4 cm SD Gaussian, 20 ms occupancy, cut 15 cm from each "
             "well; SHIN_2019 unchanged on decode_jointly over the trajectories run "
             "in that session, 10 ms bins, seeds [2019, session, event]"
         ),
         "differs": (
             "the paper's well entry and exit come from an infrared beam not in the "
-            "file, replaced by a 15 cm radius around the well",
+            "file, replaced by a 15 cm radius around the well and a 50 cm radius "
+            "the stay does not leave",
             "the paper excluded putative interneurons by spike width and rate; the "
             "file holds no waveforms, so the place cells may include interneurons",
             "the ripple tetrodes are not named; we use every CA1 tetrode holding a "
             "unit",
             "the paper counts per rat over 1,533 trials; ours are 1,488 visits, "
-            "and the six rats differ widely (SWRs per visit 3.6 to 10.2, replay "
-            "0.29 to 1.53)",
+            "and the six rats differ widely (SWRs per visit 4.3 to 11.7, replay "
+            "0.38 to 1.94)",
             "the detector's 15 ms minimum above 3 SD is Karlsson & Frank's; the "
-            "paper states none. Without it, SWRs per visit are 19.2 pooled (7.1 "
-            "on JS14, where the minimum explains the gap, and 16 to 29 on the "
-            "other rats), so the minimum is not the one cause of the short share",
+            "paper states none. Without it, SWRs per visit are 22.7 pooled (7.9 "
+            "on JS14 and 18.9 to 33.9 on the other rats), against the paper's 7.3",
         ),
     },
     "why": (
-        "the criterion fixed before the run is not met: 75.5% of visits hold two "
-        "or more SWRs against the paper's 85.7%, 10.2 points apart against a "
-        "mark of 10, while the four per-visit means and the share with two or "
-        "more candidates are within their marks. The beam times of well entry and "
-        "exit, the interneuron labels and the ripple tetrodes the paper used are "
-        "not in the files"
+        "the criterion fixed before the run is not met: candidate events are "
+        "3.69 per visit against the paper's 2.3 (a mark of 1.2) and 73.1% of "
+        "visits hold two or more against 53.4% (a mark of 10 points), while "
+        "immobility, SWRs and replay per visit and the share with two or more "
+        "SWRs are within their marks. Before the analysis was corrected (after "
+        "that result was seen), the SWR share failed instead, 75.5% against "
+        "85.7%. The beam times of well entry and exit, the interneuron labels "
+        "and the ripple tetrodes the paper used are not in the files"
     ),
 }
 
@@ -215,14 +229,14 @@ PER_VISIT: dict[str, Any] = {
     "ER1": {
         "summary": {
             "n_visits": 301,
-            "immobility_s": (7.655, 3.761),
-            "swrs": (8.392, 5.58),
-            "candidates": (3.927, 2.877),
-            "replay": (1.296, 1.223),
-            "replay_lab_code": (1.249, 1.181),
-            "swrs_no_minimum": (22.286, 11.759),
-            "share_two_swrs": 0.85,
-            "share_two_candidates": 0.774,
+            "immobility_s": (8.597, 3.365),
+            "swrs": (9.146, 5.214),
+            "candidates": (4.299, 2.786),
+            "replay": (1.458, 1.237),
+            "replay_lab_code": (1.372, 1.192),
+            "swrs_no_minimum": (24.409, 10.496),
+            "share_two_swrs": 0.93,
+            "share_two_candidates": 0.841,
         },
         "criterion": {
             "immobility_s": True,
@@ -232,109 +246,53 @@ PER_VISIT: dict[str, Any] = {
             "share_two_swrs": True,
             "share_two_candidates": False,
         },
-        "n_place_cells": [44, 43, 42, 43, 41, 43, 40, 40],
+        "n_place_cells": [44, 44, 42, 44, 42, 43, 40, 40],
         "n_swrs": 3782,
-        "n_candidates": 1750,
-        "n_judged": 1182,
-        "ours_only": 56,
-        "lab_code_only": 42,
+        "n_candidates": 1764,
+        "n_judged": 1294,
+        "ours_only": 65,
+        "lab_code_only": 39,
         "swr_modulation": {"CA1": 1.4018, "PFC": 0.8444},
     },
     "KL8": {
         "summary": {
             "n_visits": 189,
-            "immobility_s": (6.872, 4.44),
-            "swrs": (3.577, 3.671),
-            "candidates": (1.503, 1.69),
-            "replay": (0.291, 0.615),
-            "replay_lab_code": (0.302, 0.592),
-            "swrs_no_minimum": (16.196, 17.22),
-            "share_two_swrs": 0.608,
-            "share_two_candidates": 0.386,
+            "immobility_s": (8.67, 5.521),
+            "swrs": (4.429, 4.545),
+            "candidates": (2.069, 2.715),
+            "replay": (0.381, 0.717),
+            "replay_lab_code": (0.407, 0.728),
+            "swrs_no_minimum": (18.857, 17.804),
+            "share_two_swrs": 0.704,
+            "share_two_candidates": 0.466,
         },
         "criterion": {
-            "immobility_s": False,
+            "immobility_s": True,
             "swrs": False,
             "candidates": True,
-            "replay": False,
+            "replay": True,
             "share_two_swrs": False,
-            "share_two_candidates": False,
+            "share_two_candidates": True,
         },
-        "n_place_cells": [44, 47, 46, 47, 46, 49, 46, 49],
+        "n_place_cells": [45, 49, 48, 48, 46, 49, 47, 49],
         "n_swrs": 2322,
-        "n_candidates": 1281,
-        "n_judged": 284,
-        "ours_only": 12,
-        "lab_code_only": 14,
+        "n_candidates": 1319,
+        "n_judged": 391,
+        "ours_only": 14,
+        "lab_code_only": 19,
         "swr_modulation": {"CA1": 1.7744, "PFC": 0.8135},
     },
     "JS14": {
         "summary": {
             "n_visits": 250,
-            "immobility_s": (10.155, 7.504),
-            "swrs": (3.82, 3.726),
-            "candidates": (2.94, 2.998),
-            "replay": (0.72, 1.05),
-            "replay_lab_code": (0.636, 1.06),
-            "swrs_no_minimum": (7.144, 6.529),
-            "share_two_swrs": 0.716,
-            "share_two_candidates": 0.628,
-        },
-        "criterion": {
-            "immobility_s": True,
-            "swrs": False,
-            "candidates": True,
-            "replay": True,
-            "share_two_swrs": False,
-            "share_two_candidates": True,
-        },
-        "n_place_cells": [38, 39, 35, 37, 39, 38, 36, 38],
-        "n_swrs": 1466,
-        "n_candidates": 1118,
-        "n_judged": 735,
-        "ours_only": 36,
-        "lab_code_only": 15,
-        "swr_modulation": {"CA1": 2.1894, "PFC": 0.7483},
-    },
-    "JS15": {
-        "summary": {
-            "n_visits": 217,
-            "immobility_s": (10.849, 7.9),
-            "swrs": (5.811, 5.351),
-            "candidates": (3.461, 3.556),
-            "replay": (1.189, 1.468),
-            "replay_lab_code": (1.23, 1.525),
-            "swrs_no_minimum": (17.728, 14.565),
-            "share_two_swrs": 0.705,
-            "share_two_candidates": 0.631,
-        },
-        "criterion": {
-            "immobility_s": True,
-            "swrs": True,
-            "candidates": True,
-            "replay": True,
-            "share_two_swrs": False,
-            "share_two_candidates": True,
-        },
-        "n_place_cells": [40, 39, 37, 41, 41, 41, 41, 41],
-        "n_swrs": 2602,
-        "n_candidates": 1425,
-        "n_judged": 751,
-        "ours_only": 28,
-        "lab_code_only": 37,
-        "swr_modulation": {"CA1": 1.9177, "PFC": 0.7399},
-    },
-    "JS17": {
-        "summary": {
-            "n_visits": 288,
-            "immobility_s": (9.387, 5.339),
-            "swrs": (10.24, 7.146),
-            "candidates": (1.965, 1.729),
-            "replay": (0.924, 1.083),
-            "replay_lab_code": (0.955, 1.095),
-            "swrs_no_minimum": (29.236, 18.064),
-            "share_two_swrs": 0.792,
-            "share_two_candidates": 0.542,
+            "immobility_s": (11.445, 7.452),
+            "swrs": (4.256, 3.648),
+            "candidates": (3.288, 2.942),
+            "replay": (0.848, 1.148),
+            "replay_lab_code": (0.728, 1.067),
+            "swrs_no_minimum": (7.896, 6.348),
+            "share_two_swrs": 0.796,
+            "share_two_candidates": 0.708,
         },
         "criterion": {
             "immobility_s": True,
@@ -342,63 +300,119 @@ PER_VISIT: dict[str, Any] = {
             "candidates": True,
             "replay": True,
             "share_two_swrs": True,
-            "share_two_candidates": True,
+            "share_two_candidates": False,
         },
-        "n_place_cells": [26, 24, 21, 24, 21, 23, 23, 23],
-        "n_swrs": 4816,
-        "n_candidates": 912,
-        "n_judged": 566,
-        "ours_only": 14,
-        "lab_code_only": 23,
-        "swr_modulation": {"CA1": 1.9473, "PFC": 0.8163},
+        "n_place_cells": [38, 40, 35, 37, 39, 40, 38, 39],
+        "n_swrs": 1466,
+        "n_candidates": 1125,
+        "n_judged": 822,
+        "ours_only": 51,
+        "lab_code_only": 21,
+        "swr_modulation": {"CA1": 2.1894, "PFC": 0.7483},
     },
-    "JS21": {
+    "JS15": {
         "summary": {
-            "n_visits": 243,
-            "immobility_s": (11.835, 7.76),
-            "swrs": (6.494, 5.68),
-            "candidates": (3.753, 3.672),
-            "replay": (1.535, 1.557),
-            "replay_lab_code": (1.494, 1.568),
-            "swrs_no_minimum": (19.733, 15.21),
-            "share_two_swrs": 0.79,
-            "share_two_candidates": 0.695,
+            "n_visits": 217,
+            "immobility_s": (15.36, 7.075),
+            "swrs": (8.594, 6.01),
+            "candidates": (5.06, 3.781),
+            "replay": (1.802, 1.73),
+            "replay_lab_code": (1.843, 1.796),
+            "swrs_no_minimum": (25.318, 14.455),
+            "share_two_swrs": 0.917,
+            "share_two_candidates": 0.848,
         },
         "criterion": {
-            "immobility_s": True,
+            "immobility_s": False,
             "swrs": True,
             "candidates": False,
             "replay": False,
             "share_two_swrs": True,
             "share_two_candidates": False,
         },
-        "n_place_cells": [27, 27, 28, 28, 27, 28, 28, 28],
+        "n_place_cells": [41, 42, 40, 43, 42, 41, 41, 43],
+        "n_swrs": 2602,
+        "n_candidates": 1461,
+        "n_judged": 1098,
+        "ours_only": 48,
+        "lab_code_only": 57,
+        "swr_modulation": {"CA1": 1.9177, "PFC": 0.7399},
+    },
+    "JS17": {
+        "summary": {
+            "n_visits": 288,
+            "immobility_s": (11.076, 4.485),
+            "swrs": (11.691, 6.604),
+            "candidates": (2.528, 1.863),
+            "replay": (1.146, 1.195),
+            "replay_lab_code": (1.174, 1.153),
+            "swrs_no_minimum": (33.878, 16.0),
+            "share_two_swrs": 0.906,
+            "share_two_candidates": 0.649,
+        },
+        "criterion": {
+            "immobility_s": True,
+            "swrs": False,
+            "candidates": True,
+            "replay": True,
+            "share_two_swrs": True,
+            "share_two_candidates": False,
+        },
+        "n_place_cells": [27, 25, 24, 26, 27, 25, 25, 25],
+        "n_swrs": 4816,
+        "n_candidates": 1007,
+        "n_judged": 728,
+        "ours_only": 24,
+        "lab_code_only": 32,
+        "swr_modulation": {"CA1": 1.9473, "PFC": 0.8163},
+    },
+    "JS21": {
+        "summary": {
+            "n_visits": 243,
+            "immobility_s": (14.485, 8.052),
+            "swrs": (7.901, 6.05),
+            "candidates": (4.786, 4.281),
+            "replay": (1.938, 1.735),
+            "replay_lab_code": (1.897, 1.721),
+            "swrs_no_minimum": (23.292, 14.716),
+            "share_two_swrs": 0.914,
+            "share_two_candidates": 0.815,
+        },
+        "criterion": {
+            "immobility_s": False,
+            "swrs": True,
+            "candidates": False,
+            "replay": False,
+            "share_two_swrs": True,
+            "share_two_candidates": False,
+        },
+        "n_place_cells": [28, 27, 28, 29, 29, 29, 28, 28],
         "n_swrs": 2757,
-        "n_candidates": 1739,
-        "n_judged": 912,
-        "ours_only": 43,
-        "lab_code_only": 33,
+        "n_candidates": 1758,
+        "n_judged": 1163,
+        "ours_only": 60,
+        "lab_code_only": 50,
         "swr_modulation": {"CA1": 2.5566, "PFC": 0.9772},
     },
     "pooled": {
         "summary": {
             "n_visits": 1488,
-            "immobility_s": (9.459, 6.476),
-            "swrs": (6.683, 5.945),
-            "candidates": (2.977, 2.989),
-            "replay": (1.023, 1.271),
-            "replay_lab_code": (1.006, 1.276),
-            "swrs_no_minimum": (19.232, 15.854),
-            "share_two_swrs": 0.755,
-            "share_two_candidates": 0.622,
+            "immobility_s": (11.512, 6.598),
+            "swrs": (7.934, 6.073),
+            "candidates": (3.694, 3.293),
+            "replay": (1.287, 1.431),
+            "replay_lab_code": (1.257, 1.418),
+            "swrs_no_minimum": (22.712, 15.768),
+            "share_two_swrs": 0.87,
+            "share_two_candidates": 0.731,
         },
         "criterion": {
             "immobility_s": True,
             "swrs": True,
-            "candidates": True,
+            "candidates": False,
             "replay": True,
-            "share_two_swrs": False,
-            "share_two_candidates": True,
+            "share_two_swrs": True,
+            "share_two_candidates": False,
         },
     },
 }

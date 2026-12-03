@@ -5525,10 +5525,10 @@ SHIN_2019 = dataclasses.replace(
         "0.05 and (k + 1) / (n + 1) < 0.05 hold exactly when k <= 74, so the "
         "+1 changes no verdict.",
         "Measured on Shin et al.'s own data (DANDI 000978, rat JS14, the "
-        "shin_2019 dataset's worked result): of 735 candidate events at the "
-        "reward wells, this recipe calls 180 replay and that script's line "
-        "fit, run on the same joint decodes, 159; 36 are replay only here "
-        "and 15 only there. The differences come from its sampling (10,000 "
+        "shin_2019 dataset's worked result): of 822 candidate events at the "
+        "reward wells, this recipe calls 212 replay and that script's line "
+        "fit, run on the same joint decodes, 182; 51 are replay only here "
+        "and 21 only there. The differences come from its sampling (10,000 "
         "samples in all, split by spike count; R² averaged over 500 draws; "
         "each shuffle drawn once) and from the random draws on each side, "
         "not from the +1. tests/datasets/test_shin_2019.py pins both counts.",
