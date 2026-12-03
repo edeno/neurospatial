@@ -224,57 +224,62 @@ REPLAY_CHECK: dict[str, Any] = {
         },
         "short_track": {
             "events": 490,
-            "forward": 21,
+            "forward": 19,
             "reverse": 33,
-            "forward_before": 14,
+            "forward_before": 12,
             "reverse_after": 29,
         },
         "pooled": {
             "events": 714,
-            "forward": 29,
+            "forward": 27,
             "reverse": 45,
-            "forward_before": 18,
+            "forward_before": 16,
             "reverse_after": 40,
         },
     },
     "diba_sorting": {
         "long_track": {
             "events": 242,
-            "forward": 21,
-            "reverse": 25,
-            "forward_before": 11,
-            "reverse_after": 19,
+            "forward": 14,
+            "reverse": 19,
+            "forward_before": 5,
+            "reverse_after": 17,
         },
         "short_track": {
             "events": 714,
-            "forward": 115,
-            "reverse": 55,
-            "forward_before": 67,
-            "reverse_after": 47,
+            "forward": 93,
+            "reverse": 49,
+            "forward_before": 48,
+            "reverse_after": 45,
         },
         "pooled": {
             "events": 956,
-            "forward": 136,
-            "reverse": 80,
-            "forward_before": 78,
-            "reverse_after": 66,
+            "forward": 107,
+            "reverse": 68,
+            "forward_before": 53,
+            "reverse_after": 62,
         },
     },
-    "events_per_immobile_second": {"long_track": 0.47, "short_track": 0.54},
+    # hc-3 events (as the pipeline groups overlapping windows) per second
+    # the rat is still (speed at or below 10 cm/s) on a platform, the
+    # paper's "events per second of immobility": 224 / 401.8 s and
+    # 490 / 915.6 s.
+    "events_per_immobile_second": {"long_track": 0.56, "short_track": 0.54},
     "why": (
-        "With hc-3's units, 74 of 714 events (10.4%) are significant, 29 "
-        "forward (4.1%) and 45 reverse (6.3%): no more than the 5% in each tail "
-        "the test passes by chance (one-sided binomial p = 0.89 and 0.069), "
+        "With hc-3's units, 72 of 714 events (10.1%) are significant, 27 "
+        "forward (3.8%) and 45 reverse (6.3%): no more than the 5% in each tail "
+        "the test passes by chance (one-sided binomial p = 0.95 and 0.069), "
         "against the paper's 36% and 19%. With Diba's own sorting of the same "
         "spikes (Maboudi et al.'s file, 103 units, interneurons left out, every "
         "one taken as pyramidal since the file has no labels) and the same "
-        "pipeline, 216 of 956 are significant (22.6%; forward 14.2%, reverse "
-        "8.4%, each p < 0.001 against 5%), forward to reverse 1.7 (the paper's "
-        "1.9), reverse after the run 82.5% (paper 85%), forward before it 57.4% "
-        "(paper 95%, p = 0.051 against one half). The sorting accounts for the "
-        "excess of significant events; it does not account for the forward "
-        "share, which neither sorting raises toward 95%. Events are also about "
-        "five times as frequent as the paper's 0.1 per second of immobility"
+        "pipeline, 175 of 956 are significant (18.3%; forward 11.2%, reverse "
+        "7.1%, p < 1e-13 and p = 0.003 against 5%), forward to reverse 1.6 (the "
+        "paper's 1.9), reverse after the run 91.2% (paper 85%), forward before "
+        "it 49.5% (paper 95%, p = 0.58 against one half). The sorting accounts "
+        "for the excess of significant events; it does not account for the "
+        "forward share, which neither sorting raises toward 95%. Events are "
+        "also about five times as frequent as the paper's 0.1 per second of "
+        "immobility (0.56 and 0.54 per second still on a platform)"
     ),
 }
 
@@ -319,7 +324,7 @@ WORKED_RESULT: dict[str, Any] = {
         "on the platform an event must be",
     ),
     "attempted": {
-        "value": 0.621,
+        "value": 0.593,
         "criterion": (
             "fixed before the run. On every track segment of every session "
             "with positions (2006-6-7_16-40-19: the long-track and the "
@@ -327,8 +332,9 @@ WORKED_RESULT: dict[str, Any] = {
             "are pyramidal units whose rate map over that direction's laps "
             "peaks at 5 Hz or more; candidate events are "
             "ripple_detection.literature_methods.diba_2007 (60 ms of silence "
-            "of that direction's place cells, then max(5, 30%) of them firing "
-            "in the next 300 ms, speed at or below 10 cm/s at both ends), kept "
+            "(assumed: of that direction's place cells), then max(5, 30%) of "
+            "them firing in the next 300 ms, speed at or below 10 cm/s "
+            "(assumed: at both ends of the window)), kept "
             "when wholly inside a reward area (within 21 cm of a track end); "
             "each event is judged with replay.methods.DIBA_BUZSAKI_2007 (first "
             "spike, 500 cell-identity shuffles, two-sided p < 0.1) against its "
@@ -346,23 +352,34 @@ WORKED_RESULT: dict[str, Any] = {
             "paper's template (a sign bug in the first run read it against "
             "position, reversing the decreasing direction). Not met: 18 of 29 "
             "forward before the run (62.1%, p = 0.13); 40 of 45 reverse after "
-            "it (88.9%, p < 1e-7)"
+            "it (88.9%, p < 1e-7). Changed after this result was seen: the "
+            "assignment of an event found for both directions. The rule above "
+            "takes significant templates first; the paper's Supplementary "
+            "Results assign an event 'detected twice' to 'the trajectory with "
+            "the greater number of participating cells, or else, the template "
+            "with the stronger correlation', and detection there is per "
+            "template, so significance plays no part. With the paper's rule "
+            "(now the preset's), still not met: 16 of 27 forward before the "
+            "run (59.3%, p = 0.22); 40 of 45 reverse after it (88.9%, p < 1e-7)"
         ),
         "parameters": (
             "hc-3's pyramidal units; compute_spatial_rates (diffusion_kde, 5 cm) "
             "on rec.env over each direction's laps; place cells: 13 and 11 per "
             "direction on the long track, 14 and 9 on the short; detection on "
-            "a 1 kHz grid; 714 events (224 long, 490 short); long track 4/8 "
-            "forward before, 11/12 reverse after; short track 14/21 and 29/33"
+            "a 1 kHz grid; overlapping windows are one event, grouped by "
+            "chaining (6 of the 714 hold three windows, two of them of one "
+            "direction); 714 events (224 long, 490 short); long track 4/8 "
+            "forward before, 11/12 reverse after; short track 12/19 and 29/33 "
+            "(14/21 and 29/33 with the significance-first assignment)"
         ),
         "differs": REPLAY_CHECK["why"],
     },
     "why": (
         "the reverse half reproduces (88.9% after the run, paper 85%), the "
-        "forward half does not (62.1% before it, paper 95%, p = 0.13), and with "
+        "forward half does not (59.3% before it, paper 95%, p = 0.22), and with "
         "hc-3's units the significant events are no more than chance; Diba's "
         "own sorting of the same session restores the excess of significant "
-        "events (22.6%) but not the forward share (57.4%). One session has "
+        "events (18.3%) but not the forward share (49.5%). One session has "
         "positions, so the paper's pooled numbers cannot be approached"
     ),
 }

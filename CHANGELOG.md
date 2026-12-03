@@ -178,11 +178,18 @@
   them.
 - Worked result, not met: on the one session with positions, `ripple_detection`'s
   `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 40 of 45 significant
-  reverse events after the run (88.9%, paper 85%) but 18 of 29 forward events
-  before it (62.1%, paper 95%, p = 0.13 against one half). With hc-3's units
+  reverse events after the run (88.9%, paper 85%) but 16 of 27 forward events
+  before it (59.3%, paper 95%, p = 0.22 against one half). With hc-3's units
   the significant events are no more than chance; Diba's own sorting of the
-  same session gives 22.6% significant, 82.5% reverse after and 57.4% forward
-  before.
+  same session gives 18.3% significant, 91.2% reverse after and 49.5% forward
+  before. Events are 0.56 and 0.54 per second still on a platform, about five
+  times the paper's 0.1 per second of immobility.
+- The worked result's criterion, fixed before the run, assigned an event
+  found for both directions among the significant templates first (18 of 29
+  forward before, 62.1%, p = 0.13). After the result was seen, the
+  assignment was changed to the paper's: the template with more
+  participating cells, then the stronger correlation, significant or not.
+  Both results are recorded.
 
 ### Datasets: Shin et al. (2019), W-maze learning with CA1 and prefrontal cortex
 
