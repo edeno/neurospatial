@@ -11,7 +11,7 @@
   rate from taking `log(0)`. The old floor gave every bin below 1e-10 Hz the
   same rate, which threw away the tails of smoothed fields, where rates still
   rank positions by distance from the field. On Carey et al.'s (2019) tuning
-  curves, 39% of cell-bin rates were below it, and it changed the decoded
+  curves, 35% to 39% of cell-bin rates were below it, and it changed the decoded
   position in 8% of time bins on R050-2014-03-29.
   A spike from a neuron whose rate is zero in a bin still rules that bin out
   in practice. Decoded positions change wherever rate maps go below 1e-10 Hz.
@@ -1389,14 +1389,17 @@ give the measured rates:
   speed and theta channel that becomes 98.6% and 97.2%. The worked result is a
   test against chance on the route of the paper's code where it differs from the
   text (5 cm/s, an exposure of 5 ms, a 2 ms spike density, 111 bins per trajectory,
-  sequences over the whole session): 41 sequences on those candidates, above the
-  shifted-spike null (95th percentile 8.1) and not above the shifted-maps null
-  (55.45), so its fixed criterion is not met. Planted replay is judged 5.9% of the
+  spike counts and occupancy smoothed apart as `TuningCurves.m` does, sequences
+  over the whole session): 40 sequences on those candidates, above the
+  shifted-spike null (95th percentile 10.0) and not above the shifted-maps null
+  (60.2), so its fixed criterion is not met. Planted replay is judged 6.2% of the
   time, so that count
   is not a rate of replay. Over the paper's 19 sessions the left share differs by
   restriction as in the paper, and as much with shifted rate maps, and it follows
   the units kept on each side, so on this analysis it is not a reproduction. The
-  page does not assess the paper's own finding.
+  page does not assess the paper's own finding. Every number of the records and
+  the page comes from a realdata test or from a script under
+  `scripts/reproductions/carey_2019`.
 - Epochs a file lists past the end of its data are clipped to the recording
   (its first to last sample or spike) by one rule for every loader, when
   they overhang by more than the clock check allows; a row wholly outside is

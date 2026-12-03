@@ -68,3 +68,16 @@ anything but `ExpKeys` assignments, because the authors' code runs it.
 
 `tests/datasets/carey_authors_route.py` ports the same pipeline to Python; the
 realdata tests check it against this reference.
+
+## The worked result's numbers (Python)
+
+Each script imports the worked result's route from
+`tests/datasets/test_carey_2019.py` or the port from
+`tests/datasets/carey_authors_route.py` and prints the numbers it fills; its
+docstring says which record field, how long it takes and which test checks it.
+
+| Script | Fills | Time |
+| --- | --- | --- |
+| `planted_recall.py` | `WORKED_RESULT["planted_recall"]`, "What the number can say" | about 4 min |
+| `across_sessions.py OUT [--null]` | `ACROSS_SESSIONS`, "Across the paper's 19 sessions" | 4 min; 25 min on 3 processes with the null |
+| `against_authors.py sequences OUT` / `rows` | "Against the authors' code" | 30 min on 3 processes / 3 min |
