@@ -160,8 +160,9 @@
   (`gor01`, `pin01`, `vvp01`), dorsal CA1 and CA3 on linear tracks, a T-maze,
   an open field, a wheel and sleep: hc-3's sorted units with its cell-type and
   region labels, and the LFP of every site on request. Six sessions are tied
-  to the paper by inference (Maboudi et al. 2018's 18 sessions "previously
-  used by [Diba and Buzsáki, 2007]"); each registry row says whether, and why.
+  to the paper by inference (6 of the 12 recordings behind Maboudi et al.
+  2018's 18 sessions "previously used by [Diba and Buzsáki, 2007]"); each
+  registry row says whether, and why.
   hc-3 holds no position for any of them; the default,
   `2006-6-7_16-40-19`, takes its 2-D positions from Maboudi et al.'s sample
   file, whose spikes match hc-3's to 1 µs (95.3%). The other 26 load with
@@ -178,11 +179,18 @@
   them.
 - Worked result, not met: on the one session with positions, `ripple_detection`'s
   `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 40 of 45 significant
-  reverse events after the run (88.9%, paper 85%) but 18 of 29 forward events
-  before it (62.1%, paper 95%, p = 0.13 against one half). With hc-3's units
+  reverse events after the run (88.9%, paper 85%) but 16 of 27 forward events
+  before it (59.3%, paper 95%, p = 0.22 against one half). With hc-3's units
   the significant events are no more than chance; Diba's own sorting of the
-  same session gives 22.6% significant, 82.5% reverse after and 57.4% forward
-  before.
+  same session gives 18.3% significant, 91.2% reverse after and 49.5% forward
+  before. Events are 0.56 and 0.54 per second still on a platform, about five
+  times the paper's 0.1 per second of immobility.
+- The worked result's criterion, fixed before the run, assigned an event
+  found for both directions among the significant templates first (18 of 29
+  forward before, 62.1%, p = 0.13). After the result was seen, the
+  assignment was changed to the paper's: the template with more
+  participating cells, then the stronger correlation, significant or not.
+  Both results are recorded.
 
 ### Datasets: Shin et al. (2019), W-maze learning with CA1 and prefrontal cortex
 
@@ -5303,10 +5311,9 @@ the default.
   `dataclasses.replace(method, alpha=...)` and the same `rng`.
 - Only methods that test a p-value against α can be matched. Methods
   without shuffles, the arm methods and Chenani et al.'s pooled SSI test
-  are refused, with their names. So is a rank-order method that chose
-  among several templates (Diba & Buzsáki 2007 with both running
-  directions): it picks among the templates that pass at its α, so its
-  rows change with α.
+  are refused, with their names. A rank-order method that chose among
+  several templates (Diba & Buzsáki 2007 with both running directions) is
+  matched: it picks the template by active cells and |rho|, not by α.
 - Both functions refuse a table whose verdicts do not follow from the
   given methods' p-values, criteria and α.
 
@@ -5492,8 +5499,11 @@ The recipes are:
 - `DIBA_BUZSAKI_2007`: first spikes, 500 cell-order permutations, and a
   correlation more extreme than 95% of the shuffles in either direction (a
   two-sided p below 0.10). At least 5 and at least 30% of the ≥ 5 Hz
-  template cells must be active. With both directions' templates, the
-  template on which the event is replay with more active cells is reported.
+  template cells must be active. With both directions' templates, the event
+  goes to the template on which it has enough active cells and the most of
+  them, then the larger |rho|, significant there or not: the paper assigns
+  an event "detected twice" to "the trajectory with the greater number of
+  participating cells, or else, the template with the stronger correlation".
 
 `compare_replay_methods(..., spike_times=)` puts rank-order and decoded
 methods in one table. A rank-order method scores each event's spikes from

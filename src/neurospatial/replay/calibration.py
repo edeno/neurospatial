@@ -981,8 +981,7 @@ def matched_alpha(
         ``method``, ``is_replay``, ``p_value`` or a method's ``criteria[...]``
         columns, or repeats an (event, method) pair; if a method in the
         table is not in ``replay_methods``, does not test a p-value
-        against alpha, is a rank-order method that chose among several
-        templates, or is a method that chose among segments by their
+        against alpha, or is a method that chose among segments by their
         tested quantities; or if the table's verdicts do not follow from its
         p-values and criteria at the method's own alpha (it was made with
         other settings).
@@ -1030,13 +1029,13 @@ def matched_alpha(
 
     Methods without a shuffle test, arm methods and the pooled-SSI test
     have no p-value to threshold; leave them out of the table. A
-    rank-order method with ``template_choice`` picks the most active
-    template among those that are replay at its alpha, and a
     :class:`ReplayMethod` with ``tested_quantities`` and a segmentation
     with ``choose="any"`` (``WIDLOSKI_FOSTER_2025``) reports the longest
-    segment that is replay at its alpha, so their rows change with alpha
+    segment that is replay at its alpha, so its rows change with alpha
     and the table's one p-value cannot give the verdict at another; rerun
-    them at each alpha instead.
+    it at each alpha instead. A rank-order method with ``template_choice``
+    picks its template by active cells and ``|rho|``, not by alpha, so its
+    rows can be rethresholded.
 
     Examples
     --------
@@ -1270,31 +1269,17 @@ def _alpha_methods(
         )
         raise ValueError(msg)
     tested: dict[str, _TestedMethod] = {}
-    untested, choosing, segment_choosing = [], [], []
+    untested, segment_choosing = [], []
     for name in names:
         method = by_name[name]
-        refusal = _table_alpha_refusal(data, method)
-        if refusal == "template_choice":
-            choosing.append(name)
-        elif refusal == "segment_choice":
+        refusal = method._alpha_refusal
+        if refusal == "segment_choice":
             segment_choosing.append(name)
         elif refusal == "no_test":
             untested.append(name)
         else:
             # Arm methods, the only ones without an alpha test, refuse.
             tested[name] = cast("_TestedMethod", method)
-    if choosing:
-        raise ValueError(
-            _format_error(
-                f"{operation}: methods {choosing} chose among several templates.",
-                why="they pick the most active template among those that are "
-                "replay at their alpha, so the tested template and its p-value "
-                "change with alpha",
-                fix="rerun compare_replay_methods with dataclasses.replace("
-                "method, alpha=...) at each alpha, or pass one template's rate "
-                "maps",
-            )
-        )
     if segment_choosing:
         raise ValueError(
             _format_error(
@@ -1317,24 +1302,6 @@ def _alpha_methods(
             )
         )
     return tested
-
-
-def _table_alpha_refusal(
-    data: pd.DataFrame,
-    method: _AnyReplayMethod,
-) -> Literal["template_choice", "segment_choice", "no_test"] | None:
-    """Why ``method``'s verdicts in ``data`` cannot be redone at another alpha.
-
-    A rank-order method with ``template_choice`` refuses only when its rows
-    name the template it chose.
-    """
-    from neurospatial.replay.methods import RankOrderMethod
-
-    if isinstance(method, RankOrderMethod) and method.template_choice:
-        rows = data["method"] == method.name
-        if "template" in data and data.loc[rows, "template"].notna().any():
-            return "template_choice"
-    return method._alpha_refusal
 
 
 def _verdicts(

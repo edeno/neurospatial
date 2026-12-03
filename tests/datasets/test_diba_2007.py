@@ -357,7 +357,12 @@ def test_default_session():
 
 @pytest.mark.realdata
 def test_every_session_loads_on_its_own_lfp_clock():
-    """27 sessions; spikes end within a sample of hc-3's stated session length."""
+    """27 sessions, each with its own units, on its own LFP clock.
+
+    The last spike of each session without positions falls in the last 0.2 s
+    (about 250 LFP samples) of its LFP; the session with positions has its
+    known last spike.
+    """
     from neurospatial.datasets._catalog import sessions
 
     entries = sessions("diba_2007")
@@ -372,7 +377,7 @@ def test_every_session_loads_on_its_own_lfp_clock():
             continue
         assert rec.positions is None, entry.session
         # hc-3's session table rounds the length; the .eeg holds it in samples.
-        assert rec.times[-1] - last < 0.2, entry.session
+        assert 0.0 <= rec.times[-1] - last < 0.2, entry.session
 
 
 @pytest.mark.realdata
@@ -457,6 +462,14 @@ def replay():
     return rec, pipeline, hc3, pipeline.run(theirs)
 
 
+@pytest.fixture(scope="module")
+def first_run():
+    """The pipeline with the assignment fixed before the run (about 10 s)."""
+    import diba_2007_replay as pipeline
+
+    return pipeline.run(load("diba_2007"), significant_first=True)
+
+
 def _counts(pipeline, events, segment):
     chosen = [e for e in events if segment == "pooled" or e.segment == segment]
     found = pipeline.shares(chosen)
@@ -503,16 +516,41 @@ def test_worked_result_criterion_is_not_met(replay):
         and reverse.pvalue < 0.05
     )
     assert not met
-    assert forward.pvalue == pytest.approx(0.1325, abs=1e-4)
+    assert forward.pvalue == pytest.approx(0.2210, abs=1e-4)
     assert reverse.pvalue < 1e-7
     record = diba_2007.WORKED_RESULT
     assert record["status"] == "not possible yet"
     assert record["attempted"]["value"] == round(found["forward_before_share"], 3)
-    assert (
-        "18 of 29 forward before the run (62.1%, p = 0.13)"
-        in (record["attempted"]["criterion"])
-    )
-    assert "40 of 45 reverse after it (88.9%" in record["attempted"]["criterion"]
+    criterion = record["attempted"]["criterion"]
+    assert "16 of 27 forward before the run (59.3%, p = 0.22)" in criterion
+    assert "40 of 45 reverse after it (88.9%" in criterion
+
+
+@pytest.mark.realdata
+def test_first_run_with_significant_templates_first(first_run):
+    """The result of the assignment fixed before the run, kept in the record."""
+    import diba_2007_replay as pipeline
+    from scipy.stats import binomtest
+
+    found = pipeline.shares(first_run)
+    assert (found["forward_before"], found["n_forward"]) == (18, 29)
+    assert (found["reverse_after"], found["n_reverse"]) == (40, 45)
+    forward = binomtest(18, 29, 0.5, alternative="greater")
+    assert forward.pvalue == pytest.approx(0.1325, abs=1e-4)
+    criterion = diba_2007.WORKED_RESULT["attempted"]["criterion"]
+    assert "18 of 29 forward before the run (62.1%, p = 0.13)" in criterion
+    short = pipeline.shares([e for e in first_run if e.segment == "short_track"])
+    assert (short["forward_before"], short["n_forward"]) == (14, 21)
+
+
+@pytest.mark.realdata
+def test_events_per_immobile_second(replay):
+    """Events, grouped as the pipeline groups them, per second still on a platform."""
+    rec, pipeline, hc3, _ = replay
+    for segment, rate in diba_2007.REPLAY_CHECK["events_per_immobile_second"].items():
+        inputs = pipeline.segment_inputs(rec, segment)
+        n_events = sum(event.segment == segment for event in hc3)
+        assert round(n_events / pipeline.immobile_seconds(rec, inputs), 2) == rate
 
 
 @pytest.mark.realdata
@@ -528,9 +566,9 @@ def test_significant_events_are_chance_with_hc3_units_not_with_diba_sorting(repl
             found[key], found["n_events"], 0.05, alternative="greater"
         ).pvalue
 
-    assert excess(ours, "n_forward") == pytest.approx(0.89, abs=0.01)
+    assert excess(ours, "n_forward") == pytest.approx(0.95, abs=0.01)
     assert excess(ours, "n_reverse") == pytest.approx(0.069, abs=0.001)
-    assert excess(diba, "n_forward") < 1e-3
-    assert excess(diba, "n_reverse") < 1e-3
-    assert round(diba["forward_before_share"], 3) == 0.574
-    assert round(diba["reverse_after_share"], 3) == 0.825
+    assert excess(diba, "n_forward") < 1e-13
+    assert excess(diba, "n_reverse") == pytest.approx(0.003, abs=0.001)
+    assert round(diba["forward_before_share"], 3) == 0.495
+    assert round(diba["reverse_after_share"], 3) == 0.912

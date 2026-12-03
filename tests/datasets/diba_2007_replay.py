@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 
 from neurospatial import compute_spatial_rates
 from neurospatial.datasets._ripple import _speed_on_grid, spike_counts
-from neurospatial.datasets.diba_2007 import END_QUANTILES, PLATFORM
+from neurospatial.datasets.diba_2007 import END_QUANTILES, MAX_SPEED, PLATFORM
 from neurospatial.replay import detect_rank_order_replay
 from neurospatial.replay.methods import DIBA_BUZSAKI_2007
 
@@ -141,8 +141,13 @@ def detect(rec, inputs):
     return found
 
 
-def judge(rec, segment, inputs, windows, rng):
-    """Each window's verdict on its own template, then one per detected event."""
+def judge(rec, segment, inputs, windows, rng, *, significant_first=False):
+    """Each window's verdict on its own template, then one per detected event.
+
+    ``significant_first=True`` is the assignment the worked result's criterion
+    fixed before the run: among the group's windows that are significant
+    first. It is kept only to reproduce that first result.
+    """
     judged = {}
     for direction in DIRECTIONS:
         for start, stop in windows[direction]:
@@ -157,7 +162,11 @@ def judge(rec, segment, inputs, windows, rng):
             )
             active = int(result.values[DIBA_BUZSAKI_2007.criteria[0].label])
             judged[direction, start, stop] = (result, active)
-    # An event found for both directions: the preset's template_choice.
+    # Overlapping windows are one event. An event found for both directions
+    # goes to the one with more active cells, then larger |rho|, significant
+    # or not: the paper's rule and the preset's template_choice. Grouping
+    # chains overlapping windows, so a group can hold three windows, or two
+    # of one direction, and is still one event.
     keys = sorted(judged, key=lambda key: key[1])
     groups: list[list[tuple]] = []
     for key in keys:
@@ -165,16 +174,16 @@ def judge(rec, segment, inputs, windows, rng):
             groups[-1].append(key)
         else:
             groups.append([key])
+
+    def strength(key):
+        result, active = judged[key]
+        score = abs(result.score) if np.isfinite(result.score) else -1.0
+        return active, score
+
     events = []
     for group in groups:
         detected = [k for k in group if judged[k][0].is_replay]
-
-        def strength(key):
-            result, active = judged[key]
-            score = abs(result.score) if np.isfinite(result.score) else -1.0
-            return active, score
-
-        chosen = max(detected or group, key=strength)
+        chosen = max((significant_first and detected) or group, key=strength)
         result, active = judged[chosen]
         direction, start, stop = chosen
         end = "low" if _within(inputs["areas"]["low"], start, stop) else "high"
@@ -199,15 +208,46 @@ def _within(rows, start, stop):
     return bool(np.any((rows[:, 0] <= start) & (stop <= rows[:, 1])))
 
 
-def run(rec, segments=("long_track", "short_track")):
-    """Every judged event of the session's segments, seed ``SEED``."""
+def run(rec, segments=("long_track", "short_track"), *, significant_first=False):
+    """Every judged event of the session's segments, seed ``SEED``.
+
+    ``significant_first`` as :func:`judge` takes it.
+    """
     rng = np.random.default_rng(SEED)
     events = []
     for segment in segments:
         inputs = segment_inputs(rec, segment)
         windows = detect(rec, inputs)
-        events.extend(judge(rec, segment, inputs, windows, rng))
+        events.extend(
+            judge(
+                rec,
+                segment,
+                inputs,
+                windows,
+                rng,
+                significant_first=significant_first,
+            )
+        )
     return events
+
+
+def immobile_seconds(rec, inputs):
+    """Seconds the rat is still on a platform, on the detection grid.
+
+    Still is speed at or below 10 cm/s, the paper's immobility; on a platform
+    is inside a reward area (``inputs["areas"]``). The denominator of the
+    paper's events "per second of immobility", restricted to where events are
+    kept.
+    """
+    start, stop = inputs["span"]
+    grid = start + np.arange(int((stop - start) * GRID_HZ)) / GRID_HZ
+    on = np.zeros(grid.size, dtype=bool)
+    for first, last in np.concatenate(
+        [inputs["areas"]["low"], inputs["areas"]["high"]]
+    ):
+        on |= (grid >= first) & (grid <= last)
+    still = _speed_on_grid(rec, grid) <= MAX_SPEED  # NaN speed is not still
+    return float(np.sum(still & on) / GRID_HZ)
 
 
 def shares(events):

@@ -1833,7 +1833,8 @@ class TestRankOrderTemplates:
         inbound = rates[np.random.default_rng(7).permutation(40)]
         return env, {"outbound": rates, "inbound": inbound}
 
-    def test_diba_takes_the_template_the_event_is_replay_on(self, directions):
+    def test_diba_breaks_an_active_cell_tie_by_rho(self, directions):
+        """Both templates have the same 15 active cells; outbound has |rho| 1."""
         env, templates = directions
         result = detect_rank_order_replay(
             env,
@@ -1861,6 +1862,70 @@ class TestRankOrderTemplates:
         )
         assert result.template == "outbound"
         assert result.values["n_active_cells >= 5"] == 20.0
+
+    def test_diba_takes_more_active_cells_over_significance(self, place_code):
+        """Diba & Buzsáki 2007: an event detected on both templates goes to
+        the one with more participating cells, significant there or not.
+
+        Twenty cells fire in field order. On ``ordered`` only 12 of them are
+        template cells, and the event is significant; on ``scrambled`` all 20
+        are, in a shuffled field order, and it is not.
+        """
+        env, rates = place_code
+        ordered = rates.copy()
+        ordered[22:] = 1.0  # cells 22-39 peak below 5 Hz: not template cells
+        templates = {
+            "ordered": ordered,
+            "scrambled": rates[np.random.default_rng(7).permutation(40)],
+        }
+
+        def run(template=None):
+            return detect_rank_order_replay(
+                env,
+                _firing(range(10, 30)),
+                (1.0, 1.3),
+                templates,
+                rank_order_method=DIBA_BUZSAKI_2007,
+                template=template,
+                rng=0,
+            )
+
+        on_ordered, on_scrambled = run("ordered"), run("scrambled")
+        assert on_ordered.is_replay
+        assert on_ordered.values["n_active_cells >= 5"] == 12.0
+        assert not on_scrambled.is_replay
+        assert on_scrambled.values["n_active_cells >= 5"] == 20.0
+        assert all(on_scrambled.criteria.values())  # a candidate on scrambled
+        chosen = run()
+        assert chosen.template == "scrambled"
+        assert not chosen.is_replay
+
+    def test_diba_skips_a_template_the_event_is_no_candidate_on(self):
+        """More active cells on ``wide``, but under 30% of its 80 cells.
+
+        On ``narrow`` 10 of its 15 template cells fire: a candidate. On
+        ``wide`` 22 of 80 fire (27.5%), short of the 30% rule.
+        """
+        env = Environment.linear_track(
+            endpoints=[[0.0, 0.0], [200.0, 0.0]], bin_size=4.0, units="cm"
+        )
+        x = env.bin_centers[:, 0]
+        wide = 0.5 + 25.0 * np.exp(
+            -0.5 * ((x - np.linspace(0.0, 200.0, 80)[:, None]) / 5.0) ** 2
+        )
+        narrow = wide.copy()
+        narrow[15:] = 1.0  # cells 0-14 are its template cells
+        result = detect_rank_order_replay(
+            env,
+            _firing(range(5, 27), n_cells=80),
+            (1.0, 1.3),
+            {"wide": wide, "narrow": narrow},
+            rank_order_method=DIBA_BUZSAKI_2007,
+            rng=0,
+        )
+        assert result.template == "narrow"
+        assert result.values["n_active_cells >= 5"] == 10.0
+        assert all(result.criteria.values())
 
     def test_a_named_template_is_tested(self, directions):
         env, templates = directions
