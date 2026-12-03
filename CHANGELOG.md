@@ -160,8 +160,9 @@
   (`gor01`, `pin01`, `vvp01`), dorsal CA1 and CA3 on linear tracks, a T-maze,
   an open field, a wheel and sleep: hc-3's sorted units with its cell-type and
   region labels, and the LFP of every site on request. Six sessions are tied
-  to the paper by inference (Maboudi et al. 2018's 18 sessions "previously
-  used by [Diba and Buzsáki, 2007]"); each registry row says whether, and why.
+  to the paper by inference (6 of the 12 recordings behind Maboudi et al.
+  2018's 18 sessions "previously used by [Diba and Buzsáki, 2007]"); each
+  registry row says whether, and why.
   hc-3 holds no position for any of them; the default,
   `2006-6-7_16-40-19`, takes its 2-D positions from Maboudi et al.'s sample
   file, whose spikes match hc-3's to 1 µs (95.3%). The other 26 load with

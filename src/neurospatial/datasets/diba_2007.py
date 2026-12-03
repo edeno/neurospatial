@@ -12,11 +12,13 @@ an open field, a wheel and one sleep session. Every one is offered here.
 
 Which sessions are the paper's is inferred. No source lists the 2007 paper's
 sessions. Maboudi et al. (2018), whose authors include Diba, analysed 18
-linear-track sessions "previously used by [Diba and Buzsáki, 2007]", and the
+linear-track "sessions" "previously used by [Diba and Buzsáki, 2007]": the
 output of their ``Figure2.ipynb`` (github.com/kemerelab/
-UncoveringTemporalStructureHippocampus) lists them; 6 of those are in hc-3
-(``PAPER_SESSIONS``). The others hc-3 holds are Diba's too, but nothing read
-ties them to the paper.
+UncoveringTemporalStructureHippocampus) lists 18 (recording, track segment)
+rows from 12 recordings, chosen for at least 20 place cells and at least 30
+population bursts. 6 of the 12 recordings are in hc-3 (``PAPER_SESSIONS``).
+The others hc-3 holds are Diba's too, but nothing read ties them to the paper;
+they may be paper sessions that missed Maboudi et al.'s selection.
 
 hc-3 holds no position for any of these sessions: their archives have no
 ``.whl`` file (the 27 were read member by member, 2026-11-11). One session,
@@ -31,7 +33,7 @@ load with spikes, units and LFP only.
 Sources read: the paper and its Supplementary Methods (Nature Neuroscience
 10:1241-1242), Maboudi et al. 2018 (eLife 7:e34467) and its repository's
 notebooks, hc-3's data description (``crcns-hc3-data-description.pdf``,
-version 0.9) and metadata tables, its original docs (``README.txt``), nelpy's
+version 1.1, July 5, 2014) and metadata tables, its original docs (``README.txt``), nelpy's
 ``nelpy/io/hc3.py`` (MIT), and the files.
 
 What the loader converts:
@@ -107,9 +109,10 @@ _MABOUDI = "Maboudi et al. 2018"
 #: Modules of the ``datasets`` extra the loader imports: none.
 REQUIRES: tuple[str, ...] = ()
 
-#: The hc-3 sessions among the 18 linear-track sessions Maboudi et al. (2018)
-#: analysed as "previously used by [Diba and Buzsáki, 2007]" (their
-#: ``Figure2.ipynb`` output, by animal and start time). The link is inferred.
+#: The hc-3 recordings among the 12 Maboudi et al. (2018) analysed as
+#: "previously used by [Diba and Buzsáki, 2007]" (their ``Figure2.ipynb``
+#: output, 18 rows of (recording, track segment), by animal and start time).
+#: The link is inferred.
 PAPER_SESSIONS = frozenset(
     {
         "2006-6-7_16-40-19",
@@ -120,7 +123,7 @@ PAPER_SESSIONS = frozenset(
         "2006-4-9_17-29-30",
     }
 )
-#: The six Maboudi sessions that hc-3 does not hold, by animal and start
+#: The six Maboudi recordings that hc-3 does not hold, by animal and start
 #: time as their table gives them (gor01 6-8 and 6-9, pin01 11-1, vvp01 4-16
 #: and 4-25); hc-3's original docs say gor01-6-8 was removed from the list.
 ABSENT_PAPER_SESSIONS = (
@@ -605,15 +608,17 @@ def _paper_link(session: str) -> str:
     if session in PAPER_SESSIONS:
         return (
             f"Inferred to be one of {_PAPER}'s sessions: {_MABOUDI} list it among "
-            "the 18 linear-track sessions of Diba's rats they analysed, data "
-            f"'previously used by [Diba and Buzsáki, 2007]' (their Figure2.ipynb "
-            "output). No source lists the 2007 paper's own sessions (69 in all: "
-            "9, 40 and 20 per rat)."
+            "the 12 linear-track recordings of Diba's rats they analysed (18 rows "
+            "of recording and track segment), data 'previously used by [Diba and "
+            "Buzsáki, 2007]' (their Figure2.ipynb output). No source lists the "
+            "2007 paper's own sessions (69 in all: 9, 40 and 20 per rat)."
         )
     return (
         f"Not tied to {_PAPER} by any source read: Diba's rat, but not among the "
-        f"18 linear-track sessions {_MABOUDI} analysed as the paper's data. The "
-        "paper used 69 sessions of three rats, which no source lists."
+        f"12 linear-track recordings {_MABOUDI} analysed as the paper's data, "
+        "which they chose for at least 20 place cells and 30 population bursts, "
+        "so a paper session can be missing from it. The paper used 69 sessions "
+        "of three rats, which no source lists."
     )
 
 
@@ -848,8 +853,9 @@ def _with_positions(
                 "the short-track segment spans "
                 f"{track.spans['short_track']:.0f} cm, against the 125 cm track and "
                 f"two 21 cm platforms ({_SUPPLEMENT}: 167 cm); the long segment "
-                f"spans {track.spans['long_track']:.0f} cm, which matches no stated "
-                "track",
+                f"spans {track.spans['long_track']:.0f} cm, which matches none of "
+                f"those tracks. Conflicting: {_MABOUDI} state tracks '150 or 200 cm "
+                "long' for these data; 200 cm and two platforms would span 242 cm",
             ),
             Conversion(
                 "times: pos2d's sample times, seconds, on the clock of the spikes",
@@ -889,8 +895,11 @@ def _with_positions(
             f"and 'short_track' {track.spans['short_track']:.0f} cm (platforms "
             f"included). {_SUPPLEMENT} state tracks of "
             f"{', '.join(f'{x:g}' for x in TRACK_LENGTHS)} cm with 21 cm platforms; "
-            "the short segment matches 125 cm, the long one none (170 cm would "
-            "span 212 cm). rec.env is the long track; place fields of the two "
+            "the short segment matches 125 cm, the long one none of them (170 cm "
+            f"would span 212 cm). {_MABOUDI} state tracks '150 or 200 cm long' "
+            "for these data; 200 cm would span 242 cm, short of the measured "
+            "span, so the two sources conflict and the positions' cm unit is "
+            "inferred. rec.env is the long track; place fields of the two "
             "segments differ and are analysed apart.",
             f"The positions end at {times[-1]:.2f} s and the last spike is at "
             f"{max(float(t[-1]) for t in common['spike_times'] if t.size):.2f} s: "
@@ -988,8 +997,10 @@ def _track(
         axis=axis,
         source=(
             f"a straight {high - low:.0f} cm track through the long segment's "
-            "samples, inferred: no source read states the long track's length or "
-            f"placement, {BIN_SIZE:g} cm bins"
+            "samples, inferred: no source read states the track's placement, and "
+            f"the lengths stated conflict ({_SUPPLEMENT}: 79, 125 and 170 cm; "
+            f"{_MABOUDI}: 150 or 200 cm; both plus two 21 cm platforms), "
+            f"{BIN_SIZE:g} cm bins"
         ),
         conversions=(
             Conversion(

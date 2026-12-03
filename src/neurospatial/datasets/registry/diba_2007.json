@@ -34,7 +34,7 @@
    "default": false,
    "n_units": 47,
    "paper_session": true,
-   "paper_link": "inferred: listed among the 18 linear-track sessions of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
+   "paper_link": "inferred: listed among the 12 linear-track recordings (18 rows of recording and track segment) of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
    "verification": "",
    "members": [
     {
@@ -189,7 +189,7 @@
    "default": false,
    "n_units": 47,
    "paper_session": true,
-   "paper_link": "inferred: listed among the 18 linear-track sessions of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
+   "paper_link": "inferred: listed among the 12 linear-track recordings (18 rows of recording and track segment) of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
    "verification": "",
    "members": [
     {
@@ -344,7 +344,7 @@
    "default": false,
    "n_units": 49,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -499,7 +499,7 @@
    "default": false,
    "n_units": 50,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -654,7 +654,7 @@
    "default": false,
    "n_units": 51,
    "paper_session": true,
-   "paper_link": "inferred: listed among the 18 linear-track sessions of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
+   "paper_link": "inferred: listed among the 12 linear-track recordings (18 rows of recording and track segment) of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
    "verification": "",
    "members": [
     {
@@ -809,7 +809,7 @@
    "default": false,
    "n_units": 51,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -964,7 +964,7 @@
    "default": false,
    "n_units": 47,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -1119,7 +1119,7 @@
    "default": false,
    "n_units": 86,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -1274,7 +1274,7 @@
    "default": true,
    "n_units": 87,
    "paper_session": true,
-   "paper_link": "inferred: listed among the 18 linear-track sessions of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
+   "paper_link": "inferred: listed among the 12 linear-track recordings (18 rows of recording and track segment) of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
    "verification": "read 2026-11-11: 87 clusters from 2 up on 12 shanks, every one in hc-3's cell table for gor01-6-7 (3 listed units have no spike here); the last spike at 2587.80 s against hc-3's 2587.808 s session length; fig1.nel's 258,427 spike times fall within 1 us of an hc-3 detected spike for 95.3% (none shifted 0.1 s, 3.0% shifted 1 s); its pos2d support is 2 intervals, 0-1180 s and 1250-2580 s, as nelpy's hc-3 table gives them",
    "members": [
     {
@@ -1455,7 +1455,7 @@
    "default": false,
    "n_units": 66,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -1570,7 +1570,7 @@
    "default": false,
    "n_units": 65,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -1685,7 +1685,7 @@
    "default": false,
    "n_units": 60,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -1800,7 +1800,7 @@
    "default": false,
    "n_units": 28,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -1915,7 +1915,7 @@
    "default": false,
    "n_units": 29,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2030,7 +2030,7 @@
    "default": false,
    "n_units": 30,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2145,7 +2145,7 @@
    "default": false,
    "n_units": 33,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2260,7 +2260,7 @@
    "default": false,
    "n_units": 31,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2375,7 +2375,7 @@
    "default": false,
    "n_units": 29,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2490,7 +2490,7 @@
    "default": false,
    "n_units": 49,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2605,7 +2605,7 @@
    "default": false,
    "n_units": 51,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2720,7 +2720,7 @@
    "default": false,
    "n_units": 49,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2835,7 +2835,7 @@
    "default": false,
    "n_units": 45,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -2950,7 +2950,7 @@
    "default": false,
    "n_units": 49,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -3065,7 +3065,7 @@
    "default": false,
    "n_units": 51,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
@@ -3180,7 +3180,7 @@
    "default": false,
    "n_units": 36,
    "paper_session": true,
-   "paper_link": "inferred: listed among the 18 linear-track sessions of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
+   "paper_link": "inferred: listed among the 12 linear-track recordings (18 rows of recording and track segment) of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
    "verification": "",
    "members": [
     {
@@ -3295,7 +3295,7 @@
    "default": false,
    "n_units": 39,
    "paper_session": true,
-   "paper_link": "inferred: listed among the 18 linear-track sessions of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
+   "paper_link": "inferred: listed among the 12 linear-track recordings (18 rows of recording and track segment) of Maboudi et al. 2018 (Figure2.ipynb output), 'previously used by [Diba and Buzsáki, 2007]'",
    "verification": "",
    "members": [
     {
@@ -3410,7 +3410,7 @@
    "default": false,
    "n_units": 39,
    "paper_session": false,
-   "paper_link": "none found: not among Maboudi et al. 2018's 18 sessions",
+   "paper_link": "none found: not among Maboudi et al. 2018's 12 recordings, chosen for at least 20 place cells and 30 population bursts",
    "verification": "",
    "members": [
     {
