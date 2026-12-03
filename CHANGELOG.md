@@ -48,17 +48,29 @@
   `olafsdottir_2016.corner_stops` and `engagement_sections` build them.
 - A second worked result, `olafsdottir_2016.AWAKE_RESULT`, with its criterion
   fixed before the run: `literature_methods.olafsdottir_2017` candidates on the
-  track and `OLAFSDOTTIR_2017` judgments, pooled over the deposit's days. It
-  is met: 97 of 325 putative trajectory events (29.8%) on the 10 days are
-  replay, against the paper's 38.1% (band 28.1% to 48.1%); the paper's
+  track and `OLAFSDOTTIR_2017` judgments, pooled over the deposit's days. With
+  the 2017 paper's place fields of 20 contiguous 2 cm bins (40 cm) it is not
+  met: 99 of 372 putative trajectory events (26.6%) on the 10 days are replay,
+  against the paper's 38.1% (band 28.1% to 48.1%); the paper's
   97.5th-percentile rule, one shuffle looser than the preset's p < 0.025, calls
-  118 (36.3%).
+  127 (34.1%). The field length was corrected after the first run, which took
+  the 2016 paper's 20 cm and met the criterion (97 of 325, 29.8%); both runs
+  are pinned.
 - `olafsdottir_2016.AWAKE_CONTENT`: the paper's main finding, engaged
-  reactivations congruent with the running direction, is not met when each
-  direction is decoded on its own as the Methods describe (43.3% against a
-  chance of 50.5%). That decode names the running direction in 50.4% of running
-  bins; `decode_jointly` names it in 81.3% and gives 63.8% congruent engaged
-  events (the paper 62.26%), but disengaged events are as congruent (60.6%).
+  reactivations more congruent with the running direction than chance and than
+  disengaged ones, is not met. Decoded as the Methods do, both directions on
+  one scale (`decode_jointly`), 60.4% of engaged events are congruent (the
+  paper 62.26%, chance 48.9%), but so are 60.0% of disengaged ones. The decode
+  fixed before the run normalized each direction apart, which misreads the
+  Methods; it is kept as `pre_registered_separately_normalized` (40.7%
+  engaged) and names the running direction in 52.1% of running bins, against
+  77.2% decoded jointly.
+- `ripple_detection` leaves out an event with any sample of unknown speed (the
+  big LED not found): on the 10 days that removes 241 of the 613 trajectory
+  candidates that are otherwise slow enough. The corner-stop watch-out now
+  gives the share of samples with no speed (19.0% on the default day) and the
+  slow share among the others (13.1%), where it counted samples with no speed
+  as not slow (10.6%).
 - `R2192-2014-10-01` loads with a warning: a rest tetrode file in the deposit
   is zero-filled from inside one spike to its end. The load keeps the spikes
   before the zeros. No unit loses spikes, but `rec.marks` has no spikes on that

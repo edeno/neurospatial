@@ -203,7 +203,7 @@ only 1.8% of the rest lies in still stretches of a minute or more by that
 measure. Sleep would need the LFP (a theta/delta ratio, say), which the paper did
 not use.
 
-So an awake-replay reproduction cannot come from this paper. It comes from
+So an awake-replay result cannot come from this paper. It is tried with
 Ólafsdóttir, Carpenter & Barry 2017, on the same track and these rats: see
 [Awake replay at the corners](#awake-replay-at-the-corners-2017-paper).
 
@@ -331,14 +331,15 @@ engaged = run_method(
 ### What was run
 
 Fixed in writing before any candidate event on a track was detected or judged
-(the constants above `SEED_2017` in `tests/datasets/test_olafsdottir_2016.py`):
+(the constants above `SEED_2017` in `tests/datasets/test_olafsdottir_2016.py`),
+then corrected in two places after the first run's results were seen (below):
 
 - **Which days.** The paper's rule: a session enters if the median error of
   decoding the running rat in 500 ms bins is at most 30 cm. Here the place
   cells' outbound and inbound maps over all runs decode each run with its own
   direction's maps; the error is the distance along the track from the most
   probable bin to the rat, in bins where it runs faster than 10 cm/s. All 10
-  days pass, at 5.1 to 22.1 cm. (`R2192-2014-10-01` entered after the first
+  days pass, at 5.2 to 22.7 cm. (`R2192-2014-10-01` entered after the first
   run, once the reader kept the spikes before its zero-filled file: the rule
   was every day the deposit's files can be read for, so the analysis did not
   change.)
@@ -346,10 +347,11 @@ Fixed in writing before any candidate event on a track was detected or judged
   rest) cannot be applied: the deposit does not number days, and neither R2336
   rest is short.
 - **Place cells**, the paper's rule on its 2017 maps (2 cm bins, Gaussian of
-  sigma 10 cm, ends and corners left out, speed above 10 cm/s): a field of 20
-  contiguous bins above the cell's mean track rate and a peak above 1 Hz, in
+  sigma 10 cm, ends and corners left out, speed above 10 cm/s): "firing greater
+  than its mean rate for 20 contiguous bins", 40 cm, and a peak above 1 Hz, in
   either direction. Interneurons, "narrow waveforms and high firing rates" in the
   paper, are a mean track rate above 5 Hz, our choice, as in the 2016 result.
+  24 to 65 place cells a day.
 - **Candidates**: `literature_methods.olafsdottir_2017` on the track trial at
   1 kHz (place-cell multi-unit activity smoothed by 5 ms, above its mean by 3 SD,
   bounded at the mean, at least 40 ms, the rat below 3 cm/s throughout, by the
@@ -358,12 +360,12 @@ Fixed in writing before any candidate event on a track was detected or judged
 - **Trajectory events judged** by `OLAFSDOTTIR_2017` as packaged: each
   direction's posterior in 10 ms bins scored, the direction with the higher
   score kept with its own p, replay at p < 0.025.
-- **Reactivation events** decoded from their summed spikes with each
-  direction's maps, as the Methods describe ("two posterior probability
-  matrices were generated for each event"); the arm of the six (three arms, two
-  directions) with the most posterior is the event's, congruent when its
-  direction is the run the rat arrived on. Chance is the paper's cell-ID
-  shuffle: each active place cell's spikes given to a silent one, 100 times.
+- **Reactivation events** decoded from their summed spikes with both
+  directions' maps in one posterior (`neurospatial.decoding.decode_jointly`);
+  the arm of the six (three arms, two directions) with the most posterior is
+  the event's, congruent when its direction is the run the rat arrived on.
+  Chance is the paper's cell-ID shuffle: each active place cell's spikes given
+  to a silent one, 100 times.
 - **Criteria.** A, the worked result: pooled over the days, the share of
   trajectory events judged replay lies within 10 points of the paper's pooled
   38.1% (513 of 1,347; the paper gives 149 engaged and 364 disengaged replay
@@ -372,16 +374,39 @@ Fixed in writing before any candidate event on a track was detected or judged
   than chance and than disengaged ones, each by the paper's bootstrap (more
   than 97.5% of 10,000 resamples).
 
+**Corrected after the first run.** Both corrections came after its results
+were seen; the first run's results are kept below and pinned beside the
+corrected ones.
+
+- *Place fields.* The first run took fields of 20 cm (10 bins), the 2016
+  paper's length, though the rule written beforehand says the 2017 paper's 20
+  contiguous bins. The corrected run takes 40 cm, which leaves 0 to 6 fewer
+  place cells a day.
+- *The reactivation decode.* The first run decoded each direction on its own,
+  each posterior summing to 1, reading "two posterior probability matrices
+  were generated for each event" as two separate decodes. That misreads the
+  Methods. They sum each arm's probability over the two directions "to
+  identify which arm was being expressed most strongly", and they normalize a
+  posterior to sum to one only in the trajectory analysis, listed as an
+  exception to the reactivation decode. Their congruence measure, (Pc − Pi) /
+  (Pc + Pi) with Pc and Pi the probability on the congruent and incongruent
+  runs, would be 0 for every event if each direction summed to 1. So the two
+  directions share one scale, as in `decode_jointly`.
+
 ### Results
 
-**Criterion A is met: 97 of 325 trajectory events (29.8%) are judged replay**,
-inside 28.1% to 48.1%, though near its lower edge.
+**Criterion A is not met: 99 of 372 trajectory events (26.6%) are judged
+replay**, 1.5 points below 28.1% to 48.1%. The first run, with 20 cm fields,
+met it: 97 of 325 (29.8%).
 
 | Pooled over 10 days | Engaged | Disengaged | Pooled | Paper |
 | --- | --- | --- | --- | --- |
-| Putative trajectory events | 63 | 262 | 325 | 404, 943, 1,347 |
-| Judged replay by `OLAFSDOTTIR_2017` | 19 (30.2%) | 78 (29.8%) | 97 (29.8%) | 36.88%, 38.60%, 38.1% |
-| By the paper's rule, at most 2 of 100 shuffles as high | 24 (38.1%) | 94 (35.9%) | 118 (36.3%) | |
+| Putative trajectory events | 73 | 299 | 372 | 404, 943, 1,347 |
+| Judged replay by `OLAFSDOTTIR_2017` | 21 (28.8%) | 78 (26.1%) | 99 (26.6%) | 36.88%, 38.60%, 38.1% |
+| By the paper's rule, at most 2 of 100 shuffles as high | 24 (32.9%) | 103 (34.4%) | 127 (34.1%) | |
+| First run (20 cm fields): putative | 63 | 262 | 325 | |
+| First run: judged replay by `OLAFSDOTTIR_2017` | 19 (30.2%) | 78 (29.8%) | 97 (29.8%) | |
+| First run: by the paper's rule | 24 (38.1%) | 94 (35.9%) | 118 (36.3%) | |
 
 As in the paper, the engaged and disengaged shares are close. Two differences
 from the paper are measured here:
@@ -389,49 +414,54 @@ from the paper are measured here:
 - **The threshold.** The paper calls an event replay when its score exceeds the
   97.5th percentile of its 100 shuffles, which allows 2 shuffles as high;
   `OLAFSDOTTIR_2017` takes p = (k + 1) / (n + 1) < 0.025, which allows 1. The
-  paper's rule calls 21 more events replay, 36.3% of the 325.
-- **Fewer events.** 325 putative trajectory events on 10 days, against the
-  paper's 1,347 on 24 sessions. The rat must stay below 3 cm/s through an event,
-  and by `compute_speed`'s default (0.1 s smoothing) the head LED is that slow
-  in 10.6% of the default day's corner stops, since the head moves while the
-  rat eats. The paper does not say how it
-  estimated speed.
+  paper's rule calls 28 more events replay, 34.1% of the 372, inside the band.
+- **Fewer events.** 372 putative trajectory events on 10 days, against the
+  paper's 1,347 on 24 sessions. The rat must stay below 3 cm/s through an
+  event, by `compute_speed`'s default (0.1 s smoothing of the head LED). In the
+  default day's corner stops the speed is unknown in 19.0% of the samples,
+  where the big LED is not found at or next to them, and below 3 cm/s in 13.1%
+  of the others, since the head moves while the rat eats. `ripple_detection`
+  leaves out an event with any sample of unknown speed. Counting those samples
+  as slow, the detector finds 613 trajectory candidates on the 10 days instead
+  of 372: the rule removes 241 (and 977 of 2,213 reactivation candidates). The paper does
+  not say how it estimated speed or what it did where the rat was not tracked.
 
-**Criterion B is not met.** Decoded as the Methods describe, engaged
-reactivations are congruent in 122 of 282 (43.3%), against a cell-ID shuffle
-chance of 50.5% (0.85% of resamples above chance), and disengaged ones in 519 of
-994 (52.2%, chance 48.2%).
-
-The cause is the decode, not the data. Each direction's posterior sums to 1 on
-its own, so comparing arms across the two cannot say which direction the spikes
-match. On the default day's runs, the same rule names the direction the rat is
-running in 1,292 of 2,564 bins of 500 ms (50.4%, a coin's rate);
-`neurospatial.decoding.decode_jointly`, one posterior over both directions'
-maps, names it in 2,084 (81.3%). Decoded jointly, which was not fixed before the
-run:
+**Criterion B is not met.** With both directions decoded on one scale, as the
+Methods do:
 
 | Reactivation events, pooled | Engaged | Disengaged |
 | --- | --- | --- |
-| Congruent | 180 of 282 (63.8%) | 602 of 994 (60.6%) |
-| Cell-ID shuffle chance | 49.6% | 52.3% |
+| Congruent | 165 of 273 (60.4%) | 578 of 963 (60.0%) |
+| Cell-ID shuffle chance | 48.9% | 51.3% |
 | Resamples above chance | 100% | 100% |
 | The paper | 62.26% | 52.19% |
 
-The engaged share matches the paper's, but disengaged events are as congruent
-(83.7% of resampled engaged-minus-disengaged differences above 0), where the
-paper found no bias. Whether the paper decoded the two directions together is
-not stated; its Methods say "two posterior probability matrices were generated
-for each event".
+The engaged share is close to the paper's, but disengaged events are as
+congruent (55.3% of resampled engaged-minus-disengaged differences above 0),
+where the paper found no bias.
 
-The 2017 tests load the 10 days and take about 3 minutes.
+The first run's decode, each direction normalized apart, gives engaged
+reactivations congruent in 111 of 273 (40.7%) against a chance of 49.9%
+(0.06% of resamples above chance), and disengaged ones in 509 of 963 (52.9%,
+chance 48.1%). With 20 cm fields, as first run, it gave 122 of 282 (43.3%,
+chance 50.5%) and 519 of 994 (52.2%, chance 48.2%). That decode cannot tell
+the directions apart: on the default day's runs, its arm of six names the
+direction the rat is running in 1,333 of 2,561 bins of 500 ms with spikes
+(52.1%, near a coin's rate); the joint decode names it in 1,977 (77.2%).
+
+The 2017 tests load the 10 days, run both the corrected and the first
+analysis, and take about 10 minutes.
 
 `test_2017_every_day_enters_by_its_decoding_error`,
 `test_2017_worked_result_share_of_trajectory_events_judged_replay`,
-`test_2017_congruence_as_the_methods_decode_it`,
-`test_2017_congruence_decoded_jointly` and
+`test_2017_congruence_decoded_jointly`,
+`test_2017_congruence_pre_registered_separately_normalized`,
+`test_2017_events_with_an_unknown_speed_are_left_out` and
 `test_separate_decodes_cannot_tell_the_running_direction` in
 `tests/datasets/test_olafsdottir_2016.py` pin these numbers;
 `olafsdottir_2016.AWAKE_RESULT` and `AWAKE_CONTENT` record them.
+`scripts/reproductions/olafsdottir_2016/corner_stops.py` measures the corner
+stops' speeds and directions.
 
 ## Cite
 
