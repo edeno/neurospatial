@@ -37,10 +37,11 @@ What the loader converts:
   velocity in cm/s, is not loaded (see ``params["speed_smooth_window"]``).
 - epochs: ``run``, the rows of the file's ``epoch intervals`` that hold trials
   (W-maze sessions), ``rest`` the others (the sleep box), and ``trials``.
-- trials: the file's table: ``start_well``, ``end_well`` (1 is the centre
-  well), ``trajectory_type`` (0 outbound, 1 inbound) and ``correct``. A trial
-  runs from leaving one well to leaving the next, so its end holds the stay
-  at its end well.
+- trials: the file's table: ``start_well``, ``end_well`` ("Well-1 Center;
+  Well-2 Left; Well-3 Right", the file's column descriptions),
+  ``trajectory_type`` ("Inbound = 1; Outbound = 0") and ``correct``. The
+  trials conversion quotes the descriptions. A trial runs from leaving one
+  well to leaving the next, so its end holds the stay at its end well.
 - ``units``: ``brain_region`` CA1 or PFC from the electrodes table's
   ``location``, by each unit's tetrode; ``tetrode`` is that number. The units
   table's ``electrodes`` column holds tetrode numbers, not rows of the
@@ -49,7 +50,7 @@ What the loader converts:
 - environment: the W-maze as a track graph (three arms joined by a base), its
   six nodes fitted to the tracked samples of the run epochs, in 2 cm bins; the
   three wells, the arms' ends, as the point regions ``well_1`` (centre),
-  ``well_2`` and ``well_3``.
+  ``well_2`` (left) and ``well_3`` (right), as the trials table names them.
 - headings: none.
 - ``rec.lfp``: the file's LFP, 1,500 Hz, in µV, two channels per tetrode:
   ``Ref ON``, referenced to the local reference tetrode as the paper's
@@ -536,6 +537,10 @@ def load_session(
             .to_numpy(dtype=np.float64)
         )
         table = nwb.trials.to_dataframe().reset_index()
+        described = {
+            column: str(nwb.trials[column].description)
+            for column in ("start_well", "end_well", "trajectory_type", "correct")
+        }
         lfp = nwb.processing[_LFP[0]][_LFP[1]][_LFP[2]]
         lfp_rows = [int(row) for row in lfp.electrodes.data[:]]
         lfp_span = (float(lfp.timestamps[0]), float(lfp.timestamps[-1]))
@@ -622,8 +627,7 @@ def load_session(
                 f"positions: columns 0 and 1 of {_POSITION}, cm, as stored",
                 "stated",
                 f"the series' comments {comments!r} and unit {stated_unit!r}; its "
-                "reference frame 'center well'. The camera frame's handedness is not "
-                "stated, so which of wells 2 and 3 is the paper's left is not known",
+                "reference frame 'center well'",
             ),
             _speed_conversion(times, positions, velocity, in_run),
             Conversion(
@@ -635,7 +639,7 @@ def load_session(
                 f"Here {len(run)} rows hold the {len(trial_rows)} trials and "
                 f"{len(rest)} hold none",
             ),
-            _trial_conversion(times, positions, velocity, table, wells),
+            _trial_conversion(times, positions, velocity, table, wells, described),
             _region_conversion(unit_tetrodes, electrodes),
             placement.conversion,
         ),
@@ -897,8 +901,9 @@ def _trial_conversion(
     velocity: NDArray[np.float64],
     table: Any,
     wells: Mapping[int, NDArray[np.float64]],
+    described: Mapping[str, str],
 ) -> Conversion:
-    """Where a trial's stop falls: as the rat leaves its end well, with numbers."""
+    """Where a trial's stop falls, with the table's column descriptions."""
     stops = table["stop_time"].to_numpy(dtype=np.float64)
     ends = table["end_well"].to_numpy(dtype=int)
     index = np.clip(np.searchsorted(times, stops), 0, times.size - 1)
@@ -911,13 +916,14 @@ def _trial_conversion(
     later = np.clip(index + 30, 0, times.size - 1)
     return Conversion(
         "trials: the file's table as stored (start_well, end_well, "
-        "trajectory_type, correct); well 1 is the centre well, trajectory_type 0 "
-        "outbound (from well 1) and 1 inbound; a trial ends as the rat leaves its "
-        "end well",
+        "trajectory_type, correct), named by its column descriptions; a trial "
+        "ends as the rat leaves its end well",
         "inferred",
-        "the file says only 'trial data and properties'. Every trial with "
-        "trajectory_type 0 starts at well 1, whose arm is the middle one. Each "
-        "trial starts where the one before stops; at a trial's stop the authors' "
+        "the column descriptions: "
+        + "; ".join(f"{name} {text!r}" for name, text in described.items())
+        + ". Every trial with trajectory_type 0 starts at well 1, whose arm is the "
+        "middle one. Each trial starts where the one before stops; at a trial's "
+        "stop the authors' "
         f"velocity is a median {np.nanmedian(velocity[index]):.1f} cm/s, and a "
         f"median {np.nanmedian(velocity[later]):.1f} cm/s 30 frames later, and "
         f"the rat is a median {np.nanmedian(distance):.1f} cm from the end of its "

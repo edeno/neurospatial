@@ -276,6 +276,8 @@ def test_trial_stops_are_reported_as_departures(synthetic, entry):
     assert "the rat is a median 20.0 cm from the end of its end well's arm" in (
         trials.evidence
     )
+    # The table's column descriptions are quoted.
+    assert "start_well 'start'; end_well 'end'" in trials.evidence
 
 
 def test_lfp_source_reads_columns_and_windows(synthetic, entry):
@@ -577,8 +579,9 @@ def _lab_code_p(posterior, positions, counts, rng):
 
     ``ProcessData/jds_replay_decoding_CA1_M.m`` of JadhavLab/PrefrontalRipples
     at 72f0f3e841117c5979d0f68624ed8f4a1a17b550 (written for Shin & Jadhav
-    2024; no code of the 2019 paper is public), read for comparison and
-    reproduced here only to measure how its choices change verdicts: the
+    2024; no code of the 2019 paper is public) is a sleep-replay script (15 ms
+    bins, no well cut, sleep SWRs). Only its line-fit sampling and p-value are
+    reproduced here, to measure how they change verdicts: the
     posterior of the bins with spikes, normalized within the trajectory;
     10,000 samples in all, each time bin drawn in proportion to its spike
     count and a position from its posterior; R-squared of position on bin
@@ -850,9 +853,54 @@ def test_loads_default_session(session_entry, assert_default_session):
     assert "a median 18.2 cm from the end of its end well's arm" in (
         text["trials"].evidence
     )
+    assert (
+        "start_well 'well ID at trajectory start (Well-1 Center; Well-2 Left; "
+        "Well-3 Right)'" in text["trials"].evidence
+    )
     assert "track_width 34.7 cm" in text["environment"].text
     assert any("for 35 of the 72 units here" in t for t in rec.watch_outs)
     assert any("75% of the tracked samples of the rest" in t for t in rec.watch_outs)
+
+
+@pytest.mark.realdata
+@NWB_DEVICE_DEPRECATION
+def test_units_read_as_rows_would_sit_on_the_reference_tetrode():
+    """Read as electrode rows, 6 of JS14's units would sit on its CA1 reference.
+
+    The value 26 names row 26, tetrode 14's Ref OFF channel. Tetrode 14's two
+    LFP channels are equal, as a reference tetrode's are, while another CA1
+    tetrode's differ; read as tetrode numbers no unit is on tetrode 14. Rows
+    would also put the units of values 5, 9 and 17 on Ref ON channels and the
+    others on Ref OFF channels. Reads the tables and 1 s of LFP by byte range.
+    """
+    from neurospatial.datasets._fetch import open_nwb
+    from neurospatial.datasets._load import _session_entry, _stream_url
+    from neurospatial.datasets.shin_2019 import _channel_names, _direct
+
+    entry = _session_entry("shin_2019", "sub-JDS-SingleDay-JS14")
+    with open_nwb(_direct(_stream_url(entry))) as nwb:
+        electrodes = nwb.electrodes.to_dataframe().reset_index(drop=True)
+        values = np.asarray(nwb.units.electrodes.data[:], dtype=int)
+        series = nwb.processing["ecephys"]["LFP"]["ElectricalSeries"]
+        columns = {
+            name: k
+            for k, name in enumerate(
+                np.array(_channel_names(electrodes))[series.electrodes.data[:]]
+            )
+        }
+        second = np.asarray(series.data[1_000_000:1_001_500], dtype=np.float64)
+    rows = electrodes.iloc[values]
+    assert int(np.sum(values == 26)) == 6
+    assert set(rows["group_name"][values == 26]) == {"tetrode14"}
+    assert 14 not in values
+    reference = second[:, columns["tetrode14 Ref ON"]]
+    np.testing.assert_array_equal(reference, second[:, columns["tetrode14 Ref OFF"]])
+    other = (
+        second[:, columns["tetrode5 Ref ON"]] - second[:, columns["tetrode5 Ref OFF"]]
+    )
+    assert np.std(other) > 1.0
+    on = sorted(set(values[(rows["label"] == "Ref ON").to_numpy()].tolist()))
+    assert on == [5, 9, 17]
 
 
 def _summary(visits):
@@ -931,7 +979,12 @@ def test_lab_code_changes_verdicts_both_ways_on_js14(js14):
 @NWB_DEVICE_DEPRECATION
 @pytest.mark.filterwarnings("ignore::UserWarning")
 def test_ca1_units_fire_in_swrs_and_pfc_units_do_not(js14):
-    """Evidence for reading the units' electrodes as tetrodes: SWR modulation by area."""
+    """With the units' areas read by tetrode, CA1 units fire more in SWRs, PFC units not.
+
+    Pins the median ratio by area under the tetrode reading only; it does not
+    compare with the row reading (see
+    ``test_units_read_as_rows_would_sit_on_the_reference_tetrode``).
+    """
     from neurospatial.datasets import shin_2019
 
     rec = js14["rec"]

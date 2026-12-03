@@ -5512,23 +5512,26 @@ SHIN_2019 = dataclasses.replace(
         "rule not applied here.",
         "Time bins without spikes are dropped, by citation of Karlsson & "
         "Frank, and keep their times.",
-        "The lineage code (JadhavLab/PrefrontalRipples, written for Shin & "
-        "Jadhav 2024) draws 10,000 samples in total split by spike count, "
-        "averages R² over 500 resamples and scores each shuffle once; the "
-        "recipe follows the paper's text. The paper says only that 'the p "
-        "value was calculated based on a Monte Carlo shuffle'; the p-value as "
-        "the share of shuffles with a larger R² comes from Karlsson & Frank "
-        "(2009), which it cites, and the lineage code. Here (k + 1) / (n + "
-        "1), the same verdict at alpha 0.05 with 1,500 shuffles.",
+        "No code of the 2019 paper is public. The lab's replay script "
+        "jds_replay_decoding_CA1_M.m (JadhavLab/PrefrontalRipples, written "
+        "for Shin & Jadhav 2024) decodes sleep SWRs (15 ms bins, no well "
+        "cut); only its line fit is compared here: it draws 10,000 samples in "
+        "total split by spike count, averages R² over 500 resamples and "
+        "scores each shuffle once. The recipe follows the paper's text. The "
+        "paper says only that 'the p value was calculated based on a Monte "
+        "Carlo shuffle'; the p-value as the share of shuffles with a larger "
+        "R² comes from Karlsson & Frank (2009), which it cites, and that "
+        "script. Here (k + 1) / (n + 1): with 1,500 shuffles both k / n < "
+        "0.05 and (k + 1) / (n + 1) < 0.05 hold exactly when k <= 74, so the "
+        "+1 changes no verdict.",
         "Measured on Shin et al.'s own data (DANDI 000978, rat JS14, the "
         "shin_2019 dataset's worked result): of 735 candidate events at the "
-        "reward wells, this recipe calls 180 replay and the lineage code's "
-        "p-value, run on the same joint decodes, 159; 36 are replay only "
-        "here and 15 only there. The causes are its sampling (10,000 samples "
-        "in all, split by spike count; R² averaged over 500 draws; each "
-        "shuffle drawn once) and its p-value without +1, taken together: the "
-        "counts are not split among them. "
-        "tests/datasets/test_shin_2019.py pins both counts.",
+        "reward wells, this recipe calls 180 replay and that script's line "
+        "fit, run on the same joint decodes, 159; 36 are replay only here "
+        "and 15 only there. The differences come from its sampling (10,000 "
+        "samples in all, split by spike count; R² averaged over 500 draws; "
+        "each shuffle drawn once) and from the random draws on each side, "
+        "not from the +1. tests/datasets/test_shin_2019.py pins both counts.",
     ),
 )
 
