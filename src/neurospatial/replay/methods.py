@@ -4723,9 +4723,10 @@ CAREY_2019 = ReplayMethod(
         "sequences that overlap a sharp-wave ripple and match one arm, not "
         "both; those event-level rules are not applied here.",
         "Counts in 5 ms bins summed over a 25 ms boxcar.",
-        "The paper's text discards sequences whose time bins appear in more "
-        "than 5% of sequences found in 500 identity shuffles of the tuning "
-        "curves over the session; Generate_DecSeqShuf.m instead permutes "
+        "The paper's text keeps a sequence only when, averaged over its time "
+        "bins, the proportion of 500 identity shuffles of the tuning curves "
+        "over the session in which a bin was also in a sequence was 0.05 or "
+        "less; Generate_DecSeqShuf.m instead permutes "
         "spike counts within each time bin, and shuf_Q(shuf_mask) uses row "
         "numbers as linear indices, so every shuffled time bin is read from "
         "the session's first bin. That session-level filter is not applied "

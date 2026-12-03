@@ -24,7 +24,7 @@ from neurospatial.datasets import load
 from neurospatial.datasets._fetch import cache_root
 
 REFERENCE = Path(__file__).parents[1] / "data" / "carey_2019"
-#: Supplementary Fig. 6 of the paper: sequences per rat, and the total in the Results.
+#: Supplementary Fig. 6 of the paper: sequences per rat, and the total in the Fig. 4 legend.
 PAPER_PER_RAT = {"R042": 1257, "R044": 95, "R050": 429, "R064": 1999}
 PAPER_TOTAL = 3780
 #: The authors' code in Octave, shuffles off (the identity-shuffle filter
@@ -100,7 +100,7 @@ def test_the_port_reproduces_the_authors_run_on_the_default_session():
 def test_the_port_reproduces_the_authors_run_on_all_paper_sessions():
     """All 19 sessions, about 25 minutes: 3,657 sequences, each identical to the authors' code's.
 
-    The paper reports 3,780 (Results) and per rat 1,257 / 95 / 429 / 1,999
+    The paper reports 3,780 (Fig. 4 legend) and per rat 1,257 / 95 / 429 / 1,999
     (Supplementary Fig. 6). The authors' code gives 3% fewer on the public
     data; the cause is not found (scripts/reproductions/carey_2019/README.md).
     """

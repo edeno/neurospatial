@@ -206,13 +206,13 @@ WORKED_RESULT: dict[str, Any] = {
     ),
     "quote": (
         '"3,780 total sequences were detected across all animals and sessions" '
-        '(Results); "Individual sequence numbers are 1257 sequences for R042 (5 '
+        '(Fig. 4 legend); "Individual sequence numbers are 1257 sequences for R042 (5 '
         "sessions), 95 for R044 (2 sessions), 429 for R050 (6 sessions) and 1999 "
         'for R064 (6 sessions)." (Supplementary Fig. 6)'
     ),
     "source": (
         "Carey, Tanaka & van der Meer 2019, Nature Neuroscience 22:1450-1459, "
-        "Results, Methods and the Supplementary Fig. 6 legend"
+        "Fig. 4 legend, Methods and the Supplementary Fig. 6 legend"
     ),
     "paper": (
         "no number for one session; 429 sequences over R050's 6 sessions, with "
