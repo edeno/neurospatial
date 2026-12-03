@@ -20,7 +20,7 @@ import pytest
 from carey_authors_route import session_sequences
 from test_carey_2019 import _intervals_of, _paper_candidates
 
-from neurospatial.datasets import load
+from neurospatial.datasets import carey_2019, load
 from neurospatial.datasets._fetch import cache_root
 
 REFERENCE = Path(__file__).parents[1] / "data" / "carey_2019"
@@ -184,3 +184,65 @@ def test_where_neurospatial_and_the_tie_free_code_differ():
             median, rel=0.01
         )
         assert seen[side]["cell_bin_rates_below_1e-10"] == below
+
+
+@pytest.mark.realdata
+def test_the_units_the_worked_route_and_the_code_keep():
+    """R050-2014-03-29: three units differ, each by one named step.
+
+    The 25-spike rule counts a unit's spikes in the matched trials, on the
+    track between its excluded ends, while running. TT04_8 and TT11_3 pass on
+    the route and not in the code because of the speed (the session's against
+    ``dxdt.m``'s); TT15_1 passes in the code because it places samples off
+    the track at the nearest drawn point, where the route leaves out samples
+    outside the track's width. Swapping that one step swaps the count.
+    """
+    import test_carey_2019 as route
+    from carey_authors_route import dxdt, inside, linearize, tsd_to_iv
+
+    session = "R050-2014-03-29"
+    rec = load("carey_2019", session=session)
+    names = list(rec.units.index)
+    info = json.loads((REFERENCE / "authors_octave_sessions.json").read_text())[session]
+    tracked = np.isfinite(rec.positions).all(axis=1)
+    times, xy = rec.times[tracked], rec.positions[tracked]
+    pathlength = float(rec.params["pathlength"])
+    speed = np.hypot(dxdt(times, xy[:, 0]), dxdt(times, xy[:, 1]))
+    code_running = tsd_to_iv(times, speed > rec.params["min_speed"])
+    moving = np.nan_to_num(rec._speed) > rec.params["min_speed"]
+    differ, counts = {}, {}
+    for side in ("left", "right"):
+        _, units, _, _ = route._rates_on_side(rec, side, rec.spike_times)
+        ours = {names[u] for u in units}
+        theirs = {n.split(f"{session}-")[1].split(".")[0] for n in info[side]["units"]}
+        differ[side] = sorted(ours ^ theirs)
+        env = carey_2019.trajectory_environment(
+            rec.params[f"{side}_trajectory"],
+            track_width=rec.params["track_width"],
+            name=side,
+        )
+        on_track = np.isfinite(route._kept_positions(rec, env)).all(axis=1)
+        linear = linearize(xy, rec.params[f"{side}_trajectory"], pathlength)
+        code_track = [
+            tsd_to_iv(times, linear > route.TRACK_ENDS[0]),
+            tsd_to_iv(times, linear < pathlength - route.TRACK_ENDS[1]),
+        ]
+        epochs = route._trial_epochs(rec, side)
+        for name in differ[side]:
+            train = rec.spike_times[names.index(name)]
+            train = train[inside(train, epochs)]
+            sample = np.clip(np.searchsorted(rec.times, train), 0, rec.times.size - 1)
+            track = (
+                on_track[sample],
+                inside(train, code_track[0]) & inside(train, code_track[1]),
+            )
+            running = (moving[sample], inside(train, code_running))
+            counts[name] = [
+                [int(np.sum(t & r)) for r in running] for t in track
+            ]  # [route track, code track] x [route speed, code speed]
+    assert differ == {"left": ["TT04_8"], "right": ["TT11_3", "TT15_1"]}
+    assert counts == {
+        "TT04_8": [[26, 23], [26, 23]],
+        "TT11_3": [[37, 16], [37, 16]],
+        "TT15_1": [[16, 16], [26, 26]],
+    }
