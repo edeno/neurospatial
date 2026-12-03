@@ -502,20 +502,22 @@ def _longest_run(above):
     return best
 
 
-def _place_cells(rec, min_speed=None):
-    """CA1 units with a field of 20 cm or more above their mean rate, peak above 1 Hz.
+def _place_cells(rec, min_speed=None, min_field=20.0):
+    """CA1 units with a field of ``min_field`` cm or more above their mean rate, peak above 1 Hz.
 
-    The paper's rule; the field as bins above the cell's mean rate on the track
-    is the 2017 paper's. Our choice, fixed before the run: a mean track rate
-    above 5 Hz is an interneuron (the paper: "narrow waveforms and high firing
-    rates", no numbers).
+    The 2016 paper's rule is a field whose "peak firing rate exceeded 1 Hz and
+    was at least 20 cm long"; the field as contiguous bins above the cell's
+    mean rate on the track is the 2017 paper's, whose fields are "20 contiguous
+    bins" of 2 cm (``min_field=40``). Our choice, fixed before the run: a mean
+    track rate above 5 Hz is an interneuron (both papers: "narrow waveforms and
+    high firing rates", no numbers).
     """
     ca1 = [u for u in rec.units.index if rec.units.loc[u, "brain_region"] == "CA1"]
     track = rec.epochs["track"][0]
     mean = rec.units.loc[ca1, "n_spikes_track"].to_numpy() / (track[1] - track[0])
     maps = _rate_maps(rec, ca1, min_speed)
     order = np.argsort(rec.env.to_linear(rec.env.bin_centers))
-    min_bins = int(np.ceil(20.0 / rec.params["bin_size"]))
+    min_bins = int(np.ceil(min_field / rec.params["bin_size"]))
     place = []
     for k, unit in enumerate(ca1):
         if mean[k] > 5.0:
@@ -836,7 +838,7 @@ def test_the_papers_code_against_the_preset(compared):
     ],
 )
 def test_days_matched_to_the_papers_sessions(session, n_ca1, n_place, paper_session):
-    """CA1 units bound the paper's place cells; place-cell order agrees within a rat."""
+    """A day holds at least as many CA1 units as its session's place cells."""
     from neurospatial.datasets import load
 
     day = load("olafsdottir_2016", session)
@@ -924,7 +926,21 @@ RUN_SPEED_2017 = 10.0
 #:   event's index; chance is the mean shuffled congruent share.
 SEED_2017 = 2017
 
-# The analysis of the 2017 paper, as fixed above.
+#: Corrected after the results of the run fixed above were seen. Place fields:
+#: the 2017 STAR Methods ask for "firing greater than its mean rate for 20
+#: contiguous bins" of 2 cm, 40 cm. The run fixed above took the 2016 paper's
+#: 20 cm (10 bins), though its written rule says 20 contiguous bins; its results
+#: are kept beside the corrected ones (``PRE_REGISTERED_*``). The reactivation
+#: decode: the Methods sum each arm's probability over the two directions'
+#: posteriors "to identify which arm was being expressed most strongly", and
+#: normalize "such that it summed to one" only in the trajectory analysis, so
+#: the two directions are compared on one scale, as ``decode_jointly`` does.
+#: The decode fixed above normalized each direction's posterior apart, which
+#: misreads the Methods; it is kept and reported.
+MIN_FIELD_2017 = 40.0
+PRE_REGISTERED_MIN_FIELD_2017 = 20.0
+
+# The analysis of the 2017 paper, as fixed above and corrected.
 
 #: Every deposit day, in the registry's order.
 DAYS = (
@@ -1004,8 +1020,13 @@ def _decoding_error(rec, cells, maps):
     return float(np.median(np.concatenate(errors)))
 
 
-def _candidates_2017(rec, ca1, cells):
-    """``literature_methods.olafsdottir_2017`` on the track trial, per analysis and section."""
+def _candidates_2017(rec, ca1, cells, *, unknown_speed_slow=False):
+    """``literature_methods.olafsdottir_2017`` on the track trial, per analysis and section.
+
+    ``unknown_speed_slow`` counts a sample of unknown speed (the big LED not
+    found at or next to it) as slow: the detector leaves out an event with any
+    such sample, and this measures how many that rule removes.
+    """
     from ripple_detection.literature_methods import Recording, run_method
 
     from neurospatial.datasets._ripple import _speed_on_grid, spike_counts
@@ -1016,12 +1037,15 @@ def _candidates_2017(rec, ca1, cells):
     counts = spike_counts(
         [rec.spike_times[names.index(u)] for u in ca1], grid, sampling_rate=1000.0
     )
+    speed = _speed_on_grid(rec, grid)
+    if unknown_speed_slow:
+        speed = np.nan_to_num(speed, nan=0.0)
     signals = Recording.from_arrays(
         grid,
         1000.0,
         multiunit=counts,
         place_cells=np.isin(ca1, cells),
-        speed=_speed_on_grid(rec, grid),
+        speed=speed,
     )
     found = {}
     for analysis in ("arm", "trajectory"):
@@ -1075,9 +1099,11 @@ def _judge_trajectory(rec, cells, maps, events):
 def _arm_masses(rec, maps, counts, duration, *, jointly=False):
     """Each row's summed posterior on the 3 arms of each direction, shape (n, 6).
 
-    The Methods decode each direction on its own, so each direction's
-    posterior sums to 1; ``jointly=True`` decodes both in one posterior
-    (``decode_jointly``), which can say which direction the spikes match.
+    ``jointly=True`` decodes both directions in one posterior
+    (``decode_jointly``), so the six arms are compared on one scale, as the
+    Methods' sum per arm across the two directions needs. ``jointly=False``,
+    the decode fixed before the run, normalizes each direction's posterior to
+    sum to 1 apart, which cannot say which direction the spikes match.
     """
     from neurospatial.decoding import decode_jointly, decode_position
 
@@ -1151,18 +1177,17 @@ def _reactivations(rec, cells, maps, events, *, jointly=False):
     return rows
 
 
-def _day_2017(session):
-    """The 2017 analysis of one deposit day, as small arrays and counts."""
-    rec = _load_day(session)
-    ca1, cells = _place_cells(rec, RUN_SPEED_2017)
+def _analysis_2017(rec, min_field, *, joint=True):
+    """The 2017 analysis of a loaded day, with place fields of ``min_field`` cm.
+
+    ``joint=False`` leaves out the joint reactivation decode and the count of
+    candidates the unknown-speed rule removes.
+    """
+    ca1, cells = _place_cells(rec, RUN_SPEED_2017, min_field)
     maps = _rate_maps(rec, cells, RUN_SPEED_2017)
     out = {
-        "n_ca1": len(ca1),
         "n_place": len(cells),
         "decoding_error": _decoding_error(rec, cells, maps),
-        "n_stops": len(rec.epochs["corner_stops"]),
-        "engaged_s": float(np.sum(np.diff(rec.epochs["engaged"], axis=1))),
-        "disengaged_s": float(np.sum(np.diff(rec.epochs["disengaged"], axis=1))),
     }
     if out["decoding_error"] > DECODING_ERROR_LIMIT:
         return out
@@ -1171,10 +1196,26 @@ def _day_2017(session):
         out[f"trajectory_{section}"] = _judge_trajectory(
             rec, cells, maps, found["trajectory", section]
         )
-        out[f"arm_{section}"] = _reactivations(rec, cells, maps, found["arm", section])
-        out[f"arm_joint_{section}"] = _reactivations(
-            rec, cells, maps, found["arm", section], jointly=True
+        out[f"arm_separate_{section}"] = _reactivations(
+            rec, cells, maps, found["arm", section]
         )
+        if joint:
+            out[f"arm_joint_{section}"] = _reactivations(
+                rec, cells, maps, found["arm", section], jointly=True
+            )
+    if joint:
+        relaxed = _candidates_2017(rec, ca1, cells, unknown_speed_slow=True)
+        out["candidates"] = {key: (len(found[key]), len(relaxed[key])) for key in found}
+    return out
+
+
+def _day_2017(session):
+    """The 2017 analysis of one deposit day, corrected and as first run."""
+    rec = _load_day(session)
+    out = _analysis_2017(rec, MIN_FIELD_2017)
+    out["pre_registered"] = _analysis_2017(
+        rec, PRE_REGISTERED_MIN_FIELD_2017, joint=False
+    )
     return out
 
 
@@ -1238,10 +1279,23 @@ def _congruence(days, key):
     return out
 
 
-#: Measured on every deposit day by the analysis fixed above: its place cells
+#: Measured on every deposit day by the corrected analysis: its place cells
 #: and median running decoding error, cm. Every one is within 30 cm, so all 10
 #: enter.
 MEASURED_DAYS_2017 = {
+    "R2142-2014-08-06": (26, 15.82),
+    "R2192-2014-09-17": (65, 5.24),
+    "R2192-2014-10-01": (64, 5.73),
+    "R2217-2014-12-13": (53, 6.99),
+    "R2217-2014-12-18": (36, 11.56),
+    "R2335-2015-10-26": (24, 22.71),
+    "R2336-2015-11-01": (46, 7.98),
+    "R2336-2015-11-04": (59, 6.67),
+    "R2337-2015-11-27": (45, 10.41),
+    "R2337-2015-12-01": (40, 7.98),
+}
+#: The same, as first run (fields of 20 cm): all 10 entered too.
+PRE_REGISTERED_DAYS_2017 = {
     "R2142-2014-08-06": (28, 13.94),
     "R2192-2014-09-17": (67, 5.15),
     "R2192-2014-10-01": (70, 5.41),
@@ -1256,23 +1310,37 @@ MEASURED_DAYS_2017 = {
 #: Pooled over the days, per section: trajectory events judged replay by the
 #: preset (p < 0.025), those the paper's rule calls replay (a score above the
 #: 97.5th percentile of 100 shuffles: at most 2 as high, p <= 3 / 101), and the
-#: putative events.
-MEASURED_TRAJECTORY_2017 = {"engaged": (19, 24, 63), "disengaged": (78, 94, 262)}
+#: putative events. Corrected, and as first run.
+MEASURED_TRAJECTORY_2017 = {"engaged": (21, 24, 73), "disengaged": (78, 103, 299)}
+PRE_REGISTERED_TRAJECTORY_2017 = {
+    "engaged": (19, 24, 63),
+    "disengaged": (78, 94, 262),
+}
 #: Pooled over the days, per section: (congruent, events, chance, share of
 #: resamples above chance), and the share of resampled differences above 0.
-MEASURED_CONGRUENCE_2017 = {
+#: Decoded jointly (the comparison with the paper), each direction normalized
+#: apart (the decode fixed before the run), and that decode as first run.
+MEASURED_CONGRUENCE_JOINT_2017 = {
+    "engaged": (165, 273, 0.4894, 1.0),
+    "disengaged": (578, 963, 0.513, 1.0),
+    "difference": 0.5533,
+}
+MEASURED_CONGRUENCE_SEPARATE_2017 = {
+    "engaged": (111, 273, 0.4991, 0.0006),
+    "disengaged": (509, 963, 0.4814, 0.9979),
+    "difference": 0.0001,
+}
+PRE_REGISTERED_CONGRUENCE_2017 = {
     "engaged": (122, 282, 0.5045, 0.0085),
     "disengaged": (519, 994, 0.4818, 0.9934),
     "difference": 0.0047,
 }
-MEASURED_CONGRUENCE_JOINT_2017 = {
-    "engaged": (180, 282, 0.4962, 1.0),
-    "disengaged": (602, 994, 0.5234, 1.0),
-    "difference": 0.8367,
-}
 #: On the default day's runs: (bins naming the running direction, bins with
-#: spikes), each direction decoded on its own and both decoded jointly.
-DIRECTION_READ_2017 = ((1292, 2564), (2084, 2564))
+#: spikes), each direction normalized apart and both decoded jointly.
+DIRECTION_READ_2017 = ((1333, 2561), (1977, 2561))
+#: Pooled over the days, per analysis: candidates as detected, and with a
+#: sample of unknown speed counted as slow.
+MEASURED_UNKNOWN_SPEED_2017 = {"arm": (1236, 2213), "trajectory": (372, 613)}
 
 
 @pytest.fixture(scope="module")
@@ -1289,7 +1357,7 @@ def test_a_deposit_file_zero_filled_loses_unsorted_spikes_only():
     Its SHA-256 is the registry's, so the deposit holds it so. The zeros
     begin on a 4,096-byte boundary and cut one spike in half: storage lost the
     bytes. Tetrode 4 is sorted in no trial of the day, so no unit loses
-    spikes; the marks of T4 stop 45,749 spikes early, which the watch-out says.
+    spikes; the marks of T4 stop 45,750 spikes early, which the watch-out says.
     """
     rec = _load_day("R2192-2014-10-01")
     assert rec.failed_checks == ()
@@ -1318,28 +1386,60 @@ def test_unsorted_spikes_put_r2335s_second_open_field_on_the_clock():
     assert inside.sum() > 0
 
 
-@pytest.mark.realdata
-def test_2017_every_day_enters_by_its_decoding_error(days_2017):
-    measured = {
-        day: (result["n_place"], round(result["decoding_error"], 2))
-        for day, result in days_2017.items()
-    }
-    assert measured == MEASURED_DAYS_2017
-    assert all(error <= DECODING_ERROR_LIMIT for _, error in measured.values())
+def _pre_registered(days):
+    """The analysis of each day as first run, with 20 cm fields."""
+    return {day: result["pre_registered"] for day, result in days.items()}
 
 
-@pytest.mark.realdata
-def test_2017_worked_result_share_of_trajectory_events_judged_replay(days_2017):
-    """Criterion A, fixed before the run, against the paper's pooled 38.1%."""
+def _trajectory(days):
+    """Per section: judged replay by the preset, by the paper's rule, putative."""
     measured = {}
     for section in ("engaged", "disengaged"):
-        rows = _pooled(days_2017, f"trajectory_{section}")
+        rows = _pooled(days, f"trajectory_{section}")
         measured[section] = (
             sum(row[0] for row in rows),
             sum(row[1] <= 3 / 101 for row in rows),
             len(rows),
         )
+    return measured
+
+
+def _as_record(congruence):
+    """``_congruence``'s result in ``AWAKE_CONTENT``'s layout."""
+    sections = ("engaged", "disengaged")
+    return {
+        **{section: congruence[section][:2] for section in sections},
+        "chance": {section: congruence[section][2] for section in sections},
+        "above_chance": {section: congruence[section][3] for section in sections},
+        "engaged_above_disengaged": congruence["difference"],
+    }
+
+
+@pytest.mark.realdata
+def test_2017_every_day_enters_by_its_decoding_error(days_2017):
+    """All 10 days pass the paper's 30 cm rule, with 40 cm fields and as first run."""
+    for days, pinned in (
+        (days_2017, MEASURED_DAYS_2017),
+        (_pre_registered(days_2017), PRE_REGISTERED_DAYS_2017),
+    ):
+        measured = {
+            day: (result["n_place"], round(result["decoding_error"], 2))
+            for day, result in days.items()
+        }
+        assert measured == pinned
+        assert all(error <= DECODING_ERROR_LIMIT for _, error in measured.values())
+
+
+@pytest.mark.realdata
+def test_2017_worked_result_share_of_trajectory_events_judged_replay(days_2017):
+    """Criterion A, fixed before the run, against the paper's pooled 38.1%.
+
+    The record holds the corrected run (40 cm fields); the run as first made
+    (20 cm fields) is pinned beside it.
+    """
+    measured = _trajectory(days_2017)
     assert measured == MEASURED_TRAJECTORY_2017
+    assert _trajectory(_pre_registered(days_2017)) == PRE_REGISTERED_TRAJECTORY_2017
     share = sum(m[0] for m in measured.values()) / sum(m[2] for m in measured.values())
     record = olafsdottir_2016.AWAKE_RESULT
     met = SHARE_2017_BAND[0] <= share <= SHARE_2017_BAND[1]
@@ -1349,31 +1449,72 @@ def test_2017_worked_result_share_of_trajectory_events_judged_replay(days_2017):
 
 
 @pytest.mark.realdata
-def test_2017_congruence_as_the_methods_decode_it(days_2017):
-    """Criterion B, fixed before the run: each direction decoded on its own."""
-    measured = _congruence(days_2017, "arm")
-    assert measured == MEASURED_CONGRUENCE_2017
+def test_2017_congruence_decoded_jointly(days_2017):
+    """Criterion B, fixed before the run, on the Methods' decode: one scale for both directions.
+
+    ``decode_jointly`` puts the two directions' maps in one posterior, so the
+    six arms' summed probabilities compare as the Methods compare them.
+    """
+    measured = _congruence(days_2017, "arm_joint")
+    assert measured == MEASURED_CONGRUENCE_JOINT_2017
+    record = olafsdottir_2016.AWAKE_CONTENT
+    assert record["decoded_jointly"] == _as_record(measured)
     met = measured["engaged"][3] > 0.975 and measured["difference"] > 0.975
-    assert met is olafsdottir_2016.AWAKE_CONTENT["met"]
+    assert met is record["met"]
 
 
 @pytest.mark.realdata
-def test_2017_congruence_decoded_jointly(days_2017):
-    """Not fixed before the run: both directions in one posterior (decode_jointly)."""
-    assert _congruence(days_2017, "arm_joint") == MEASURED_CONGRUENCE_JOINT_2017
+def test_2017_congruence_pre_registered_separately_normalized(days_2017):
+    """The decode fixed before the run: each direction's posterior normalized apart.
+
+    With the corrected 40 cm fields, and as first run with 20 cm fields.
+    """
+    record = olafsdottir_2016.AWAKE_CONTENT
+    measured = _congruence(days_2017, "arm_separate")
+    assert measured == MEASURED_CONGRUENCE_SEPARATE_2017
+    assert record["pre_registered_separately_normalized"] == _as_record(measured)
+    first = _congruence(_pre_registered(days_2017), "arm_separate")
+    assert first == PRE_REGISTERED_CONGRUENCE_2017
+    assert record["pre_registered_run"] == _as_record(first)
+
+
+@pytest.mark.realdata
+def test_2017_events_with_an_unknown_speed_are_left_out(days_2017):
+    """The detector leaves out an event with any sample of unknown speed.
+
+    Pooled candidates per analysis, as detected and with such samples counted
+    as slow: the difference is what the rule removes. The trajectory events
+    as detected are the putative events judged.
+    """
+    measured = {
+        analysis: tuple(
+            sum(
+                result["candidates"][analysis, section][i]
+                for result in days_2017.values()
+                for section in ("engaged", "disengaged")
+            )
+            for i in (0, 1)
+        )
+        for analysis in ("arm", "trajectory")
+    }
+    assert measured == MEASURED_UNKNOWN_SPEED_2017
+    putative = sum(m[2] for m in MEASURED_TRAJECTORY_2017.values())
+    assert measured["trajectory"][0] == putative
 
 
 @pytest.mark.realdata
 def test_separate_decodes_cannot_tell_the_running_direction(rec):
-    """Why the Methods' reading finds no congruence: it reads no direction.
+    """Why the separately normalized decode finds no congruence: it reads no direction.
 
     On the default day's runs, in 500 ms bins with spikes, the arm of 6 with
     the most posterior names the running direction about as often as a coin
-    when each direction is decoded on its own, and far more often decoded
-    jointly.
+    when each direction's posterior is normalized apart, and far more often
+    decoded jointly.
     """
-    _, cells = _place_cells(rec, RUN_SPEED_2017)
+    _, cells = _place_cells(rec, RUN_SPEED_2017, MIN_FIELD_2017)
     maps = _rate_maps(rec, cells, RUN_SPEED_2017)
     separate = _direction_read_while_running(rec, cells, maps, jointly=False)
     joint = _direction_read_while_running(rec, cells, maps, jointly=True)
     assert (separate, joint) == DIRECTION_READ_2017
+    recorded = olafsdottir_2016.AWAKE_CONTENT["direction_while_running"]
+    assert (recorded["separately"], recorded["jointly"]) == DIRECTION_READ_2017

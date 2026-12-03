@@ -170,10 +170,12 @@ MIN_SPEED_2017 = 10.0
 IMMOBILE_SPEED = 3.0
 #: A corner stop starts when the animal comes within CORNER_ZONE of a corner,
 #: along the track, and ends when it was last that near before going
-#: CORNER_LEAVE away, cm. Our choice: the paper names no distance, and on the
-#: default day the samples below 3 cm/s near a corner lie within 20 cm of it;
-#: the head LED swings past 20 cm and back while the rat eats, which the
-#: second, wider bound does not count as leaving.
+#: CORNER_LEAVE away, cm. Our choice: the paper names no distance. Of the
+#: samples below 3 cm/s within 40 cm of a corner, 87% are within 20 cm of it on
+#: the default day and 73% on R2192-2014-09-17
+#: (scripts/reproductions/olafsdottir_2016/corner_stops.py); the head LED swings
+#: past 20 cm and back while the rat eats, which the second, wider bound does
+#: not count as leaving.
 CORNER_ZONE = 20.0
 CORNER_LEAVE = 40.0
 #: The paper's engaged periods: the first and last 5 s of a corner stop, s. A
@@ -292,8 +294,10 @@ WORKED_RESULT: dict[str, Any] = {
         ),
         "parameters": (
             "default session R2336-2015-11-01. Place cells: CA1 units with a "
-            "field of 20 cm or more above their mean track rate and a peak above "
-            "1 Hz in the outbound or inbound map (2 cm bins, 3 cm/s, Gaussian "
+            "field of 20 cm or more above their mean track rate (the paper: at "
+            "least 20 cm long; the bound at the mean rate is the 2017 paper's) "
+            "and a peak above 1 Hz in the outbound or inbound map (2 cm bins, "
+            "3 cm/s, Gaussian "
             "sigma 10 cm, ends and corners left out), mean rate 5 Hz or less: 52. "
             "Candidates: literature_methods.olafsdottir_2016 at ripple_detection "
             "0eddae64 on the rest alone at 1 kHz: 1,118. Judged by "
@@ -321,11 +325,11 @@ WORKED_RESULT: dict[str, Any] = {
 }
 
 #: A finding of Ólafsdóttir, Carpenter & Barry 2017 (Neuron 96:925-935), on the
-#: same rats and track, reproduced on the deposit's track trials: awake replay
-#: at the corners. Apart from ``WORKED_RESULT`` because it is another paper's.
+#: same rats and track, tried on the deposit's track trials: awake replay at the
+#: corners. Apart from ``WORKED_RESULT`` because it is another paper's.
 AWAKE_RESULT: dict[str, Any] = {
-    "status": "reproduced",
-    "level": "A",
+    "status": "not possible yet",
+    "level": None,
     "finding": (
         "the share of putative trajectory events at the track's corners judged "
         "replay: 36.88% of engaged and 38.60% of disengaged events, 513 of "
@@ -345,51 +349,78 @@ AWAKE_RESULT: dict[str, Any] = {
         "38.1% pooled: 149 of 404 engaged and 364 of 943 disengaged (404 and 943 "
         "inferred: the only counts that give 36.88% and 38.60% to the hundredth)"
     ),
-    "ours": 0.298,
-    "criterion": (
-        "met. 97 of 325 putative trajectory events (29.8%) pooled over the 10 "
-        "deposit days are judged replay, and the criterion, fixed in writing "
-        "before any track candidate was detected, asks for 28.1% to 48.1%, "
-        "within 10 points of the paper's pooled 38.1%. Engaged 19 of 63 "
-        "(30.2%), disengaged 78 of 262 (29.8%)"
-    ),
-    "parameters": (
-        "every deposit day (the paper's inclusion, a median running decoding "
-        "error of 30 cm or less in 500 ms bins, passes all 10: 5.1 to 22.1 "
-        "cm). Place cells: CA1 units with a field of 20 cm or more above "
-        "their mean track rate and a peak above 1 Hz in the outbound or inbound "
-        "map (2 cm bins, above 10 cm/s, Gaussian sigma 10 cm, ends and corners "
-        "left out), mean rate 5 Hz or less. Candidates: "
-        "literature_methods.olafsdottir_2017(analysis='trajectory') at "
-        "ripple_detection 0eddae64 on the track trial at 1 kHz with the session "
-        "speed, kept when wholly inside one engaged or disengaged section of "
-        "rec.epochs. Judged by OLAFSDOTTIR_2017 as packaged (100 place-field "
-        "shuffles, p < 0.025), each direction's 10 ms posterior scored and the "
-        "higher score's direction kept with its p, rng 2017 + the event's index "
-        "in its day and section"
-    ),
+    "ours": None,
+    "criterion": None,
+    "parameters": None,
     "unmatched": (
         "the sessions: the paper lists none of its 24, so that these days are "
         "among them is inferred from the rat IDs, and the paper's own exclusion "
         "of R2336's day 4 cannot be applied",
         "the threshold: the paper calls replay a score above the 97.5th "
         "percentile of 100 shuffles, at most 2 as high; OLAFSDOTTIR_2017 takes "
-        "p = (k + 1) / (n + 1) < 0.025, at most 1. By the paper's rule 118 of "
-        "325 (36.3%) are replay: engaged 24 of 63, disengaged 94 of 262",
+        "p = (k + 1) / (n + 1) < 0.025, at most 1. By the paper's rule 127 of "
+        "372 (34.1%) are replay: engaged 24 of 73, disengaged 103 of 299",
         "the corner stops: the paper gives no distance from a corner; here "
         "within 20 cm along the track until 40 cm away, chosen on the default "
-        "day's slow samples before any candidate was detected",
+        "day's slow samples before any candidate was detected. Of the samples "
+        "below 3 cm/s within 40 cm of a corner, 87% are within 20 cm on the "
+        "default day and 73% on R2192-2014-09-17",
         "the speed below 3 cm/s: the paper does not say how speed was "
-        "estimated; compute_speed's 0.1 s smoothing of the head LED leaves "
-        "fewer events than the paper's (325 putative trajectory events on 10 "
-        "days, against 1,347 on 24 sessions)",
+        "estimated. With compute_speed's 0.1 s smoothing of the head LED, "
+        "ripple_detection leaves out an event with any sample of unknown speed "
+        "(the LED not found): 241 of the 613 trajectory candidates that are "
+        "otherwise slow enough. 372 putative trajectory events on 10 days, "
+        "against the paper's 1,347 on 24 sessions",
     ),
-    "attempted": None,
-    "why": None,
+    "attempted": {
+        "value": 0.266,
+        "criterion": (
+            "not met. 99 of 372 putative trajectory events (26.6%) pooled over "
+            "the 10 deposit days are judged replay, and the criterion, fixed in "
+            "writing before any track candidate was detected, asks for 28.1% to "
+            "48.1%, within 10 points of the paper's pooled 38.1%. Engaged 21 of "
+            "73 (28.8%), disengaged 78 of 299 (26.1%). The place-field length "
+            "was corrected after the first run's result was seen: that run took "
+            "fields of 20 cm (the 2016 paper's), though the rule written "
+            "beforehand says the 2017 paper's 20 contiguous 2 cm bins, 40 cm. "
+            "It met the criterion, 97 of 325 (29.8%): engaged 19 of 63, "
+            "disengaged 78 of 262"
+        ),
+        "parameters": (
+            "every deposit day (the paper's inclusion, a median running decoding "
+            "error of 30 cm or less in 500 ms bins, passes all 10: 5.2 to 22.7 "
+            "cm). Place cells: CA1 units with a field of 20 contiguous 2 cm bins "
+            "(40 cm) above their mean track rate and a peak above 1 Hz in the "
+            "outbound or inbound map (2 cm bins, above 10 cm/s, Gaussian sigma "
+            "10 cm, ends and corners left out), mean rate 5 Hz or less: 24 to 65 "
+            "a day. Candidates: "
+            "literature_methods.olafsdottir_2017(analysis='trajectory') at "
+            "ripple_detection 0eddae64 on the track trial at 1 kHz with the "
+            "session speed, kept when wholly inside one engaged or disengaged "
+            "section of rec.epochs. Judged by OLAFSDOTTIR_2017 as packaged (100 "
+            "place-field shuffles, p < 0.025), each direction's 10 ms posterior "
+            "scored and the higher score's direction kept with its p, rng 2017 + "
+            "the event's index in its day and section"
+        ),
+        "differs": (
+            "the share lies 1.5 points below the band. The paper's own threshold, "
+            "one shuffle looser than the preset's, gives 34.1%, inside it, and the "
+            "engaged and disengaged shares are close, as in the paper"
+        ),
+    },
+    "why": (
+        "with the paper's 40 cm place fields the share judged replay, 26.6%, "
+        "lies just below the band fixed beforehand (the first run, with 20 cm "
+        "fields, gave 29.8%, inside it). The paper's 97.5th-percentile rule "
+        "gives 34.1%. The deposit cannot say which of the paper's 24 sessions "
+        "these days are, and its events are fewer: an event with any sample of "
+        "unknown speed is left out"
+    ),
 }
 
 #: The 2017 paper's main finding on the same days, as a second criterion fixed
-#: before the run, and what decoding the two directions jointly gives.
+#: before the run, on the Methods' reactivation decode (both directions on one
+#: scale, ``decode_jointly``), with the decode fixed before the run beside it.
 AWAKE_CONTENT: dict[str, Any] = {
     "met": False,
     "quote": (
@@ -404,32 +435,44 @@ AWAKE_CONTENT: dict[str, Any] = {
         "each in more than 97.5% of 10,000 bootstrap resamples (the paper's "
         "test); not met"
     ),
-    "as_the_methods_describe": {
+    "decoded_jointly": {
+        "engaged": (165, 273),
+        "disengaged": (578, 963),
+        "chance": {"engaged": 0.4894, "disengaged": 0.513},
+        "above_chance": {"engaged": 1.0, "disengaged": 1.0},
+        "engaged_above_disengaged": 0.5533,
+    },
+    "pre_registered_separately_normalized": {
+        "engaged": (111, 273),
+        "disengaged": (509, 963),
+        "chance": {"engaged": 0.4991, "disengaged": 0.4814},
+        "above_chance": {"engaged": 0.0006, "disengaged": 0.9979},
+        "engaged_above_disengaged": 0.0001,
+    },
+    "pre_registered_run": {
         "engaged": (122, 282),
         "disengaged": (519, 994),
         "chance": {"engaged": 0.5045, "disengaged": 0.4818},
         "above_chance": {"engaged": 0.0085, "disengaged": 0.9934},
         "engaged_above_disengaged": 0.0047,
     },
-    "decoded_jointly": {
-        "engaged": (180, 282),
-        "disengaged": (602, 994),
-        "chance": {"engaged": 0.4962, "disengaged": 0.5234},
-        "above_chance": {"engaged": 1.0, "disengaged": 1.0},
-        "engaged_above_disengaged": 0.8367,
-    },
-    "direction_while_running": {"separately": (1292, 2564), "jointly": (2084, 2564)},
+    "direction_while_running": {"separately": (1333, 2561), "jointly": (1977, 2561)},
     "cause": (
-        "the Methods decode each event once with the outbound and once with the "
-        "inbound maps, each posterior summing to 1, and take the arm of the six "
-        "with the most probability. Two posteriors normalized apart cannot say "
-        "which direction the spikes match: on the default day's runs the rule "
-        "names the running direction in 1,292 of 2,564 500 ms bins (50.4%), and "
-        "decode_jointly, one posterior over both directions, in 2,084 (81.3%). "
-        "Decoded jointly (not fixed before the run), engaged events are "
-        "congruent in 180 of 282 (63.8%, the paper 62.26%) against a chance of "
-        "49.6%, and disengaged events in 602 of 994 (60.6%, the paper 52.19%) "
-        "against 52.3%: both above chance, the two not different"
+        "the Methods decode each event with the outbound and the inbound maps "
+        "and sum each of the six arms' probability 'to identify which arm was "
+        "being expressed most strongly'; they normalize a posterior to sum to "
+        "one only in the trajectory analysis, and their congruence measure "
+        "(Pc - Pi) / (Pc + Pi) would always be 0 if each direction summed to 1. "
+        "So the two directions share one scale, as in decode_jointly. Decoded "
+        "so, with 40 cm place fields, engaged events are congruent in 165 of "
+        "273 (60.4%, the paper 62.26%) against a chance of 48.9%, and "
+        "disengaged events in 578 of 963 (60.0%, the paper 52.19%) against "
+        "51.3%: both above chance, the two not different. The decode fixed "
+        "before the run normalized each direction apart, which misreads the "
+        "Methods: on the default day's runs it names the running direction in "
+        "1,333 of 2,561 500 ms bins (52.1%), and decode_jointly in 1,977 "
+        "(77.2%). The place fields were 20 cm in the first run and corrected "
+        "to 40 cm after its result was seen"
     ),
 }
 
@@ -1624,12 +1667,16 @@ def load_session(
             inside = np.zeros(times.size, dtype=bool)
             for start, stop in stops:
                 inside |= (times >= start) & (times <= stop)
-            slow = float(np.nanmean(speed[inside] < IMMOBILE_SPEED))
+            known = np.isfinite(speed[inside])
+            slow = float(np.mean(speed[inside][known] < IMMOBILE_SPEED))
             notes.append(
-                f"At the corners the speed is below {IMMOBILE_SPEED:g} cm/s in "
-                f"{slow:.1%} of the stops' samples (compute_speed's defaults): "
-                "the head LED moves while the rat eats, and the 2017 paper's "
-                "events must stay below that speed."
+                f"At the corners the speed (compute_speed's defaults) is unknown "
+                f"in {1 - known.mean():.1%} of the stops' samples (the big LED "
+                f"not found at or next to them) and below {IMMOBILE_SPEED:g} cm/s in "
+                f"{slow:.1%} of the others: the head LED moves while the rat "
+                "eats. The 2017 paper's events must stay below that speed, and "
+                "ripple_detection leaves out an event with any sample of unknown "
+                "speed."
             )
     return Recording(
         **entry.identity(path_or_stream),
