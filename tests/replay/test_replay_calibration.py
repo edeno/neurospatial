@@ -1126,11 +1126,6 @@ class TestMatchedAlpha:
         diba = _p_table([0.01, 0.5], method=DIBA_BUZSAKI_2007)
         with pytest.warns(UserWarning, match="more null events"):
             matched_alpha(diba, replay_methods=[DIBA_BUZSAKI_2007])
-        with pytest.raises(ValueError, match="several templates"):
-            matched_alpha(
-                diba.assign(template=["inbound", "outbound"]),
-                replay_methods=[DIBA_BUZSAKI_2007],
-            )
 
 
 class TestApplyAlpha:
@@ -1245,6 +1240,45 @@ def test_apply_alpha_matches_running_the_method_at_that_alpha(track, sweeps_and_
     # Each method's verdicts change at its new alpha, so the check bites.
     changed = applied["is_replay"].to_numpy() != table["is_replay"].to_numpy()
     assert set(table.loc[changed, "method"]) == set(alphas)
+
+
+def test_apply_alpha_matches_a_rerun_with_two_templates(track, sweeps_and_nulls):
+    """Diba & Buzsáki's template choice does not depend on alpha.
+
+    Each event goes to the template with more active cells, then larger
+    ``|rho|``, significant or not, so rethresholding the table equals running
+    the method at the new alpha on both templates. The sweeps follow
+    ``partial``'s order, which keeps half the cells; ``shuffled`` keeps them
+    all in a shuffled order. A choice among the significant templates first
+    would take ``partial`` at 0.1 and ``shuffled`` at 0.001, where nothing
+    is significant.
+    """
+    rates, (trains, intervals), _ = sweeps_and_nulls
+    partial = rates.copy()
+    partial[len(rates) // 2 :] = 1.0  # below 5 Hz: not template cells
+    shuffled = rates[np.random.default_rng(3).permutation(len(rates))]
+    templates = {"partial": partial, "shuffled": shuffled}
+    method = dataclasses.replace(DIBA_BUZSAKI_2007, n_shuffles=200)
+
+    def run(alpha):
+        events, counts = decode_intervals(track, trains, intervals, rates, dt=DT)
+        return compare_replay_methods(
+            track,
+            events,
+            replay_methods=[dataclasses.replace(method, alpha=alpha)],
+            spike_counts=counts,
+            spike_times=trains,
+            encoding_models=templates,
+            dt=DT,
+            rng=0,
+        )
+
+    table, rerun = run(method.alpha), run(0.001)
+    assert table["template"].notna().all()
+    applied = apply_alpha(table, alpha={method.name: 0.001}, replay_methods=[method])
+    np.testing.assert_array_equal(applied["template"], rerun["template"])
+    np.testing.assert_array_equal(applied["is_replay"], rerun["is_replay"])
+    np.testing.assert_array_equal(applied["p_value"], rerun["p_value"])
 
 
 def _two_segment_method(choose):

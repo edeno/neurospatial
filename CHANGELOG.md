@@ -5303,10 +5303,9 @@ the default.
   `dataclasses.replace(method, alpha=...)` and the same `rng`.
 - Only methods that test a p-value against α can be matched. Methods
   without shuffles, the arm methods and Chenani et al.'s pooled SSI test
-  are refused, with their names. So is a rank-order method that chose
-  among several templates (Diba & Buzsáki 2007 with both running
-  directions): it picks among the templates that pass at its α, so its
-  rows change with α.
+  are refused, with their names. A rank-order method that chose among
+  several templates (Diba & Buzsáki 2007 with both running directions) is
+  matched: it picks the template by active cells and |rho|, not by α.
 - Both functions refuse a table whose verdicts do not follow from the
   given methods' p-values, criteria and α.
 
