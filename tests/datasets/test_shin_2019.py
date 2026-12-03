@@ -367,6 +367,12 @@ def test_load_streams_a_stream_only_session_that_is_not_cached(
 #: "positions within 15 cm of reward wells" (STAR Methods): the template cut,
 #: and here also the radius of a well visit's arrival and departure.
 WELL_RADIUS = 15.0
+#: Stretches within 15 cm of a well joined into one stay when the tracked point
+#: stays within this distance of the well between them, cm. In the six rats'
+#: trial windows the head LED leaves the 15 cm circle and comes back reaching at
+#: most 33 cm from the well, or goes 76 to 108 cm down an arm and back; none
+#: reaches between. 50 cm lies in that gap, about half an arm (87-99 cm on JS14).
+STAY_RADIUS = 50.0
 #: The paper's immobility (<= 4 cm/s) and movement (> 5 cm/s) speeds, cm/s.
 IMMOBILE = 4.0
 MOVING = 5.0
@@ -398,14 +404,18 @@ def _runs(mask):
 def _well_visits(rec, speed):
     """The immobility period at the start well of each trial (our reading).
 
-    The infrared beam times are not in the file. Arrival and departure are the
-    first and last sample of the last run of samples within 15 cm of the well
-    before the trial starts (from the previous trial's start, or the run
-    epoch's); entry is the first sample from arrival with speed <= 4 cm/s
-    ("the first time point when the speed fell below 4 cm/s before the arrival
-    trigger"), exit the first sample of the last stretch above 4 cm/s that
-    reaches departure, or the first above 4 cm/s after it ("the first time point
-    when the speed rose above 4 cm/s after the departure trigger").
+    The infrared beam times are not in the file. The rat's stay at the well is
+    the last stretch of samples within 50 cm of the well (``STAY_RADIUS``) that
+    comes within 15 cm of it, before the trial starts (from the previous trial's
+    start, or the run epoch's): the head LED swings out of the 15 cm circle and
+    back during a stay, while a rat that goes down the arm passes 50 cm.
+    Arrival and departure are the stay's first and last sample within 15 cm;
+    entry is the first sample from arrival with speed <= 4 cm/s ("the first
+    time point when the speed fell below 4 cm/s before the arrival trigger"),
+    exit the first sample of the last stretch above 4 cm/s that reaches
+    departure, or the first above 4 cm/s after it ("the first time point when
+    the speed rose above 4 cm/s after the departure trigger"). A stay with no
+    sample at or below 4 cm/s is a visit of 0 s.
 
     Returns
     -------
@@ -430,9 +440,14 @@ def _well_visits(rec, speed):
         k = np.flatnonzero((t >= first) & (t < starts[j]))
         entry = leave = np.nan
         centre = rec.env.regions[f"well_{well}"].data
-        near = np.linalg.norm(pos[k] - centre, axis=1) <= WELL_RADIUS
-        if k.size and (stretches := _runs(near)):
-            a, d = k[stretches[-1][0]], k[stretches[-1][1]]
+        distance = np.linalg.norm(pos[k] - centre, axis=1)
+        near = np.flatnonzero(distance <= WELL_RADIUS)
+        stays = [
+            near[(near >= lo) & (near <= hi)]
+            for lo, hi in _runs(distance <= STAY_RADIUS)
+        ]
+        if stays := [stay for stay in stays if stay.size]:
+            a, d = k[stays[-1][0]], k[stays[-1][-1]]
             still = np.flatnonzero(speed[a : d + 1] <= IMMOBILE)
             if not still.size:
                 entry = leave = t[a]
@@ -458,8 +473,8 @@ def _well_visits(rec, speed):
     return visits
 
 
-def _trajectory_envs(rec):
-    """Each trajectory from well to well on the loader's W-maze, cut 15 cm at each end."""
+def _trajectory_envs(rec, cut):
+    """Each trajectory from well to well on the loader's W-maze, ``cut`` cm off each end."""
     import networkx as nx
 
     from neurospatial import Environment
@@ -483,10 +498,10 @@ def _trajectory_envs(rec):
         a, b = nodes[f"well_{start}"], nodes[f"base_{start}"]
         c, d = nodes[f"base_{end}"], nodes[f"well_{end}"]
         corners = [
-            a + (b - a) * WELL_RADIUS / np.linalg.norm(b - a),
+            a + (b - a) * cut / np.linalg.norm(b - a),
             b,
             c,
-            d + (c - d) * WELL_RADIUS / np.linalg.norm(c - d),
+            d + (c - d) * cut / np.linalg.norm(c - d),
         ]
         graph = nx.Graph()
         for k, xy in enumerate(corners):
@@ -519,12 +534,19 @@ def _stable_ca1(rec):
     return np.array(kept, dtype=int)
 
 
-def _templates(rec, envs, speed, cells, epoch):
-    """Each trajectory's linearized rate maps in one run epoch, where it was run."""
-    from neurospatial import compute_spatial_rates
+def _templates(rec, envs, speed, cells, epoch, swrs):
+    """Each trajectory's linearized rate maps in one run epoch, where it was run.
 
-    table = rec.trials.intervals_table()
+    The trajectory's trials in the epoch, without the epoch's SWRs (``swrs``,
+    sorted ``(start, stop)`` rows, s): "all SWR times excluded" (STAR Methods).
+    """
+    from neurospatial import compute_spatial_rates
+    from neurospatial._intervals import intersect_intervals
+
+    table = rec.trials.intervals_table().sort_values("start_time")
     start, stop = np.asarray(rec.epochs["run"])[epoch]
+    between = np.column_stack([np.r_[start, swrs[:, 1]], np.r_[swrs[:, 0], stop]])
+    between = between[between[:, 1] > between[:, 0]]
     rates = {}
     for name, (a, b) in PATHS.items():
         rows = table[
@@ -540,7 +562,7 @@ def _templates(rec, envs, speed, cells, epoch):
             [rec.spike_times[k] for k in cells],
             rec.times,
             rec.positions,
-            epochs=rows,
+            epochs=intersect_intervals(rows, between),
             method="binned",
             bandwidth=MAP_BANDWIDTH,
             min_occupancy=MIN_OCCUPANCY,
@@ -643,6 +665,7 @@ def _per_visit(session, *, workers=6):
         and ``replay`` counted by event start), ``n_place_cells`` per run
         epoch, and the session's ``n_swrs``, ``n_candidates`` and ``n_judged``.
     """
+    import dataclasses
     import multiprocessing
     import warnings
     from concurrent.futures import ProcessPoolExecutor
@@ -665,7 +688,10 @@ def _per_visit(session, *, workers=6):
     )
     visits = _well_visits(rec, speed)
     visits = visits[visits["correct"] & visits["entry"].notna()].reset_index(drop=True)
-    envs = _trajectory_envs(rec)
+    envs = _trajectory_envs(rec, WELL_RADIUS)
+    # The 3 Hz peak is read from the whole linearized maps, before the 15 cm cut
+    # (the lab code tests max(linfield_hp) >= 3 before zeroing the well bins).
+    whole = _trajectory_envs(rec, 0.0)
     stable = _stable_ca1(rec)
     ca1 = rec.units[rec.units["brain_region"] == "CA1"]
     channels = tuple(f"tetrode{k} Ref ON" for k in sorted(set(ca1["tetrode"])))
@@ -675,13 +701,6 @@ def _per_visit(session, *, workers=6):
     )
     swrs, candidates, unbounded, jobs, n_place, missing = [], [], [], [], [], []
     for epoch, (samples, times) in enumerate(windows):
-        rates = _templates(rec, envs, speed, stable, epoch)
-        peak = np.nanmax(
-            [np.nanmax(r.firing_rates, axis=1) for r in rates.values()], axis=0
-        )
-        place = np.flatnonzero(peak >= PLACE_PEAK)
-        n_place.append(int(place.size))
-        missing.extend((epoch, name) for name in PATHS if name not in rates)
         counts = spike_counts(
             [rec.spike_times[k] for k in stable], times, sampling_rate=loader.LFP_RATE
         )
@@ -693,10 +712,21 @@ def _per_visit(session, *, workers=6):
                 lfps=samples,
                 multiunit=counts,
                 speed=np.interp(times, rec.times, speed),
-                place_cells=place,
             )
             found = bounds(shin_2019(signals))
-            chosen = bounds(shin_2019(signals, stage="decoding_candidates"))
+            rates = _templates(rec, whole, speed, stable, epoch, found)
+            peak = np.nanmax(
+                [np.nanmax(r.firing_rates, axis=1) for r in rates.values()], axis=0
+            )
+            place = np.flatnonzero(peak >= PLACE_PEAK)
+            n_place.append(int(place.size))
+            missing.extend((epoch, name) for name in PATHS if name not in rates)
+            chosen = bounds(
+                shin_2019(
+                    dataclasses.replace(signals, place_cells=peak >= PLACE_PEAK),
+                    stage="decoding_candidates",
+                )
+            )
             # The paper states no minimum time above 3 SD; the detector's 15 ms
             # is Karlsson & Frank 2009's.
             unbounded.append(
@@ -718,7 +748,7 @@ def _per_visit(session, *, workers=6):
         mine = visits[visits["epoch"] == epoch]
         for entry, leave in zip(mine["entry"], mine["exit"], strict=True):
             inside |= (chosen[:, 0] >= entry) & (chosen[:, 0] < leave)
-        place_rates = _templates(rec, envs, speed, stable[place], epoch)
+        place_rates = _templates(rec, envs, speed, stable[place], epoch, found)
         trains = [rec.spike_times[stable[k]] for k in place]
         for index, (start, stop) in enumerate(chosen[inside]):
             spikes, centers = event_rows(
