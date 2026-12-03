@@ -4586,12 +4586,21 @@ PFEIFFER_FOSTER_2013 = ReplayMethod(
         "at the arena walls, or what a moved field held in bins the rat "
         "never visited, and no code was published. Any choice here would be "
         "our own null, not theirs.",
+        "Two steps of the Methods act on the candidates before decoding, so "
+        "this preset, which judges a posterior, does not apply them: each "
+        "candidate's bounds were moved inward, if necessary, until the first "
+        "and last estimation bins held at least 2 spikes, and candidates in "
+        "which fewer than 10% of the clustered units participated, or "
+        "shorter than 50 ms or longer than 2,000 ms, were excluded. "
+        "ripple_detection's pfeiffer_2013 candidate detector applies them; "
+        "apply them to candidates from elsewhere before decoding.",
         "On the one public session (rat 1 day 1, the pfeiffer_2013 dataset), "
         "this preset agrees with Pfeiffer's 110 significant labels of his 322 "
-        "windows on 61.5% of them (kappa 0.117), against 82.0% for "
+        "windows on 65.5% of them (kappa 0.208), against 84.2% for "
         "PFEIFFER_FOSTER_2015: the labels are most likely the 2015 paper's, "
-        "and the windows are not this paper's population-burst candidates. "
-        "Pinned in tests/datasets/test_pfeiffer_2013.py.",
+        "and the windows are not this paper's population-burst candidates "
+        "(the two candidate steps above are not applied to them). Pinned in "
+        "tests/datasets/test_pfeiffer_2013.py.",
     ),
 )
 
@@ -4620,11 +4629,14 @@ PFEIFFER_FOSTER_2015 = ReplayMethod(
         "No per-event shuffle test.",
         "Against Pfeiffer's own labels: on the one public session (rat 1 day "
         "1, the pfeiffer_2013 dataset), this preset agrees with the 110 "
-        "significant of his 322 windows on 82.0% of them (kappa 0.569): 65 "
-        "both, 13 ours only, 45 his only. 43 of the 45 decode to a path "
-        "shorter than 80 cm with the place fields that dataset's page builds; "
-        "the papers do not say how unvisited bins, speed or smoothing were "
-        "handled and published no code, so the cause is not settled. Pinned in "
+        "significant of his 322 windows on 84.2% of them (kappa 0.624): 70 "
+        "both, 11 ours only, 40 his only, with place fields smoothed as the "
+        "papers say (counts and occupancy, 4 cm Gaussian, then divided). "
+        "Kappa runs from 0.596 to 0.624 across kernels the papers' words "
+        "allow, and was 0.569 with the rate smoothed instead. 39 of the 40 "
+        "decode to a path shorter than 80 cm; the papers do not say how "
+        "unvisited bins, speed or the kernel's tails and walls were handled "
+        "and published no code, so the cause is not settled. Pinned in "
         "tests/datasets/test_pfeiffer_2013.py.",
     ),
 )

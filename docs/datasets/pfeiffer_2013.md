@@ -14,7 +14,7 @@ labels, so you can check a replay method against the author's verdicts.
 | Animal and region | Long-Evans rat 1, day 1 (inferred); dorsal CA1, both hemispheres |
 | Apparatus | 2 x 2 m black arena with 30 cm walls and 36 reward wells |
 | Source | `data/openfield.nel` (55.8 MB), a sample recording released with Maboudi et al. (2018), fetched from eLife's archived copy of their repository at a pinned commit |
-| License | not stated (sample released with Maboudi et al. 2018; the repository's MIT license covers the code) |
+| License | not stated (sample released with Maboudi et al. 2018; the repository's only license is MIT, and it does not say whether it covers the data) |
 | Sessions | 1 (`rat1_day1`, 212 units), checked by hand |
 
 <!-- docs-test: run -->
@@ -41,7 +41,8 @@ rates = compute_spatial_rates(
     excitatory,
     rec.times,
     rec.positions,
-    method="binned",
+    # The papers' order: spike counts and occupancy smoothed, then divided.
+    method="gaussian_kde",
     bandwidth=rec.params["bandwidth"],  # the papers' 4 cm Gaussian
     min_speed=rec.params["min_speed"],  # 5 cm/s
 )
@@ -80,8 +81,8 @@ The file was added on 2018-05-16 by co-author Etienne Ackermann (commit
 962b3870, "added open field example session and notebook").
 
 **No data license is stated.** The repository's only license is MIT
-("Copyright (c) 2018 Kemere Lab"), a software license for the code. The
-loader downloads the file from eLife's archived copy at commit f1b021d,
+("Copyright (c) 2018 Kemere Lab"), and it does not say whether it covers the
+data. The loader downloads the file from eLife's archived copy at commit f1b021d,
 checks its SHA-256 (the same file as the kemerelab original), and never
 redistributes it. The paper's other seven sessions are available from the
 authors on request.
@@ -117,11 +118,18 @@ refuses a session whose largest span is not within 20% of the stated 200 cm.
   `n_SWRs = 322` that Krause & Drugowitsch (2022)'s code lists for it.
 - **How the windows and labels were made is not documented in the file.**
   Krause's code reads them as Pfeiffer's `RippleTimes` and
-  `SignificantRipples`. Maboudi et al. (2018) report "27.3% (815 of 2980, n = 8
-  sessions)" as P&F 2015's trajectory events, and P&F 2015 reports 815
-  open-field trajectory events, so the 110 are most likely 2015's (posterior
-  mean steps under 50 cm, 80 cm start to end). They are not P&F 2013's 274
-  trajectory events for R1 D1.
+  `SignificantRipples`. Maboudi et al. (2018) write that for the open field
+  they "used the previously reported criteria (Pfeiffer and Foster, 2013) for
+  identifying PBEs" and "to identify replay events from PBEs", but their code
+  shows what the file holds. Their `Figure6.ipynb` (commit 962b387) prints
+  "Brad Pfeiffer reported 815/2980 (27.3 %) significant events...", the sum of
+  `len(BradSignificantRippleIDs)` over their 8 sessions against the windows
+  cut from `BradRippleStartEndTimes` ("203 units (322 segments)" for this
+  one). P&F 2015 reports 815 open-field trajectory events, and the `n_SWRs`
+  that Krause & Drugowitsch's `metadata.py` lists for the 8 sessions sum to
+  2,980. So the 110 are most likely 2015's trajectory events (posterior mean
+  steps under 50 cm, 80 cm start to end) among its ripple windows. They are
+  not P&F 2013's 274 trajectory events for R1 D1.
 - **No LFP**, so neither paper's ripple detector can run here.
 - **Missing position samples.** 186 position intervals are longer than two
   median intervals (13.7 s in all, the longest 0.607 s), and the intervals
@@ -137,32 +145,61 @@ Pfeiffer's 322 windows (84.5%), and 291 of the 402 overlap one of his
 (72.4%); 103 of his 110 significant windows are found. Of the 50 windows it
 misses, 30 never rise 3 SD above the stopped mean of the smoothed population
 histogram, and 26 reach 5 cm/s on our speed: they are not population bursts,
-which fits windows found from the ripple envelope. `pfeiffer_2013_ripples`
-and `pfeiffer_2015` need that LFP, which the file does not hold, and no proxy
-is made from spikes.
+which fits windows found from the ripple envelope (see Watch out for
+Maboudi's counts). `pfeiffer_2013_ripples` and `pfeiffer_2015` need that LFP,
+which the file does not hold, and no proxy is made from spikes.
 
 **Judging.** Each of the 322 windows is decoded with place fields of the 203
-excitatory units (2 cm bins, 4 cm smoothing, speed above 5 cm/s; every unit
-peaks above 1 Hz) in 20 ms windows advanced 5 ms, then judged by the
-package's presets, unmodified:
+excitatory units (2 cm bins, speed above 5 cm/s; every unit peaks above 1 Hz)
+in 20 ms windows advanced 5 ms, then judged by the package's presets,
+unmodified. The place fields follow the papers' wording, a "smoothed
+(Gaussian kernel, standard deviation of 4 cm) histogram of firing activity
+normalized by the time spent per bin": spike counts and occupancy are each
+smoothed with a 4 cm Gaussian, then divided (`method="gaussian_kde"`), and
+bins with no time above 5 cm/s are left out.
 
 | Preset | Judged | Both | Ours only | His only | Neither | Agreement | Kappa |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `PFEIFFER_FOSTER_2015` | 78 | 65 | 13 | 45 | 199 | 82.0% | 0.569 |
-| `PFEIFFER_FOSTER_2013` | 96 | 41 | 55 | 69 | 157 | 61.5% | 0.117 |
+| `PFEIFFER_FOSTER_2015` | 81 | 70 | 11 | 40 | 201 | 84.2% | 0.624 |
+| `PFEIFFER_FOSTER_2013` | 95 | 47 | 48 | 63 | 164 | 65.5% | 0.208 |
 
 The 2015 rule fits his labels far better than the 2013 rule, as expected if
-they are 2015's. Its misses are of one kind: 43 of the 45 windows he labels
-and it rejects decode here to a path shorter than 80 cm (a median 55.4 cm
-between the first and last posterior means). Their posteriors are broader
-(a median 0.059 of the mass in the peak bin, against 0.073 where we agree),
-which pulls a mean toward the arena's centre, but that is not all of it: over
-the same segment the most likely (MAP) position runs a median 74.4 cm, and
-reaches 80 cm in only 16 of the 45. Smoothing the rate instead of the counts
-and occupancy changes nothing (82.3%, kappa 0.572). Neither paper says how
-unvisited bins, speed or smoothing were handled, and no code was published, so
-what made his decoded paths longer is not known. Both presets follow their
-papers' Methods as written, and their notes give these numbers.
+they are 2015's. `PFEIFFER_FOSTER_2013` is also run on his windows as given:
+the 2013 Methods moved each candidate's bounds inward until the first and last
+20 ms bins held at least 2 spikes, and dropped candidates in which fewer than
+10% of the units took part. Those steps make candidates, so the preset does
+not apply them; `ripple_detection`'s `pfeiffer_2013` detector does.
+
+The 2015 rule's misses are of one kind: 39 of the 40 windows he labels and it
+rejects decode here to a path shorter than 80 cm (a median 53.9 cm between the
+first and last posterior means). Their posteriors are broader (a median 0.044
+of the mass in the peak bin, against 0.058 where we agree), which pulls a mean
+toward the arena's centre, but that is not all of it: over the same segment
+the most likely (MAP) position runs a median 70.7 cm, and reaches 80 cm in
+only 17 of the 40.
+
+**How much the place fields matter.** The papers fix the order (smooth, then
+divide) and the kernel's width, but not how the kernel is cut at its tails or
+at the arena's walls, nor what happens in unvisited bins. Each reading below
+uses the same 203 units, 5 cm/s, 4 cm and 6,321 supported bins, and
+`PFEIFFER_FOSTER_2015` unmodified:
+
+| Place fields | Agreement | Kappa |
+| --- | --- | --- |
+| Rate smoothed after dividing (`method="binned"`; the run fixed beforehand) | 82.0% | 0.569 |
+| Counts and occupancy smoothed, untruncated Gaussian (`gaussian_kde`; used above) | 84.2% | 0.624 |
+| Counts and occupancy smoothed, Gaussian cut at 4 SD (scipy `gaussian_filter`) | 83.5% | 0.607 |
+| The same, unvisited bins decoded too | 82.9% | 0.600 |
+| Counts and occupancy smoothed, diffusion kernel that reflects at the walls (`diffusion_kde`) | 82.9% | 0.596 |
+
+Smoothing in the papers' order raises kappa by 0.03 to 0.06, and the choice of
+kernel within that order moves it by 0.03. So in the papers' order, whether
+kappa reaches the 0.6 the worked result needs depends only on how the kernel
+is implemented. Neither paper says how unvisited bins, speed or the kernel's edges were
+handled, and no code was published, so what made his decoded paths longer is
+not known. Both presets follow their papers' Methods as written, and their
+notes give these numbers. The `realdata` tests in
+`tests/datasets/test_pfeiffer_2013.py` compute every number here.
 
 ## Worked result
 
@@ -170,7 +207,17 @@ papers' Methods as written, and their notes give these numbers.
 
 The test, fixed in writing before any window was decoded: `PFEIFFER_FOSTER_2015`
 agrees with Pfeiffer's labels on at least 80% of the 322 windows and Cohen's
-kappa is at least 0.6. Agreement is 82.0% but kappa is 0.569, so it is not met.
+kappa is at least 0.6.
+
+- **The run fixed beforehand** smoothed the rate after dividing: 82.0%, kappa
+  0.569. Not met.
+- **In the papers' order**, changed after that result was seen: 84.2%, kappa
+  0.624. Met.
+
+It is not counted as reproduced. The change came after the first result was
+seen, and the verdict depends on how the 4 cm kernel is built, which the
+papers do not state: a diffusion kernel of the same width gives kappa 0.596,
+below 0.6 (table above).
 
 P&F 2013 reports 144 to 373 trajectory events per session (25.3% to 43.9% of
 candidates), 274 for R1 D1. Those come from its own population-burst

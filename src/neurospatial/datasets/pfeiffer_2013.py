@@ -16,11 +16,11 @@ from eLife's archived copy of that repository,
 github.com/elifesciences-publications/UncoveringTemporalStructureHippocampus,
 pinned at commit f1b021d and by SHA-256 (the same file as the kemerelab
 original), and is never redistributed. No data license is stated: the
-repository's MIT license ("Copyright (c) 2018 Kemere Lab") is a software
-license for the code. The paper's eight sessions are "available from Brad
-Pfeiffer and David Foster on request" (Maboudi et al. 2018, Data
-availability). Their paper credits the open-field data to Pfeiffer & Foster
-(2013, 2015) and names no rat or day; rat 1 day 1 is inferred from
+repository's only license is MIT ("Copyright (c) 2018 Kemere Lab"), and it
+does not say whether it covers the data. The paper's eight sessions are
+"available from Brad Pfeiffer and David Foster on request" (Maboudi et al.
+2018, Data availability). Their paper credits the open-field data to
+Pfeiffer & Foster (2013, 2015) and names no rat or day; rat 1 day 1 is inferred from
 the 212 units (the paper's "212 ... units active during exploration from rat
 1 on experimental days 1") and the 322 candidate windows (``n_SWRs=322`` for
 rat 1 day 1 in Krause & Drugowitsch 2022's ``replay_structure/metadata.py``).
@@ -180,10 +180,20 @@ DETECTION_CHECK: dict[str, Any] = {
         "this detector misses, 30 never rise 3 SD above the stopped mean of the "
         "excitatory units' 1 ms histogram smoothed 10 ms (our recomputation, a "
         "diagnostic), and 26 reach 5 cm/s on our speed, where the detector "
-        "counts no time. Krause's code reads them as SWRs, and P&F 2015 took "
-        "its candidates from the LFP ripple envelope, so they are most likely "
-        "ripple windows; neither LFP detector can run on this file. 103 of the "
-        "110 significant windows are found"
+        "counts no time. Maboudi et al. 2018's Methods say that in the open "
+        "field they 'used the previously reported criteria (Pfeiffer and "
+        "Foster, 2013) for identifying PBEs' and 'to identify replay events "
+        "from PBEs', but their code counts these windows and labels as P&F "
+        "2015's. Their Figure6.ipynb (commit 962b387, cells 12 and 18 counted "
+        "from 0) prints 'Brad Pfeiffer reported 815/2980 (27.3 %) significant "
+        "events', the sum of len(BradSignificantRippleIDs) over the 8 sessions "
+        "against PBEs.n_epochs, with PBEs cut from BradRippleStartEndTimes "
+        "('203 units (322 segments)' for this one). 815 is P&F 2015's count of "
+        "trajectory events, and the n_SWRs of Krause's metadata.py for the 8 "
+        "sessions sum to 2,980. P&F 2015 took its candidates from the LFP "
+        "ripple envelope, so these are most likely its ripple windows; neither "
+        "LFP detector can run on this file. 103 of the 110 significant "
+        "windows are found"
     ),
 }
 
@@ -198,15 +208,55 @@ JUDGING_CHECK: dict[str, Any] = {
     "pipeline": (
         "the 203 excitatory units, all of which peak above 1 Hz (the papers' "
         "place-field rule); compute_spatial_rates on rec.env (2 cm bins) with "
-        "method='binned', bandwidth=4 cm and min_speed=5 cm/s over the whole "
-        "session; decode_position (Poisson, uniform prior over the supported "
-        "bins) in 20 ms windows advanced 5 ms from each window's start, the "
-        "last cut at its end; detect_replay with each preset"
+        "method='gaussian_kde', bandwidth=4 cm and min_speed=5 cm/s over the "
+        "whole session: spike counts and occupancy each smoothed with a 4 cm "
+        "Gaussian, then divided, the papers' 'smoothed (Gaussian kernel, "
+        "standard deviation of 4 cm) histogram of firing activity normalized by "
+        "the time spent per bin', with unvisited bins left out; decode_position "
+        "(Poisson, uniform prior over the supported bins) in 20 ms windows "
+        "advanced 5 ms from each window's start, the last cut at its end; "
+        "detect_replay with each preset"
     ),
     "n_units": 203,
     "supported_bins": (6321, 10000),
     "presets": {
         "pfeiffer_foster_2015": {
+            "judged": 81,
+            "both": 70,
+            "ours_only": 11,
+            "his_only": 40,
+            "neither": 201,
+            "agreement": 0.842,
+            "kappa": 0.624,
+        },
+        "pfeiffer_foster_2013": {
+            "judged": 95,
+            "both": 47,
+            "ours_only": 48,
+            "his_only": 63,
+            "neither": 164,
+            "agreement": 0.655,
+            "kappa": 0.208,
+        },
+    },
+    "his_only_2015": {
+        "short_of_80_cm": 39,
+        "short_of_11_bins": 1,
+        "mean_distance_median": 53.9,
+        "map_distance_median": 70.7,
+        "map_reaching_80_cm": 17,
+        "peak_posterior_median": 0.044,
+        "peak_posterior_median_both": 0.058,
+    },
+    # PFEIFFER_FOSTER_2015 against his labels with the place fields read five
+    # ways, all 203 units, 5 cm/s and 4 cm: ``binned`` divides and then
+    # smooths the rate (the run fixed beforehand); the others smooth counts
+    # and occupancy, then divide: ``gaussian_kde`` (the pipeline above),
+    # ``diffusion_kde`` (a heat kernel that reflects at the walls), and
+    # scipy's ``gaussian_filter`` truncated at 4 SD, with unvisited bins out
+    # of the prior or decoded too.
+    "kernel_sensitivity_2015": {
+        "binned": {
             "judged": 78,
             "both": 65,
             "ours_only": 13,
@@ -215,39 +265,62 @@ JUDGING_CHECK: dict[str, Any] = {
             "agreement": 0.82,
             "kappa": 0.569,
         },
-        "pfeiffer_foster_2013": {
-            "judged": 96,
-            "both": 41,
-            "ours_only": 55,
-            "his_only": 69,
-            "neither": 157,
-            "agreement": 0.615,
-            "kappa": 0.117,
+        "gaussian_kde": {
+            "judged": 81,
+            "both": 70,
+            "ours_only": 11,
+            "his_only": 40,
+            "neither": 201,
+            "agreement": 0.842,
+            "kappa": 0.624,
+        },
+        "diffusion_kde": {
+            "judged": 83,
+            "both": 69,
+            "ours_only": 14,
+            "his_only": 41,
+            "neither": 198,
+            "agreement": 0.829,
+            "kappa": 0.596,
+        },
+        "truncated_gaussian": {
+            "judged": 79,
+            "both": 68,
+            "ours_only": 11,
+            "his_only": 42,
+            "neither": 201,
+            "agreement": 0.835,
+            "kappa": 0.607,
+        },
+        "truncated_gaussian_all_bins": {
+            "judged": 87,
+            "both": 71,
+            "ours_only": 16,
+            "his_only": 39,
+            "neither": 196,
+            "agreement": 0.829,
+            "kappa": 0.6,
         },
     },
-    "his_only_2015": {
-        "short_of_80_cm": 43,
-        "short_of_11_bins": 2,
-        "mean_distance_median": 55.4,
-        "map_distance_median": 74.4,
-        "map_reaching_80_cm": 16,
-        "peak_posterior_median": 0.059,
-        "peak_posterior_median_both": 0.073,
-    },
-    "rate_then_smooth_2015": (0.823, 0.572),
     "why": (
-        "the 45 windows he labels and PFEIFFER_FOSTER_2015 rejects decode here to "
-        "short paths: 43 fall short of 80 cm (2 of fewer than 11 time bins), "
-        "with a median 55.4 cm between the segment's first and last posterior "
-        "means. Their decoding is also less sharp: the median row puts 0.059 of "
-        "the posterior in its peak bin, against 0.073 in the 65 windows both "
+        "the 40 windows he labels and PFEIFFER_FOSTER_2015 rejects decode here to "
+        "short paths: 39 fall short of 80 cm (1 of fewer than 11 time bins), "
+        "with a median 53.9 cm between the segment's first and last posterior "
+        "means. Their decoding is also less sharp: the median row puts 0.044 of "
+        "the posterior in its peak bin, against 0.058 in the 70 windows both "
         "call trajectories. A broad posterior pulls its mean toward the arena's "
         "centre, but that is not the whole cause: over the same segment the MAP "
-        "runs a median 74.4 cm, and reaches 80 cm in only 16 of the 45. The "
-        "place fields' reading is not the cause either: dividing first and then "
-        "smoothing the rate gives 82.3% and kappa 0.572. Neither paper says how "
-        "unvisited bins, the speed or the smoothing were handled, and no code "
-        "was published, so what made his decoded paths longer is not known "
+        "runs a median 70.7 cm, and reaches 80 cm in only 17 of the 40. The "
+        "order of smoothing and the kernel's form each move kappa by a few "
+        "hundredths: smoothing the rate instead (the run fixed beforehand) "
+        "gives 82.0% and kappa 0.569; in the papers' order, a reflecting "
+        "diffusion kernel gives "
+        "82.9% and 0.596, scipy's truncated Gaussian 83.5% and 0.607 (82.9% "
+        "and 0.600 with unvisited bins decoded), and the untruncated Gaussian "
+        "84.2% and 0.624 (kernel_sensitivity_2015). Neither paper says how "
+        "unvisited bins or the speed were handled, or how the kernel was "
+        "truncated at its tails and the arena's walls, and no code was "
+        "published, so what made his decoded paths longer is not known "
         "(unsettled). PFEIFFER_FOSTER_2013's lower agreement is expected if the "
         "labels are 2015's: a different rule on the same windows"
     ),
@@ -282,7 +355,9 @@ WORKED_RESULT: dict[str, Any] = {
         "Pfeiffer & Foster 2015 (Science 349:180), Supplementary Materials and "
         "Methods; the labels are the file's BradSignificantRippleIDs. Maboudi et "
         "al. 2018, who used Pfeiffer's events, report 815 of 2,980 over their 8 "
-        "sessions as P&F 2015's trajectory events, the 815 that paper reports"
+        "sessions as P&F 2015's trajectory events, the 815 that paper reports; "
+        "their Figure6.ipynb counts the 815 as BradSignificantRippleIDs "
+        "summed over the sessions"
     ),
     "paper": (
         "110 of 322 labelled in the file (34.2%). P&F 2013 reports 144 to 373 "
@@ -295,30 +370,40 @@ WORKED_RESULT: dict[str, Any] = {
     "criterion": None,
     "parameters": None,
     "unmatched": (
-        "how the papers handled unvisited bins, computed speed and smoothed "
-        "place fields: not stated, no code",
+        "how the papers handled unvisited bins, computed speed, and truncated "
+        "the 4 cm Gaussian at its tails and the arena's walls: not stated, no "
+        "code",
         "no LFP, so the 322 windows cannot be re-detected with the 2015 rule",
     ),
     "attempted": {
-        "value": 0.82,
+        "value": 0.842,
         "criterion": (
             "fixed in writing before any window was decoded: "
             "PFEIFFER_FOSTER_2015's verdicts agree with Pfeiffer's labels on at "
             "least 80% of the 322 windows and Cohen's kappa is at least 0.6. "
-            "Agreement is 82.0%, kappa 0.569, so it is not met"
+            "The run fixed beforehand smoothed the rate after dividing, and gave "
+            "82.0%, kappa 0.569: not met. The papers smooth the spike histogram "
+            "and divide by the time per bin; changed to that order after that "
+            "result was seen, it gives 84.2%, kappa 0.624: met. In the same "
+            "order a diffusion kernel of the same width gives kappa 0.596, not "
+            "met, so whether it is met turns on how the kernel is built, which "
+            "the papers do not state"
         ),
         "parameters": JUDGING_CHECK["pipeline"],
         "differs": (
-            "PFEIFFER_FOSTER_2015 judges 78 trajectories against his 110: 65 of "
-            "them his, 13 not, and 45 of his rejected, 43 of those because their "
+            "PFEIFFER_FOSTER_2015 judges 81 trajectories against his 110: 70 of "
+            "them his, 11 not, and 40 of his rejected, 39 of those because their "
             "decoded path falls short of 80 cm here (JUDGING_CHECK['why'])"
         ),
     },
     "why": (
-        "the rule agrees with his labels on 82% of windows, kappa 0.569, just "
-        "under the 0.6 fixed beforehand; the shortfall is his labelled windows "
-        "whose decoded path falls short of 80 cm here, and what made his paths "
-        "longer is not stated in either paper"
+        "the criterion is met only after the place fields were changed, once "
+        "the pre-registered run had failed it (kappa 0.569), and only for some "
+        "kernels the papers' words allow: kappa runs from 0.596 to 0.624 "
+        "across them (JUDGING_CHECK['kernel_sensitivity_2015']), either side "
+        "of the 0.6 fixed beforehand. The disagreement left is his labelled "
+        "windows whose decoded path falls short of 80 cm here, and what made "
+        "his paths longer is not stated in either paper"
     ),
 }
 
@@ -344,8 +429,9 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
         "github.com/elifesciences-publications/"
         "UncoveringTemporalStructureHippocampus).' The file was added on "
         "2018-05-16 by co-author Etienne Ackermann (commit 962b3870). The "
-        "repository's only license is MIT ('Copyright (c) 2018 Kemere Lab'), a "
-        "software license for the code. The loader downloads the file from "
+        "repository's only license is MIT ('Copyright (c) 2018 Kemere Lab'), "
+        "and it does not say whether it covers the data. The loader downloads "
+        "the file from "
         "eLife's archived copy at a pinned commit; it is never redistributed. "
         "The other sessions are available from the authors on request.",
         "Which rat and day this is, is inferred: the file says only Rat1, Day1. "
@@ -357,11 +443,17 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
         "How the 322 windows (events['ripples']) and the 110 significant ones "
         "were made is not documented in the file. Krause's code reads them as "
         "Pfeiffer's RippleTimes and SignificantRipples and calls them SWRs. "
-        "Maboudi et al. 2018 report 815 of 2,980 events over their 8 sessions "
-        "as 'trajectory events' (Pfeiffer and Foster, 2015), and that paper "
-        "reports 815 open-field trajectory events, so the 110 are most likely "
-        "P&F 2015's trajectory events (posterior mean steps under 50 cm, 80 cm "
-        "start to end). They are not P&F 2013's: that paper counts 274 "
+        "Maboudi et al. 2018's Methods say they used the criteria of Pfeiffer "
+        "and Foster (2013) to identify PBEs and replay events in the open "
+        "field, but their code shows what these are: Figure6.ipynb (commit "
+        "962b387) prints 'Brad Pfeiffer reported 815/2980 (27.3 %) significant "
+        "events', the sum of len(BradSignificantRippleIDs) over their 8 "
+        "sessions against the windows cut from BradRippleStartEndTimes (322 "
+        "here). P&F 2015 reports 815 open-field trajectory events, and the "
+        "n_SWRs Krause's metadata.py lists for the 8 sessions sum to 2,980. So "
+        "the 110 are most likely P&F 2015's trajectory events (posterior mean "
+        "steps under 50 cm, 80 cm start to end) among its ripple windows. They "
+        "are not P&F 2013's: that paper counts 274 "
         "trajectory events for R1 D1 (89 home-events and 185 away-events), "
         "from population-burst candidates, more than the 110.",
         "The file is a pickle. It is read without running any of it: only "
