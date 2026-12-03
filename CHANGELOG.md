@@ -90,11 +90,21 @@
 - Checks against the author's own output, pinned in `realdata` tests:
   `ripple_detection`'s `pfeiffer_2013` population-burst detector on the
   spikes overlaps 272 of his 322 windows and 291 of its 402 overlap his (the
-  LFP detectors cannot run: the file has no LFP). On his windows,
-  `PFEIFFER_FOSTER_2015` agrees with his labels on 82.0% (kappa 0.569) and
-  `PFEIFFER_FOSTER_2013` on 61.5% (kappa 0.117). The worked result, fixed
-  beforehand (80% agreement and kappa 0.6), is not met; the presets' notes
-  give these numbers.
+  LFP detectors cannot run: the file has no LFP). On his windows, with
+  place fields smoothed in the papers' order (spike counts and occupancy
+  smoothed with a 4 cm Gaussian, then divided: `method="gaussian_kde"`),
+  `PFEIFFER_FOSTER_2015` agrees with his labels on 84.2% (kappa 0.624) and
+  `PFEIFFER_FOSTER_2013` on 65.5% (kappa 0.208). The worked result's
+  criterion, fixed beforehand (80% agreement and kappa 0.6), was not met by
+  the run fixed beforehand, which smoothed the rate (82.0%, kappa 0.569); it
+  is met in the papers' order, a change made after that result was seen, but
+  a reflecting diffusion kernel of the same width gives kappa 0.596, so the
+  status stays "not possible yet". A `realdata` test pins kappa for five
+  readings of the place fields (0.569 to 0.624); the page and the presets'
+  notes give these numbers. Maboudi et al.'s `Figure6.ipynb` shows the 110
+  labels are counted toward P&F 2015's 815 trajectory events, and
+  `PFEIFFER_FOSTER_2013`'s notes now state the two candidate steps it does
+  not apply (bounds trimmed to 2 spikes, at least 10% of units).
 
 ### Datasets: `olafsdottir_2016`, Axona files and every spike's marks
 
