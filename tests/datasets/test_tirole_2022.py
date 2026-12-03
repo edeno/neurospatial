@@ -317,3 +317,40 @@ def test_lfp_is_on_the_clock_of_the_spikes():
     ]
     assert abs(lags[int(np.argmax(counts))]) <= 0.01
     assert max(counts) > 3 * np.mean(counts[:5])
+
+
+@pytest.mark.realdata
+def test_lfp_clock_is_the_paired_spike_files():
+    """Each LFP file starts and ends within 1 s of its session's tracking, no other's.
+
+    The evidence for the pairing of crossed labels: Rat 1 session 1's tracking
+    (``RAT1_SESS2``) runs 415157.3 to 431995.1 s and the LFP ``RAT1_SESS1``
+    415157.3 to 431995.4 s; Rat 4 session 3's tracking (``RAT1_SESS1``) 1317.7 to
+    12957.1 s and the LFP ``RAT4_SESS3`` 1317.7 to 12957.2 s. Rat 2 session 1's
+    LFP stops at 100629.6 s, before the re-exposure, so only its start matches.
+    Spikes fall inside the tracking's span.
+    """
+    sessions = sorted(tirole_2022.SESSIONS)
+    tracking, lfp = {}, {}
+    for session in sessions:
+        rec = load("tirole_2022", session)
+        _, times = rec.lfp.fetch(("best_ripple",))
+        tracking[session] = (rec.times[0], rec.times[-1])
+        lfp[session] = (times[0], times[-1])
+        spikes = np.concatenate(rec.spike_times)
+        assert rec.times[0] - 1 <= spikes.min() <= spikes.max() <= rec.times[-1] + 1
+    for end, expected in enumerate((np.eye(9, dtype=bool), np.eye(9, dtype=bool))):
+        if end:
+            expected[sessions.index("rat2_session1")] = False
+        matches = [
+            [abs(tracking[a][end] - lfp[b][end]) <= 1.0 for b in sessions]
+            for a in sessions
+        ]
+        np.testing.assert_array_equal(matches, expected)
+    assert round(lfp["rat2_session1"][1], 1) == 100629.6
+    for session, spans in {
+        "rat1_session1": ((415157.3, 431995.1), (415157.3, 431995.4)),
+        "rat4_session3": ((1317.7, 12957.1), (1317.7, 12957.2)),
+    }.items():
+        np.testing.assert_allclose(tracking[session], spans[0], atol=0.05)
+        np.testing.assert_allclose(lfp[session], spans[1], atol=0.05)

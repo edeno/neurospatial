@@ -67,14 +67,20 @@ deposit.
 | Session | Spike and position files | LFP file | Protocol |
 | --- | --- | --- | --- |
 | `rat1_session1` | `RAT1_SESS2` | `RAT1_SESS1` | third track first |
-| `rat2_session1` | `RAT2_SESS1` | `RAT2_SESS1` | two tracks, re-exposure after POST |
+| `rat2_session1` | `RAT2_SESS1` | `RAT2_SESS1` | two tracks, 30 min on the second (inferred), re-exposure after POST |
 | `rat2_session2` | `RAT2_SESS2` | `RAT2_SESS2` | two tracks, no rest between |
 | `rat3_session1` | `RAT3_SESS1` | `RAT3_SESS1` | two tracks |
 | `rat3_session2` | `RAT3_SESS2` | `RAT3_SESS2` | two tracks |
 | `rat4_session2` | `RAT4_SESS2` | `RAT4_SESS2` | third track first |
-| `rat4_session3` | `RAT1_SESS1` | `RAT4_SESS3` | two tracks, 30 min on the second |
+| `rat4_session3` | `RAT1_SESS1` | `RAT4_SESS3` | two tracks |
 | `rat5_session1` | `RAT5_SESS1` | `RAT5_SESS1` | third track first |
 | `rat5_session2` | `RAT5_SESS2` | `RAT5_SESS2` | third track first |
+
+The paper says one session of its first protocol had 30 min on the second
+track, "(Rat 4 session 3; Rat 2 and Rat 3 all sessions.)"; the parenthesis lists
+that protocol's sessions, not the 30-min one. By the files it is Rat 2 session 1:
+its second track lasts 32.8 min (Table 1: 59 laps), every other track 11.6 to
+24.0 min. This is inferred from the data; no source names the session.
 
 Sources read: the paper (eLife 11:e79031, Methods and Table 1), the deposit's
 `README.txt`, the files, and the authors' code
@@ -84,17 +90,29 @@ Sources read: the paper (eLife 11:e79031, Methods and Table 1), the deposit's
 
 The deposit names its files `RATn_SESSm`, but two pairs are mixed up. The loader
 pairs each spike and position file with the LFP file whose clock spans the same
-seconds, and Table 1 confirms each pair: the authors' lap counter, run on the
-position file, gives Table 1's laps on both tracks (it counts one-way runs, half
-of which are Table 1's laps), and PRE and POST last Table 1's minutes (the test
-`test_rest_durations_are_table_1s` checks all nine).
+seconds: the test `test_lfp_clock_is_the_paired_spike_files` checks that each of
+the nine LFP files starts within 1 s of its position file and of no other, and
+ends within 1 s of it, except Rat 2 session 1's, which stops before the
+re-exposure. Rat 1 session 1's position file runs 415,157.3 to 431,995.1 s and
+the LFP `RAT1_SESS1` 415,157.3 to 431,995.4 s. Table 1 confirms each pair from
+the position file alone: the authors' lap counter gives Table 1's laps on both
+tracks (it counts one-way runs, half of which are Table 1's laps), and PRE and
+POST last Table 1's minutes (`test_rest_durations_are_table_1s`, all nine). The
+deposit's README agrees: its first protocol lists "Rat1 session1; Rat2 and Rat3
+all sessions" and its second "Rat1 session2; Rat4 and Rat5 all sessions", where
+the paper lists Rat 4 session 3 in the first and Rat 1 session 1 in the second,
+so the README's own labels put the `RAT1_SESS1` files where Table 1 puts Rat 4
+session 3.
 
 - Rat 1 session 1 is the spike and position files `RAT1_SESS2` (the deposit's
   `RAT4_SESS1` files are byte-identical copies) with the LFP `RAT1_SESS1`.
 - Rat 4 session 3 is the spike and position files `RAT1_SESS1` with the LFP
   `RAT4_SESS3`.
 - **Rat 4 session 1 is not offered.** Only its LFP (`RAT4_SESS1_CSC`) is its
-  own; its spike and position files in the deposit are Rat 1 session 1's.
+  own; its spike and position files in the deposit are Rat 1 session 1's. Its
+  LFP runs 1,402.6 to 18,015.3 s, which matches no position file in the
+  deposit (checked by hand; the loader does not offer the file, so no test
+  reads it).
   Table 1 gives it 52 stable cells, the most of any session.
 
 ## Units and conversions
@@ -106,7 +124,8 @@ of which are Table 1's laps), and PRE and POST last Table 1's minutes (the test
 - **Linearized position** is the authors' own, 0 to 200 cm along each track, NaN
   off the tracks. The authors gave each track its own scale, 200 cm over the
   line they drew along it, so it differs from the positions' average scale by
-  up to 9% (a watch-out lists each track's).
+  up to 9.9% (Rat 2 session 1's `track_1_reexposure`; 8.9% among the first
+  exposures, Rat 5 session 1's track 1). A watch-out lists each track's.
 - **Spike times** are in seconds on the tracking clock. `rec.units` keeps the
   authors' unit ids (1 to N), so they match the authors' code, with the tetrode
   and cluster from `id_conversion`.
@@ -131,8 +150,14 @@ bins the authors decoded on, for positions `(rec.linearized, 0)`.
   which are not deposited, so a multi-unit rate from these files has fewer
   spikes than the paper's.
 - No waveforms are deposited, so the paper's pyramidal-cell filter (half width
-  over 500 µs) cannot be applied. The authors' code falls back to the rate rule
-  alone (below 5 Hz) without them.
+  over 500 µs) cannot be applied. The authors' code falls back to its rate
+  rules alone without them.
+- The place-cell rule in the code differs from the paper's text, and the
+  comparisons below follow the code. The text asks for a raw peak above 1 Hz
+  and a mean rate below 5 Hz "across the entire recording session".
+  `calculate_place_fields.m` asks, on a track, for a smoothed peak of at least
+  0.5 Hz, a raw peak of at least 1 Hz and Skaggs information above 0, and a
+  mean rate of at most 5 Hz over the time on the tracks only.
 - Each track's own scale differs from the average scale of the positions.
 - The authors' code gates on the file's own speed, `position.v_cm`, which is
   smoother than the speed computed from the stored positions; detection with
@@ -162,8 +187,10 @@ clusters (the multi-unit rate is built from the single units) and waveforms
 (no pyramidal-cell filter; the code then uses its rate rule alone).
 
 **Place cells.** A port of `calculate_place_fields.m` gives the code's good
-place cells in all nine sessions, at 2 cm and at 10 cm, and of
-`get_stable_cells.m` its 227 stable cells.
+place cells in all nine sessions, at 2 cm and at 10 cm, and a port of
+`get_stable_cells.m` its 231 stable cells. Of those, 227 fire in local replay
+of both tracks and make the rows of Figure 3A. The paper's Table 1 sums to 272
+stable cells over ten sessions, and its regression uses 270.
 
 **Candidate events.** `ripple_detection.literature_methods.tirole_2022` on the
 loaded session, with the code's 2 cm place cells, against the authors'
@@ -189,8 +216,9 @@ below; of the 8 authors' events we miss, 5 have ripple power of 3.00 to
 
 **Judging replay.** The `TIROLE_2022` preset of `neurospatial.replay` on the
 authors' own RUN candidates (those overlapping a track exposure, with ripple
-power of 3 SD or more), each decoded with `decode_jointly` on both tracks' 10 cm
-raw rate maps of the code's place cells. As the code does, each event is tested
+power of 3 SD or more), each decoded with `decode_jointly` on the 10 cm raw rate
+maps of every track of the session (two, or four in Rat 2 session 1 with its
+re-exposures) of the code's place cells. As the code does, each event is tested
 whole (p < 0.05 against all three shuffles) and as two halves split at the
 multi-unit minimum of its middle third (p < 0.025). Over 7,002 track-event
 pairs of the nine sessions:
@@ -198,7 +226,7 @@ pairs of the nine sessions:
 | | Authors' significant | Ours | Both | Authors' we find | Ours they have |
 | --- | --- | --- | --- | --- | --- |
 | each track | 1,658 | 1,568 | 1,490 | 89.9% | 95.0% |
-| after one track is chosen per event | 1,409 | 1,378 | 1,296 | 92.0% | 94.0% |
+| after one track is chosen per event | 1,409 | 1,376 | 1,296 | 92.0% | 94.2% |
 
 Two runs that differ only in their shuffles agree on 96.7% to 98.0% of their
 significant pairs (redrawing each of the authors' p-values from 1,000
@@ -240,13 +268,34 @@ the laps on both tracks) and least squares:
 | --- | --- | --- | --- | --- |
 | Paper (10 sessions) | 270 | 0.05 | 0.41 | F(1,268) = 186 |
 | Authors' code in Octave (9 sessions) | 227 | 0.0502 | 0.430 | F(1,225) = 169.6 |
-| Ours (9 sessions) | 225 | 0.0537 | 0.461 | F(1,223) = 190.5 |
+| Ours (9 sessions) | 225 | 0.0538 | 0.462 | F(1,223) = 191.6 |
 
 The Python chain run on the authors' own significant events gives the Octave
 row exactly (the same 227 cells), so the remaining difference is our judging.
+
+The criterion was first evaluated with a port of the choice between tracks
+that kept both tracks of every event of the code's exception (first half
+significant on one track, second half on another): B = 0.0537, R² = 0.461,
+F(1,223) = 190.5. The code applies its 60% rule to those events too, so an
+exception keeps both tracks only when neither reaches 60%. The port was
+corrected after that result was seen; on the authors' own verdicts it now gives
+the code's choice on all 209 events significant on several tracks. The
+correction drops one track from each of two of our events (tracks the code
+drops from them too) and gives the row above. Both meet the criterion.
+
 What could not be matched: Rat 4 session 1 is not in the deposit; candidates
 come from single units only, on both sides; there is no pyramidal-cell filter
-without waveforms; and our decoding and shuffles are neurospatial's.
+without waveforms; our decoding and shuffles are neurospatial's; and the
+choice between tracks in Rat 2 session 1, the session with four tracks, may
+differ from the paper's. `number_of_significant_replays.m` takes a re-exposure
+option: our Octave run and the port pass `[]`, while the authors' pipelines
+pass `2` (`remapping_pipeline.m`) or `[1,3;2,4]` (`batch_analysis.m`, a value
+that matches none of the function's options). The paper does not say which
+made Figure 3A. Under `[]` an event significant on track 1 and on its
+re-exposure keeps either only with a 60% share; under `2` the first exposures
+and the re-exposures are judged apart, so an event can count for both. With
+`2`, that session's final events on tracks 1 and 2 go from 60 and 119 to 65 and
+133, and ours gives B = 0.0540, R² = 0.468, F(1,223) = 196.5.
 
 ## Cite
 

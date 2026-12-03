@@ -275,8 +275,25 @@ def authors_segments(p: np.ndarray) -> np.ndarray:
     return np.stack([whole, halves[..., 0] < 0.025, halves[..., 1] < 0.025], axis=-1)
 
 
-def choose_tracks(segments: np.ndarray, scores: np.ndarray, sums: np.ndarray):
-    """``number_of_significant_replays.m`` (no re-exposure option): one track per event.
+def choose_tracks(
+    segments: np.ndarray,
+    scores: np.ndarray,
+    sums: np.ndarray,
+    reexposure_option: int | None = None,
+):
+    """``number_of_significant_replays.m``: which tracks keep each significant event.
+
+    With ``reexposure_option=None`` (the code's ``[]``, the Octave run's choice),
+    an event significant on several tracks keeps the track whose share of the
+    summed posterior (over the significant tracks) is at least 1.2 / their number,
+    and is dropped when none reaches it. The code's exception, two tracks with no
+    whole event significant but the first half on one and the second half on the
+    other, keeps both only when no track reaches that share.
+
+    With ``reexposure_option=2`` (tracks 1 and 2 first exposures, 3 and 4 their
+    re-exposures), the shares are compared within the first exposures and within
+    the re-exposures separately, each at 60%, so an event can count for a track
+    and for its re-exposure.
 
     Returns the final verdict (track, event) and each verdict's best segment (1 whole,
     2 first half, 3 second half; 0 not significant).
@@ -288,13 +305,14 @@ def choose_tracks(segments: np.ndarray, scores: np.ndarray, sums: np.ndarray):
     final = np.zeros_like(significant)
     for e in range(significant.shape[1]):
         tracks = np.flatnonzero(significant[:, e])
-        if len(tracks) <= 1 or (
+        if len(tracks) <= 1:
+            final[tracks, e] = True
+            continue
+        exception = (
             not np.any(best[:, e] == 1)
             and np.sum(best[:, e] == 2) == 1
             and np.sum(best[:, e] == 3) == 1
-        ):
-            final[tracks, e] = True
-            continue
+        )
         kinds = best[tracks, e]
         part = (
             2
@@ -303,9 +321,25 @@ def choose_tracks(segments: np.ndarray, scores: np.ndarray, sums: np.ndarray):
             if (kinds.min() == 2 and kinds.max() == 2)
             else 0
         )
-        bias = sums[tracks, e, part] / sums[tracks, e, part].sum()
-        if bias.max() >= 1.2 / len(tracks):
-            final[tracks[np.argmax(bias)], e] = True
+        bias = np.zeros(len(significant))
+        bias[tracks] = sums[tracks, e, part] / sums[tracks, e, part].sum()
+        if reexposure_option is None:
+            if bias.max() >= 1.2 / len(tracks):
+                final[np.argmax(bias), e] = True
+            elif exception:
+                final[tracks, e] = True
+            continue
+        exposures = (np.arange(2), np.arange(2, 4))
+        multi = not exception and any(significant[g, e].sum() > 1 for g in exposures)
+        chosen = [
+            g[np.argmax(bias[g])]
+            for g in exposures
+            if bias[g].sum() > 0 and bias[g].max() / bias[g].sum() >= 0.6
+        ]
+        if chosen:
+            final[chosen, e] = True
+        elif not multi:
+            final[tracks, e] = True
     return final, best
 
 
@@ -467,7 +501,13 @@ def overlapping(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def test_ported_segment_rule_is_the_codes_on_its_own_p_values():
-    """The ported verdicts reproduce the authors' final significant events exactly."""
+    """On events significant on at most one track, the port gives the authors' verdicts.
+
+    From the authors' own p-values, exactly, and no event below the ripple gate
+    is significant. Events significant on several tracks need the summed
+    posteriors, which the Octave output does not keep:
+    ``test_track_choice_is_the_codes_on_multi_track_events`` recomputes them.
+    """
     ref = authors()
     for session in SESSIONS:
         p = ref[f"{session}/p_values"]
@@ -476,11 +516,74 @@ def test_ported_segment_rule_is_the_codes_on_its_own_p_values():
         )
         gate = ref[f"{session}/run_events"][:, 3] >= RIPPLE_GATE
         theirs = ref[f"{session}/significant"]
-        # The code chooses between tracks by the summed posterior, which only
-        # events significant on two tracks need: compare the others exactly.
         single = authors_segments(p).any(axis=-1).sum(axis=0) <= 1
         np.testing.assert_array_equal(final[:, gate & single], theirs[:, gate & single])
         assert not theirs[:, ~gate].any()
+
+
+def authors_sums(session: str, events: np.ndarray) -> np.ndarray:
+    """The code's summed posterior of each track, (n_tracks, n_events, 3).
+
+    ``bayesian_decoding.m`` (:func:`authors_decode`) normalizes each 20 ms bin
+    over all tracks; ``number_of_significant_replays.m`` sums each track's
+    share over the whole event and over its halves, which
+    ``replay_decoding_split_events.m`` cuts at the bin nearest the midpoint,
+    shared by both halves.
+    """
+    trains, names, rates, _ = decoding_inputs(session)
+    run = authors()[f"{session}/run_events"]
+    out = np.full((len(names), len(events), 3), np.nan)
+    for column, event in enumerate(events):
+        onset, offset, midpoint = run[event, :3]
+        n_bins = int(np.ceil((offset - onset) / REPLAY_BIN))
+        edges = onset + REPLAY_BIN * np.arange(n_bins + 1)
+        counts = np.array([np.histogram(train, edges)[0] for train in trains])
+        raw = np.array(
+            [authors_decode(counts, np.nan_to_num(rates[name])) for name in names]
+        )
+        shares = (raw / raw.sum(axis=(0, 1), keepdims=True)).sum(axis=1)
+        middle = int(np.argmin(np.abs(edges[:-1] + REPLAY_BIN / 2 - midpoint)))
+        parts = (slice(None), slice(0, middle + 1), slice(middle, None))
+        for part, rows in enumerate(parts):
+            out[:, column, part] = shares[:, rows].sum(axis=1)
+    return out
+
+
+@pytest.mark.realdata
+def test_track_choice_is_the_codes_on_multi_track_events():
+    """The ported choice between tracks gives the authors' verdicts on every event.
+
+    The gated events significant on several tracks, by the authors' p-values,
+    with the summed posteriors of the code's decoding (:func:`authors_sums`):
+    209 over the nine sessions, 4 of them the code's exception (first half
+    significant on one track, second half on another). The bias rule applies
+    to the exceptions too: three keep one track, and one, whose larger share is
+    below 60%, keeps both.
+    """
+    ref = authors()
+    n_multi, exceptions = 0, {}
+    for session in SESSIONS:
+        p = ref[f"{session}/p_values"]
+        segments = authors_segments(p)
+        gate = ref[f"{session}/run_events"][:, 3] >= RIPPLE_GATE
+        multi = np.flatnonzero(gate & (segments.any(axis=-1).sum(axis=0) > 1))
+        sums = np.full(p.shape[:3], np.nan)
+        sums[:, multi] = authors_sums(session, multi)
+        final, best = choose_tracks(segments, ref[f"{session}/scores"], sums)
+        theirs = ref[f"{session}/significant"]
+        np.testing.assert_array_equal(final[:, multi], theirs[:, multi])
+        n_multi += len(multi)
+        for event in multi:
+            kinds = best[:, event]
+            if not (kinds == 1).any() and (kinds == 2).sum() == (kinds == 3).sum() == 1:
+                exceptions[session, int(event)] = theirs[:, event].astype(int).tolist()
+    assert n_multi == 209
+    assert exceptions == {
+        ("rat1_session1", 178): [0, 1],
+        ("rat2_session1", 153): [1, 0, 1, 0],
+        ("rat2_session1", 379): [0, 1, 0, 0],
+        ("rat3_session2", 394): [1, 0],
+    }
 
 
 def detection_agreement(speed: str) -> dict[str, tuple[int, int, int, int]]:
@@ -679,7 +782,7 @@ def test_judging_agrees_with_the_authors_within_shuffle_noise():
     rat never crossed out; and it zeroes a time bin by its own spikes, not by
     the spikes inside the event's bounds. After one track is chosen per event,
     the code's rule ported, 1,296 of the authors' 1,409 significant events are
-    ours (92.0%) and 94.0% of our 1,378 are theirs.
+    ours (92.0%) and 94.2% of our 1,376 are theirs.
     """
     theirs, mine = judged_pairs()
     assert (
@@ -695,29 +798,53 @@ def test_judging_agrees_with_the_authors_within_shuffle_noise():
     assert final_verdicts() == FINAL
 
 
+def ours_chosen(
+    session: str, reexposure_option: int | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Our final verdicts (track, event) and best segments, one track chosen per event."""
+    events = ours()[f"{session}/judged_events"]
+    n_tracks, n_events = authors()[f"{session}/p_values"].shape[:2]
+    mine = np.zeros((n_tracks, n_events, 3), bool)
+    scores = np.full((n_tracks, n_events, 3), np.nan)
+    sums = np.full((n_tracks, n_events, 3), np.nan)
+    mine[:, events] = ours()[f"{session}/verdict"].astype(bool)
+    scores[:, events] = ours()[f"{session}/score"]
+    sums[:, events] = ours()[f"{session}/sums"]
+    return choose_tracks(mine, scores, sums, reexposure_option)
+
+
 def final_verdicts() -> tuple[int, int, int, int]:
     """(pairs, authors' final significant, ours, both) after one track per event."""
-    ref = authors()
     total = np.zeros(4, int)
     for session in SESSIONS:
         events = ours()[f"{session}/judged_events"]
-        p = ref[f"{session}/p_values"]
-        n_tracks, n_events = p.shape[:2]
-        mine = np.zeros((n_tracks, n_events, 3), bool)
-        scores = np.full((n_tracks, n_events, 3), np.nan)
-        sums = np.full((n_tracks, n_events, 3), np.nan)
-        mine[:, events] = ours()[f"{session}/verdict"].astype(bool)
-        scores[:, events] = ours()[f"{session}/score"]
-        sums[:, events] = ours()[f"{session}/sums"]
-        final, _ = choose_tracks(mine, scores, sums)
-        theirs = ref[f"{session}/significant"][:, events].ravel()
+        final, _ = ours_chosen(session)
+        theirs = authors()[f"{session}/significant"][:, events].ravel()
         chosen = final[:, events].ravel()
         total += [theirs.size, theirs.sum(), chosen.sum(), (theirs & chosen).sum()]
     return tuple(int(value) for value in total)
 
 
 #: (pairs, authors' significant, ours, both) after one track is chosen per event.
-FINAL = (7002, 1409, 1378, 1296)
+FINAL = (7002, 1409, 1376, 1296)
+#: Rat 2 session 1's final events per track (1, 2 and their re-exposures) under
+#: the code's re-exposure options [] (the Octave run's) and 2.
+REEXPOSURE_COUNTS = {None: (60, 119, 6, 11), 2: (65, 133, 28, 87)}
+
+
+def test_reexposure_option_changes_the_four_track_session_only():
+    """Option 2 compares a track with the other track of the same exposure only.
+
+    Under [] an event significant on track 1 and on its re-exposure needs a 60%
+    share to keep either; under 2 it can count for both. Rat 2 session 1 is the
+    only session with re-exposures; the code cannot apply option 2 to two tracks.
+    """
+    for option, expected in REEXPOSURE_COUNTS.items():
+        final, _ = ours_chosen("rat2_session1", option)
+        assert tuple(int(n) for n in final.sum(axis=1)) == expected
+    assert [s for s in SESSIONS if len(authors()[f"{s}/p_values"]) == 4] == [
+        "rat2_session1"
+    ]
 
 
 def test_the_codes_floor_changes_few_verdicts_on_the_default_session():
@@ -801,60 +928,53 @@ def test_judging_on_the_default_session_is_the_committed_one():
             )
 
 
+def fig3a_fit(rows: list[np.ndarray]) -> tuple[float, float, float, float]:
+    """(cells, B, R^2, F) of the stable cells' rows, rounded as reported."""
+    table = np.vstack(rows)
+    fit = regression(table[np.isin(table[:, 0], authors()["stable_cells_laps"])])
+    return (fit["n"], round(fit["B"], 4), round(fit["R2"], 3), round(fit["F"], 1))
+
+
 @pytest.mark.realdata
 def test_fig3a_run_regression():
     """Fig. 3A: the Python chain on the authors' verdicts, then on ours.
 
     On the authors' own significant events the chain gives the Octave run's
-    regression exactly (227 stable cells, B = 0.0502, R^2 = 0.430, F = 169.6), so
-    the port is the code's. On ours it gives ``WORKED_RESULT["ours"]``.
+    regression exactly (227 cells, B = 0.0502, R^2 = 0.430, F = 169.6), so the
+    port is the code's. On ours it gives ``WORKED_RESULT["ours"]``. With the
+    code's re-exposure option 2 in Rat 2 session 1 instead of [] (the paper
+    does not say which made the figure), ours moves a little.
     """
     ref = authors()
-    rows_theirs, rows_ours = [], []
+    rows_theirs, rows_ours = {}, {}
     for session in SESSIONS:
         p = ref[f"{session}/p_values"]
-        segments = authors_segments(p)
         _, best = choose_tracks(
-            segments, ref[f"{session}/scores"], np.ones(p.shape[:3])
+            authors_segments(p), ref[f"{session}/scores"], np.ones(p.shape[:3])
         )
-        rows_theirs.append(fig3a_rows(session, ref[f"{session}/significant"], best))
-        events = ours()[f"{session}/judged_events"]
-        n_tracks, n_events = p.shape[:2]
-        mine = np.zeros((n_tracks, n_events, 3), bool)
-        scores = np.full((n_tracks, n_events, 3), np.nan)
-        sums = np.full((n_tracks, n_events, 3), np.nan)
-        mine[:, events] = ours()[f"{session}/verdict"].astype(bool)
-        scores[:, events] = ours()[f"{session}/score"]
-        sums[:, events] = ours()[f"{session}/sums"]
-        final, best = choose_tracks(mine, scores, sums)
-        rows_ours.append(fig3a_rows(session, final, best))
-    stable = ref["stable_cells_laps"]
-    theirs = np.vstack(rows_theirs)
-    theirs = theirs[np.isin(theirs[:, 0], stable)]
-    fit = regression(theirs)
-    assert (fit["n"], round(fit["B"], 4), round(fit["R2"], 3), round(fit["F"], 1)) == (
-        227,
-        0.0502,
-        0.43,
-        169.6,
+        rows_theirs[session] = fig3a_rows(session, ref[f"{session}/significant"], best)
+        rows_ours[session] = fig3a_rows(session, *ours_chosen(session))
+    theirs = np.vstack(list(rows_theirs.values()))
+    theirs = theirs[np.isin(theirs[:, 0], ref["stable_cells_laps"])]
+    np.testing.assert_array_equal(
+        np.sort(theirs[:, 0]), np.sort(ref["fig3a_run_stable"][:, 0])
     )
-    reference = ref["fig3a_run_stable"]
-    np.testing.assert_array_equal(np.sort(theirs[:, 0]), np.sort(reference[:, 0]))
-    mine = np.vstack(rows_ours)
-    mine = mine[np.isin(mine[:, 0], stable)]
-    fit = regression(mine)
+    assert fig3a_fit(list(rows_theirs.values())) == (227, 0.0502, 0.43, 169.6)
+
+    mine = np.vstack(list(rows_ours.values()))
+    fit = regression(mine[np.isin(mine[:, 0], ref["stable_cells_laps"])])
+    assert fig3a_fit(list(rows_ours.values())) == (225, 0.0538, 0.462, 191.6)
     record = tirole_2022.WORKED_RESULT
-    assert (fit["n"], round(fit["B"], 4), round(fit["R2"], 3), round(fit["F"], 1)) == (
-        225,
-        0.0537,
-        0.461,
-        190.5,
-    )
     assert round(fit["B"], 4) == record["ours"]
     assert abs(fit["B"] - 0.05) <= 0.01
     assert abs(fit["R2"] - 0.41) <= 0.1
     assert fit["p"] < 0.001
     assert record["attempted"] is None
+
+    rows_ours["rat2_session1"] = fig3a_rows(
+        "rat2_session1", *ours_chosen("rat2_session1", reexposure_option=2)
+    )
+    assert fig3a_fit(list(rows_ours.values())) == (225, 0.054, 0.468, 196.5)
 
 
 def _judge_session(session: str, authors_floor: bool = False) -> dict[str, np.ndarray]:

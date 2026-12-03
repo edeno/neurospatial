@@ -159,8 +159,21 @@
   significant replays and 95.0% of ours are theirs, against 96.7-98.0% for two
   runs that differ only in shuffles, the rest being neurospatial's decoding
   (no rate floors, unvisited bins left out). Worked result, reproduced: the
-  Figure 3A RUN regression gives B = 0.0537, R² = 0.461 over 225 stable cells
-  (paper B = 0.05, R² = 0.41; the authors' code here 0.0502, 0.430).
+  Figure 3A RUN regression gives B = 0.0538, R² = 0.462 over 225 stable cells
+  (paper B = 0.05, R² = 0.41; the authors' code here 0.0502, 0.430). It was
+  first B = 0.0537, R² = 0.461, from a port of the code's choice between
+  tracks that kept both tracks of the code's exception events (first half
+  significant on one track, second half on another); the code keeps one when
+  its share of the posterior reaches 60%, which the corrected port now does,
+  matching the code's choice on all 209 of the authors' events significant on
+  several tracks. Rat 2 session 1 has four tracks (two re-exposures), and the
+  paper does not say which re-exposure option of the code made Figure 3A: our
+  run passes `[]`, and the option 2 of `remapping_pipeline.m` gives B = 0.0540,
+  R² = 0.468. The dataset page now says the 30-min second track is Rat 2
+  session 1's by the files (not Rat 4 session 3's), states the code's
+  place-cell rule where it differs from the paper's text, and a realdata test
+  checks that each LFP file's clock matches its paired spike and position
+  files.
 - `scripts/build_dataset_registry.py` fills a Zenodo registry: it locates
   each file a session row names in the record, checks the cached copy's MD5
   against the record's and pins its SHA-256.
