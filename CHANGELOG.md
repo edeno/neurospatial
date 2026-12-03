@@ -78,7 +78,8 @@
   positions in the declared 2 m arena, Pfeiffer's 322 candidate windows
   (`events["ripples"]`) and the 110 his file marks significant
   (`events["significant_ripples"]`, `params["significant"]`). No data license
-  is stated (the repository's MIT license covers its code); the file is
+  is stated (the repository's only license is MIT, and it does not say
+  whether it covers the data); the file is
   fetched from eLife's archived copy at a pinned commit and SHA-256, never
   redistributed.
 - The file is a `dill` pickle of `nelpy` objects. It is read without running

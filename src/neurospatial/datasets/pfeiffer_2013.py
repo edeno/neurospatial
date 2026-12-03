@@ -16,11 +16,11 @@ from eLife's archived copy of that repository,
 github.com/elifesciences-publications/UncoveringTemporalStructureHippocampus,
 pinned at commit f1b021d and by SHA-256 (the same file as the kemerelab
 original), and is never redistributed. No data license is stated: the
-repository's MIT license ("Copyright (c) 2018 Kemere Lab") is a software
-license for the code. The paper's eight sessions are "available from Brad
-Pfeiffer and David Foster on request" (Maboudi et al. 2018, Data
-availability). Their paper credits the open-field data to Pfeiffer & Foster
-(2013, 2015) and names no rat or day; rat 1 day 1 is inferred from
+repository's only license is MIT ("Copyright (c) 2018 Kemere Lab"), and it
+does not say whether it covers the data. The paper's eight sessions are
+"available from Brad Pfeiffer and David Foster on request" (Maboudi et al.
+2018, Data availability). Their paper credits the open-field data to
+Pfeiffer & Foster (2013, 2015) and names no rat or day; rat 1 day 1 is inferred from
 the 212 units (the paper's "212 ... units active during exploration from rat
 1 on experimental days 1") and the 322 candidate windows (``n_SWRs=322`` for
 rat 1 day 1 in Krause & Drugowitsch 2022's ``replay_structure/metadata.py``).
@@ -344,8 +344,9 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
         "github.com/elifesciences-publications/"
         "UncoveringTemporalStructureHippocampus).' The file was added on "
         "2018-05-16 by co-author Etienne Ackermann (commit 962b3870). The "
-        "repository's only license is MIT ('Copyright (c) 2018 Kemere Lab'), a "
-        "software license for the code. The loader downloads the file from "
+        "repository's only license is MIT ('Copyright (c) 2018 Kemere Lab'), "
+        "and it does not say whether it covers the data. The loader downloads "
+        "the file from "
         "eLife's archived copy at a pinned commit; it is never redistributed. "
         "The other sessions are available from the authors on request.",
         "Which rat and day this is, is inferred: the file says only Rat1, Day1. "

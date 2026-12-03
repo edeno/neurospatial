@@ -14,7 +14,7 @@ labels, so you can check a replay method against the author's verdicts.
 | Animal and region | Long-Evans rat 1, day 1 (inferred); dorsal CA1, both hemispheres |
 | Apparatus | 2 x 2 m black arena with 30 cm walls and 36 reward wells |
 | Source | `data/openfield.nel` (55.8 MB), a sample recording released with Maboudi et al. (2018), fetched from eLife's archived copy of their repository at a pinned commit |
-| License | not stated (sample released with Maboudi et al. 2018; the repository's MIT license covers the code) |
+| License | not stated (sample released with Maboudi et al. 2018; the repository's only license is MIT, and it does not say whether it covers the data) |
 | Sessions | 1 (`rat1_day1`, 212 units), checked by hand |
 
 <!-- docs-test: run -->
@@ -80,8 +80,8 @@ The file was added on 2018-05-16 by co-author Etienne Ackermann (commit
 962b3870, "added open field example session and notebook").
 
 **No data license is stated.** The repository's only license is MIT
-("Copyright (c) 2018 Kemere Lab"), a software license for the code. The
-loader downloads the file from eLife's archived copy at commit f1b021d,
+("Copyright (c) 2018 Kemere Lab"), and it does not say whether it covers the
+data. The loader downloads the file from eLife's archived copy at commit f1b021d,
 checks its SHA-256 (the same file as the kemerelab original), and never
 redistributes it. The paper's other seven sessions are available from the
 authors on request.

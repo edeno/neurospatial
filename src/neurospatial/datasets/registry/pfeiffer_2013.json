@@ -7,7 +7,7 @@
   "dorsal CA1"
  ],
  "apparatus": "2 m x 2 m open arena with 30 cm walls and 36 reward wells, alternating random foraging and a daily Home well",
- "license": "not stated (sample released with Maboudi et al. 2018; repository MIT license covers the code)",
+ "license": "not stated (sample released with Maboudi et al. 2018; the repository's only license is MIT, and it does not say whether it covers the data)",
  "archive": {
   "name": "GitHub elifesciences-publications/UncoveringTemporalStructureHippocampus (eLife's archived copy, commit f1b021d)",
   "url": "https://github.com/elifesciences-publications/UncoveringTemporalStructureHippocampus/tree/f1b021dd804347151b1bc10797c4ab09582860a9",
