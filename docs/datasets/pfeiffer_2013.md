@@ -117,11 +117,18 @@ refuses a session whose largest span is not within 20% of the stated 200 cm.
   `n_SWRs = 322` that Krause & Drugowitsch (2022)'s code lists for it.
 - **How the windows and labels were made is not documented in the file.**
   Krause's code reads them as Pfeiffer's `RippleTimes` and
-  `SignificantRipples`. Maboudi et al. (2018) report "27.3% (815 of 2980, n = 8
-  sessions)" as P&F 2015's trajectory events, and P&F 2015 reports 815
-  open-field trajectory events, so the 110 are most likely 2015's (posterior
-  mean steps under 50 cm, 80 cm start to end). They are not P&F 2013's 274
-  trajectory events for R1 D1.
+  `SignificantRipples`. Maboudi et al. (2018) write that for the open field
+  they "used the previously reported criteria (Pfeiffer and Foster, 2013) for
+  identifying PBEs" and "to identify replay events from PBEs", but their code
+  shows what the file holds. Their `Figure6.ipynb` (commit 962b387) prints
+  "Brad Pfeiffer reported 815/2980 (27.3 %) significant events...", the sum of
+  `len(BradSignificantRippleIDs)` over their 8 sessions against the windows
+  cut from `BradRippleStartEndTimes` ("203 units (322 segments)" for this
+  one). P&F 2015 reports 815 open-field trajectory events, and the `n_SWRs`
+  that Krause & Drugowitsch's `metadata.py` lists for the 8 sessions sum to
+  2,980. So the 110 are most likely 2015's trajectory events (posterior mean
+  steps under 50 cm, 80 cm start to end) among its ripple windows. They are
+  not P&F 2013's 274 trajectory events for R1 D1.
 - **No LFP**, so neither paper's ripple detector can run here.
 - **Missing position samples.** 186 position intervals are longer than two
   median intervals (13.7 s in all, the longest 0.607 s), and the intervals
@@ -137,9 +144,9 @@ Pfeiffer's 322 windows (84.5%), and 291 of the 402 overlap one of his
 (72.4%); 103 of his 110 significant windows are found. Of the 50 windows it
 misses, 30 never rise 3 SD above the stopped mean of the smoothed population
 histogram, and 26 reach 5 cm/s on our speed: they are not population bursts,
-which fits windows found from the ripple envelope. `pfeiffer_2013_ripples`
-and `pfeiffer_2015` need that LFP, which the file does not hold, and no proxy
-is made from spikes.
+which fits windows found from the ripple envelope (see Watch out for
+Maboudi's counts). `pfeiffer_2013_ripples` and `pfeiffer_2015` need that LFP,
+which the file does not hold, and no proxy is made from spikes.
 
 **Judging.** Each of the 322 windows is decoded with place fields of the 203
 excitatory units (2 cm bins, 4 cm smoothing, speed above 5 cm/s; every unit
