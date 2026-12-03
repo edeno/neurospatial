@@ -276,6 +276,8 @@ def test_trial_stops_are_reported_as_departures(synthetic, entry):
     assert "the rat is a median 20.0 cm from the end of its end well's arm" in (
         trials.evidence
     )
+    # The table's column descriptions are quoted.
+    assert "start_well 'start'; end_well 'end'" in trials.evidence
 
 
 def test_lfp_source_reads_columns_and_windows(synthetic, entry):
@@ -367,6 +369,12 @@ def test_load_streams_a_stream_only_session_that_is_not_cached(
 #: "positions within 15 cm of reward wells" (STAR Methods): the template cut,
 #: and here also the radius of a well visit's arrival and departure.
 WELL_RADIUS = 15.0
+#: Stretches within 15 cm of a well joined into one stay when the tracked point
+#: stays within this distance of the well between them, cm. In the six rats'
+#: trial windows the head LED leaves the 15 cm circle and comes back reaching at
+#: most 33 cm from the well, or goes 76 to 108 cm down an arm and back; none
+#: reaches between. 50 cm lies in that gap, about half an arm (87-99 cm on JS14).
+STAY_RADIUS = 50.0
 #: The paper's immobility (<= 4 cm/s) and movement (> 5 cm/s) speeds, cm/s.
 IMMOBILE = 4.0
 MOVING = 5.0
@@ -398,14 +406,18 @@ def _runs(mask):
 def _well_visits(rec, speed):
     """The immobility period at the start well of each trial (our reading).
 
-    The infrared beam times are not in the file. Arrival and departure are the
-    first and last sample of the last run of samples within 15 cm of the well
-    before the trial starts (from the previous trial's start, or the run
-    epoch's); entry is the first sample from arrival with speed <= 4 cm/s
-    ("the first time point when the speed fell below 4 cm/s before the arrival
-    trigger"), exit the first sample of the last stretch above 4 cm/s that
-    reaches departure, or the first above 4 cm/s after it ("the first time point
-    when the speed rose above 4 cm/s after the departure trigger").
+    The infrared beam times are not in the file. The rat's stay at the well is
+    the last stretch of samples within 50 cm of the well (``STAY_RADIUS``) that
+    comes within 15 cm of it, before the trial starts (from the previous trial's
+    start, or the run epoch's): the head LED swings out of the 15 cm circle and
+    back during a stay, while a rat that goes down the arm passes 50 cm.
+    Arrival and departure are the stay's first and last sample within 15 cm;
+    entry is the first sample from arrival with speed <= 4 cm/s ("the first
+    time point when the speed fell below 4 cm/s before the arrival trigger"),
+    exit the first sample of the last stretch above 4 cm/s that reaches
+    departure, or the first above 4 cm/s after it ("the first time point when
+    the speed rose above 4 cm/s after the departure trigger"). A stay with no
+    sample at or below 4 cm/s is a visit of 0 s.
 
     Returns
     -------
@@ -430,9 +442,14 @@ def _well_visits(rec, speed):
         k = np.flatnonzero((t >= first) & (t < starts[j]))
         entry = leave = np.nan
         centre = rec.env.regions[f"well_{well}"].data
-        near = np.linalg.norm(pos[k] - centre, axis=1) <= WELL_RADIUS
-        if k.size and (stretches := _runs(near)):
-            a, d = k[stretches[-1][0]], k[stretches[-1][1]]
+        distance = np.linalg.norm(pos[k] - centre, axis=1)
+        near = np.flatnonzero(distance <= WELL_RADIUS)
+        stays = [
+            near[(near >= lo) & (near <= hi)]
+            for lo, hi in _runs(distance <= STAY_RADIUS)
+        ]
+        if stays := [stay for stay in stays if stay.size]:
+            a, d = k[stays[-1][0]], k[stays[-1][-1]]
             still = np.flatnonzero(speed[a : d + 1] <= IMMOBILE)
             if not still.size:
                 entry = leave = t[a]
@@ -458,8 +475,8 @@ def _well_visits(rec, speed):
     return visits
 
 
-def _trajectory_envs(rec):
-    """Each trajectory from well to well on the loader's W-maze, cut 15 cm at each end."""
+def _trajectory_envs(rec, cut):
+    """Each trajectory from well to well on the loader's W-maze, ``cut`` cm off each end."""
     import networkx as nx
 
     from neurospatial import Environment
@@ -483,10 +500,10 @@ def _trajectory_envs(rec):
         a, b = nodes[f"well_{start}"], nodes[f"base_{start}"]
         c, d = nodes[f"base_{end}"], nodes[f"well_{end}"]
         corners = [
-            a + (b - a) * WELL_RADIUS / np.linalg.norm(b - a),
+            a + (b - a) * cut / np.linalg.norm(b - a),
             b,
             c,
-            d + (c - d) * WELL_RADIUS / np.linalg.norm(c - d),
+            d + (c - d) * cut / np.linalg.norm(c - d),
         ]
         graph = nx.Graph()
         for k, xy in enumerate(corners):
@@ -519,12 +536,19 @@ def _stable_ca1(rec):
     return np.array(kept, dtype=int)
 
 
-def _templates(rec, envs, speed, cells, epoch):
-    """Each trajectory's linearized rate maps in one run epoch, where it was run."""
-    from neurospatial import compute_spatial_rates
+def _templates(rec, envs, speed, cells, epoch, swrs):
+    """Each trajectory's linearized rate maps in one run epoch, where it was run.
 
-    table = rec.trials.intervals_table()
+    The trajectory's trials in the epoch, without the epoch's SWRs (``swrs``,
+    sorted ``(start, stop)`` rows, s): "all SWR times excluded" (STAR Methods).
+    """
+    from neurospatial import compute_spatial_rates
+    from neurospatial._intervals import intersect_intervals
+
+    table = rec.trials.intervals_table().sort_values("start_time")
     start, stop = np.asarray(rec.epochs["run"])[epoch]
+    between = np.column_stack([np.r_[start, swrs[:, 1]], np.r_[swrs[:, 0], stop]])
+    between = between[between[:, 1] > between[:, 0]]
     rates = {}
     for name, (a, b) in PATHS.items():
         rows = table[
@@ -540,7 +564,7 @@ def _templates(rec, envs, speed, cells, epoch):
             [rec.spike_times[k] for k in cells],
             rec.times,
             rec.positions,
-            epochs=rows,
+            epochs=intersect_intervals(rows, between),
             method="binned",
             bandwidth=MAP_BANDWIDTH,
             min_occupancy=MIN_OCCUPANCY,
@@ -555,8 +579,9 @@ def _lab_code_p(posterior, positions, counts, rng):
 
     ``ProcessData/jds_replay_decoding_CA1_M.m`` of JadhavLab/PrefrontalRipples
     at 72f0f3e841117c5979d0f68624ed8f4a1a17b550 (written for Shin & Jadhav
-    2024; no code of the 2019 paper is public), read for comparison and
-    reproduced here only to measure how its choices change verdicts: the
+    2024; no code of the 2019 paper is public) is a sleep-replay script (15 ms
+    bins, no well cut, sleep SWRs). Only its line-fit sampling and p-value are
+    reproduced here, to measure how they change verdicts: the
     posterior of the bins with spikes, normalized within the trajectory;
     10,000 samples in all, each time bin drawn in proportion to its spike
     count and a position from its posterior; R-squared of position on bin
@@ -643,6 +668,7 @@ def _per_visit(session, *, workers=6):
         and ``replay`` counted by event start), ``n_place_cells`` per run
         epoch, and the session's ``n_swrs``, ``n_candidates`` and ``n_judged``.
     """
+    import dataclasses
     import multiprocessing
     import warnings
     from concurrent.futures import ProcessPoolExecutor
@@ -665,7 +691,10 @@ def _per_visit(session, *, workers=6):
     )
     visits = _well_visits(rec, speed)
     visits = visits[visits["correct"] & visits["entry"].notna()].reset_index(drop=True)
-    envs = _trajectory_envs(rec)
+    envs = _trajectory_envs(rec, WELL_RADIUS)
+    # The 3 Hz peak is read from the whole linearized maps, before the 15 cm cut
+    # (the lab code tests max(linfield_hp) >= 3 before zeroing the well bins).
+    whole = _trajectory_envs(rec, 0.0)
     stable = _stable_ca1(rec)
     ca1 = rec.units[rec.units["brain_region"] == "CA1"]
     channels = tuple(f"tetrode{k} Ref ON" for k in sorted(set(ca1["tetrode"])))
@@ -675,13 +704,6 @@ def _per_visit(session, *, workers=6):
     )
     swrs, candidates, unbounded, jobs, n_place, missing = [], [], [], [], [], []
     for epoch, (samples, times) in enumerate(windows):
-        rates = _templates(rec, envs, speed, stable, epoch)
-        peak = np.nanmax(
-            [np.nanmax(r.firing_rates, axis=1) for r in rates.values()], axis=0
-        )
-        place = np.flatnonzero(peak >= PLACE_PEAK)
-        n_place.append(int(place.size))
-        missing.extend((epoch, name) for name in PATHS if name not in rates)
         counts = spike_counts(
             [rec.spike_times[k] for k in stable], times, sampling_rate=loader.LFP_RATE
         )
@@ -693,10 +715,21 @@ def _per_visit(session, *, workers=6):
                 lfps=samples,
                 multiunit=counts,
                 speed=np.interp(times, rec.times, speed),
-                place_cells=place,
             )
             found = bounds(shin_2019(signals))
-            chosen = bounds(shin_2019(signals, stage="decoding_candidates"))
+            rates = _templates(rec, whole, speed, stable, epoch, found)
+            peak = np.nanmax(
+                [np.nanmax(r.firing_rates, axis=1) for r in rates.values()], axis=0
+            )
+            place = np.flatnonzero(peak >= PLACE_PEAK)
+            n_place.append(int(place.size))
+            missing.extend((epoch, name) for name in PATHS if name not in rates)
+            chosen = bounds(
+                shin_2019(
+                    dataclasses.replace(signals, place_cells=peak >= PLACE_PEAK),
+                    stage="decoding_candidates",
+                )
+            )
             # The paper states no minimum time above 3 SD; the detector's 15 ms
             # is Karlsson & Frank 2009's.
             unbounded.append(
@@ -718,7 +751,7 @@ def _per_visit(session, *, workers=6):
         mine = visits[visits["epoch"] == epoch]
         for entry, leave in zip(mine["entry"], mine["exit"], strict=True):
             inside |= (chosen[:, 0] >= entry) & (chosen[:, 0] < leave)
-        place_rates = _templates(rec, envs, speed, stable[place], epoch)
+        place_rates = _templates(rec, envs, speed, stable[place], epoch, found)
         trains = [rec.spike_times[stable[k]] for k in place]
         for index, (start, stop) in enumerate(chosen[inside]):
             spikes, centers = event_rows(
@@ -820,9 +853,54 @@ def test_loads_default_session(session_entry, assert_default_session):
     assert "a median 18.2 cm from the end of its end well's arm" in (
         text["trials"].evidence
     )
+    assert (
+        "start_well 'well ID at trajectory start (Well-1 Center; Well-2 Left; "
+        "Well-3 Right)'" in text["trials"].evidence
+    )
     assert "track_width 34.7 cm" in text["environment"].text
     assert any("for 35 of the 72 units here" in t for t in rec.watch_outs)
     assert any("75% of the tracked samples of the rest" in t for t in rec.watch_outs)
+
+
+@pytest.mark.realdata
+@NWB_DEVICE_DEPRECATION
+def test_units_read_as_rows_would_sit_on_the_reference_tetrode():
+    """Read as electrode rows, 6 of JS14's units would sit on its CA1 reference.
+
+    The value 26 names row 26, tetrode 14's Ref OFF channel. Tetrode 14's two
+    LFP channels are equal, as a reference tetrode's are, while another CA1
+    tetrode's differ; read as tetrode numbers no unit is on tetrode 14. Rows
+    would also put the units of values 5, 9 and 17 on Ref ON channels and the
+    others on Ref OFF channels. Reads the tables and 1 s of LFP by byte range.
+    """
+    from neurospatial.datasets._fetch import open_nwb
+    from neurospatial.datasets._load import _session_entry, _stream_url
+    from neurospatial.datasets.shin_2019 import _channel_names, _direct
+
+    entry = _session_entry("shin_2019", "sub-JDS-SingleDay-JS14")
+    with open_nwb(_direct(_stream_url(entry))) as nwb:
+        electrodes = nwb.electrodes.to_dataframe().reset_index(drop=True)
+        values = np.asarray(nwb.units.electrodes.data[:], dtype=int)
+        series = nwb.processing["ecephys"]["LFP"]["ElectricalSeries"]
+        columns = {
+            name: k
+            for k, name in enumerate(
+                np.array(_channel_names(electrodes))[series.electrodes.data[:]]
+            )
+        }
+        second = np.asarray(series.data[1_000_000:1_001_500], dtype=np.float64)
+    rows = electrodes.iloc[values]
+    assert int(np.sum(values == 26)) == 6
+    assert set(rows["group_name"][values == 26]) == {"tetrode14"}
+    assert 14 not in values
+    reference = second[:, columns["tetrode14 Ref ON"]]
+    np.testing.assert_array_equal(reference, second[:, columns["tetrode14 Ref OFF"]])
+    other = (
+        second[:, columns["tetrode5 Ref ON"]] - second[:, columns["tetrode5 Ref OFF"]]
+    )
+    assert np.std(other) > 1.0
+    on = sorted(set(values[(rows["label"] == "Ref ON").to_numpy()].tolist()))
+    assert on == [5, 9, 17]
 
 
 def _summary(visits):
@@ -901,7 +979,12 @@ def test_lab_code_changes_verdicts_both_ways_on_js14(js14):
 @NWB_DEVICE_DEPRECATION
 @pytest.mark.filterwarnings("ignore::UserWarning")
 def test_ca1_units_fire_in_swrs_and_pfc_units_do_not(js14):
-    """Evidence for reading the units' electrodes as tetrodes: SWR modulation by area."""
+    """With the units' areas read by tetrode, CA1 units fire more in SWRs, PFC units not.
+
+    Pins the median ratio by area under the tetrode reading only; it does not
+    compare with the row reading (see
+    ``test_units_read_as_rows_would_sit_on_the_reference_tetrode``).
+    """
     from neurospatial.datasets import shin_2019
 
     rec = js14["rec"]
