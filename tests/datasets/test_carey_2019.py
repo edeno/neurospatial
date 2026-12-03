@@ -78,6 +78,16 @@ OURS_SEQUENCES, PAPER_SEQUENCES = (11, 30), (12, 33)
 OURS_EVENTS = (60, 10, 30)
 FITTED_RANGE, FITTED_P95 = (19, 64), 55.45
 MOVED_RANGE, MOVED_P95 = (0, 10), 8.1
+#: The same two nulls on the paper's candidates: their 95th percentiles.
+PAPER_P95 = (67.65, 9.05)
+#: Planted recall (scripts/reproductions/carey_2019/planted_recall.py): judged,
+#: judged before the two sides are compared, and judged of planted by
+#: candidate length (under 60 ms, 60 to 90 ms, 90 ms or more), per arm.
+PLANTED = {
+    "sweep": (157, 266, ((3, 1440), (59, 828), (95, 388))),
+    "stationary": (174, 288, ((8, 1440), (77, 828), (89, 388))),
+    "identity": (112, 127, ((5, 1440), (41, 828), (66, 388))),
+}
 
 KEYS = """
 ExpKeys.RestrictionType = 'food'; % note, 'what' was *withheld*
@@ -96,6 +106,20 @@ ExpKeys.postrecord = [62 70]; % timestamps for postrecord
 ExpKeys.goodSWR = {'R050-2014-03-29-CSC03a.ncs' 'R050-2014-03-29-CSC04a.ncs'}; % best first
 ExpKeys.goodTheta = ExpKeys.goodSWR; % same channels
 """
+
+
+def _reproduction(name):
+    """``scripts/reproductions/carey_2019/<name>.py``, imported."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[2] / "scripts" / "reproductions" / "carey_2019"
+    spec = importlib.util.spec_from_file_location(
+        f"carey_2019_{name}", path / f"{name}.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _iv(rows) -> dict:
@@ -845,6 +869,69 @@ def test_the_papers_speed_and_theta_channel_close_the_gap(rec, lfp, paper):
 
 
 @pytest.mark.realdata
+@pytest.mark.parametrize(
+    ("changed", "n_events", "theirs_found", "ours_found"),
+    [("theta", 1363, 0.7830, 0.9501), ("speed", 1632, 0.9287, 0.9412)],
+)
+def test_each_of_the_papers_inputs_alone(
+    rec, lfp, paper, changed, n_events, theirs_found, ours_found
+):
+    """The page's validation rows with one of the paper's two inputs in place.
+
+    The other input is the packaged method's: theta from the ripple channel, or
+    the session's speed against 4 cm/s.
+    """
+    from neurospatial.datasets._ripple import _speed_on_grid
+
+    if changed == "theta":
+        theta, _ = rec.lfp.fetch((rec.params["theta_channel"],))
+        speed, threshold = _speed_on_grid(rec, lfp[1]), 4.0
+    else:
+        theta = lfp[0]
+        speed, threshold = _papers_speed(lfp[1]), 10.0
+    events = _detector(rec, lfp, theta=theta[:, 0], speed=speed, threshold=threshold)
+    theirs = _intervals_of(paper)
+    assert len(events) == n_events
+    assert _share_overlapped(theirs, events) == pytest.approx(theirs_found, abs=5e-4)
+    assert _share_overlapped(events, theirs) == pytest.approx(ours_found, abs=5e-4)
+
+
+@pytest.mark.realdata
+def test_the_session_speed_keeps_fewer_of_the_papers_score_runs(rec, paper):
+    """Of the paper's runs of its score above 4, at least 20 ms, which lie in still time.
+
+    Still time is each speed below its threshold, as intervals as ``TSDtoIV.m``
+    makes them: the paper's ``dxdt.m`` speed below 10 pixels/s, and the session
+    speed given to the packaged method below 4 cm/s.
+    """
+    from carey_authors_route import tsd_to_iv
+
+    from neurospatial.datasets._fetch import cache_root
+
+    edges = np.diff(np.r_[False, paper.data > 4, False].astype(np.int8))
+    first, after = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    starts, ends = paper.tvec[first - 1], paper.tvec[after - 1]
+    long_enough = ends - starts >= 0.02
+    starts, ends = starts[long_enough], ends[long_enough]
+
+    def still(times, slow):
+        rows = tsd_to_iv(times, slow)
+        row = np.searchsorted(rows[:, 0], starts, side="right") - 1
+        return int(np.sum((row >= 0) & (ends <= rows[np.maximum(row, 0), 1])))
+
+    track = read_video_track(cache_root() / "carey_2019" / SESSION / "VT1.nvt")
+    tracked = (track.x != 0) & (track.y != 0)
+    clock = track.times[tracked]
+    speed = np.hypot(
+        _adaptive_speed(clock, track.x[tracked].astype(np.float64)),
+        _adaptive_speed(clock, track.y[tracked].astype(np.float64)),
+    )
+    assert starts.size == 4628
+    assert still(clock, speed < 10.0) == 2516
+    assert still(rec.times, np.nan_to_num(rec._speed, nan=np.inf) < 4.0) == 1974
+
+
+@pytest.mark.realdata
 def test_decoding_rows_are_25_ms_windows_5_ms_apart(rec):
     """What the worked result decodes: overlapping windows, truly summed."""
     summed, smoothed, centres = _summed_counts(rec.spike_times, 3100.0, 3101.0)
@@ -909,7 +996,12 @@ def test_a_jump_is_the_codes_number_of_bins(rec, side):
 
 @pytest.mark.realdata
 def test_worked_result_sequences_in_the_candidates(rec, detected):
-    """Level B, on the paper's code's route: above each of two nulls.
+    """Level B, on the paper's code's route: the count against each of two nulls.
+
+    The criterion asks the count to exceed the 95th percentile of both nulls.
+    It is not met: the count is below the first null's 95th percentile and
+    above the second's. This test pins the counts and percentiles; it does not
+    assert that the criterion passes.
 
     The count is of sequences left after the code's order: overlap with a
     candidate, at least 50 ms, then removal against the other side. Null A
@@ -943,30 +1035,72 @@ def test_the_papers_own_candidates_give_their_count(rec, paper):
 
 
 @pytest.mark.realdata
+@pytest.mark.slow
+def test_the_papers_candidates_against_the_same_nulls(rec, paper):
+    """About 5 minutes: the worked result's two nulls on the paper's 1,654 candidates."""
+    events = _intervals_of(paper)
+    fitted, moved = [], []
+    for draw in range(N_NULL):
+        sides = _judged(rec, events, fit_on=_own_offsets(rec, draw))
+        fitted.append(sides["left"] + sides["right"])
+        sides = _judged(rec, events, decode=_common_offset(rec, draw))
+        moved.append(sides["left"] + sides["right"])
+    assert (
+        round(float(np.percentile(fitted, 95)), 2),
+        round(float(np.percentile(moved, 95)), 2),
+    ) == PAPER_P95
+
+
+@pytest.mark.realdata
+@pytest.mark.slow
+def test_planted_recall(rec, detected):
+    """About 4 minutes: planted replay judged by the route, as the record states.
+
+    ``scripts/reproductions/carey_2019/planted_recall.py`` plants each arm into
+    every candidate on each side; see its docstring.
+    """
+    planted = _reproduction("planted_recall")
+    seen = planted.summary(planted.planted_rows(rec, detected))
+    record = carey_2019.WORKED_RESULT["planted_recall"]
+    assert (seen["sweep"]["judged"], seen["sweep"]["planted"]) == (
+        record["judged"],
+        record["planted"],
+    )
+    assert {
+        arm: (
+            seen[arm]["judged"],
+            seen[arm]["either"],
+            tuple(map(tuple, seen[arm]["by_length"])),
+        )
+        for arm in PLANTED
+    } == PLANTED
+
+
+@pytest.mark.realdata
 def test_the_left_share_over_the_papers_sessions():
-    """Exploratory, on the paper's candidates in its 19 sessions: see ACROSS_SESSIONS.
+    """About 4 minutes. Exploratory, on the paper's candidates in its 19 sessions.
 
     Sequences per rat beside Supplementary Fig. 6, and the left share by what
-    was restricted, beside the paper's 0.35 and 0.57. The paper's identity-shuffle
-    filter is not applied. The left share is not a reproduction of the
-    paper's finding: see the record for shifted rate maps (20 draws are recorded,
-    not rerun here).
+    was restricted, beside the paper's 0.35 and 0.57, with every observed field
+    of ``ACROSS_SESSIONS``. The paper's identity-shuffle filter is not applied.
+    The left share is not a reproduction of the paper's finding: the record's
+    ``null_own_offsets`` (20 draws of shifted rate maps) comes from
+    ``scripts/reproductions/carey_2019/across_sessions.py --null``, not run here.
     """
+    across = _reproduction("across_sessions")
+    seen = across.observed_summary(
+        [across.observed(session) for session in sorted(carey_2019.PAPER_SESSIONS)]
+    )
     record = carey_2019.ACROSS_SESSIONS
-    per_rat: dict[str, int] = {}
-    shares, restrictions, left_trials = [], [], []
-    for session in sorted(carey_2019.PAPER_SESSIONS):
-        rec = load("carey_2019", session)
-        seen = _judged(rec, _intervals_of(_paper_candidates(session)))
-        rat = session[:4]
-        per_rat[rat] = per_rat.get(rat, 0) + seen["left"] + seen["right"]
-        shares.append(seen["left"] / (seen["left"] + seen["right"]))
-        restrictions.append(rec.params["restriction"])
-        left_trials.append(float(np.mean(rec.trials.arm == "L")))
-    assert per_rat == record["sequences_per_rat"]
-    shares = np.array(shares)
-    food = np.array(restrictions) == "food"
-    assert round(float(shares[food].mean()), 3) == record["left_share_food"]
-    assert round(float(shares[~food].mean()), 3) == record["left_share_water"]
-    correlation = np.corrcoef(shares, left_trials)[0, 1]
-    assert round(float(correlation), 2) == record["r_with_left_trials"]
+    for field in (
+        "sequences_per_rat",
+        "one_side_events_per_rat",
+        "left_share_food",
+        "left_share_water",
+        "r_with_left_trials",
+        "left_share_follows_kept_units_r",
+    ):
+        assert seen[field] == record[field], field
+    assert seen["label_permutation"] == {
+        key: record["label_permutation"][key] for key in ("z", "p")
+    }

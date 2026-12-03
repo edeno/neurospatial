@@ -275,7 +275,8 @@ finding.
 ## Against the authors' code
 
 The authors' MATLAB code runs in Octave (`scripts/reproductions/carey_2019`, with a
-README). Without the identity-shuffle filter it finds 3,657 sequences on the paper's
+README). `against_authors.py` there computes every number of this section, and
+`tests/datasets/test_carey_2019_authors.py` checks those of the default session. Without the identity-shuffle filter it finds 3,657 sequences on the paper's
 candidates in the 19 sessions, against the paper's 3,780. A line-by-line Python port,
 `tests/datasets/carey_authors_route.py`, reproduces every one of them, and a realdata
 test checks this. The port lets each step be swapped for neurospatial's on the same
@@ -303,8 +304,8 @@ session the sequence step agrees too: `replay_segments` and `DecSeqDetectZ.m` fi
 the same sequences of 50 ms or more on the same MAP.
 
 `decode_position` used to raise every rate below 1e-10 Hz to 1e-10 Hz. That changed
-39% of these tuning curves' cell-bin rates, since a Gaussian-smoothed field falls far
-below 1e-10 Hz away from its peak. With that floor, the last row was 3,307 sequences,
+39% of the left tuning curves' cell-bin rates on this session and 35% of the right,
+since a Gaussian-smoothed field falls far below 1e-10 Hz away from its peak. With that floor, the last row was 3,307 sequences,
 1,699 identical and 63% overlapped. Now the floor only replaces exact zeros, so the
 decoder uses the rates it is given.
 

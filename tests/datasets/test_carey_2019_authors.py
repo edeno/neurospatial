@@ -30,6 +30,22 @@ PAPER_TOTAL = 3780
 #: The authors' code in Octave, shuffles off (the identity-shuffle filter
 #: removes nothing: see scripts/reproductions/carey_2019/README.md).
 AUTHORS_PER_RAT = {"R042": 1210, "R044": 91, "R050": 393, "R064": 1963}
+#: R050-2014-03-29 on the code's route: eligible sequences (left, right) of the
+#: tie-free code and of neurospatial's decoder and segmenter, and how many of
+#: each are identical to the tie-free code's
+#: (scripts/reproductions/carey_2019/against_authors.py has all 19 sessions).
+DEFAULT_ROUTES = {
+    "authors_no_tie": ((15, 32), 47),
+    "neurospatial": ((12, 31), 37),
+}
+#: Where neurospatial's MAP and the tie-free code's differ on R050-2014-03-29,
+#: per side: decoded rows, share agreeing, rows differing, and the median
+#: smoothed count of an active cell with a zero rate at neurospatial's MAP bin,
+#: and the share of the tuning curves' cell-bin rates below 1e-10 Hz.
+DEFAULT_ROWS = {
+    "left": (31439, 0.9755, 769, 1.27e-87, 0.391),
+    "right": (45495, 0.9803, 897, 2.9e-67, 0.35),
+}
 
 
 def _reference() -> dict[tuple[str, str], np.ndarray]:
@@ -112,3 +128,59 @@ def test_the_port_reproduces_the_authors_run_on_all_paper_sessions():
     assert dict(per_rat) == AUTHORS_PER_RAT
     for rat, n in per_rat.items():
         assert 0.90 * PAPER_PER_RAT[rat] <= n <= PAPER_PER_RAT[rat]
+
+
+def _against_authors():
+    import importlib.util
+
+    path = (
+        Path(__file__).parents[2]
+        / "scripts"
+        / "reproductions"
+        / "carey_2019"
+        / "against_authors.py"
+    )
+    spec = importlib.util.spec_from_file_location("carey_2019_against_authors", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.realdata
+@pytest.mark.parametrize("decoder", ["authors_no_tie", "neurospatial"])
+def test_the_tie_free_code_and_neurospatial_on_the_default_session(decoder):
+    """R050-2014-03-29: each route's sequences, and those identical to the tie-free code's."""
+    against = _against_authors()
+    session = "R050-2014-03-29"
+    mine = against.route_sequences(session, decoder)
+    tie_free = (
+        mine
+        if decoder == "authors_no_tie"
+        else against.route_sequences(session, "authors_no_tie")
+    )
+    counts = tuple(len(mine[side]) for side in ("left", "right"))
+    identical = sum(
+        against.compare(mine[side], tie_free[side])[0] for side in ("left", "right")
+    )
+    assert (counts, identical) == DEFAULT_ROUTES[decoder]
+
+
+@pytest.mark.realdata
+def test_where_neurospatial_and_the_tie_free_code_differ():
+    """R050-2014-03-29: every differing MAP is the code's veto of a zero rate.
+
+    In each row where the two decoders' MAP bins differ, an active cell has an
+    exactly zero rate at neurospatial's MAP bin, with only the 2 ms spike
+    density's tail as its count there. ``DecodeZ.m`` raises the rate to that
+    count, and 0 to any power is 0, so the code rules the bin out.
+    """
+    seen = _against_authors().map_rows("R050-2014-03-29")
+    for side, (rows, agrees, differ, median, below) in DEFAULT_ROWS.items():
+        assert seen[side]["decoded_rows"] == rows
+        assert seen[side]["map_agrees"] == agrees
+        assert seen[side]["differ"] == differ
+        assert seen[side]["differ_with_a_zero_rate_active_cell"] == differ
+        assert seen[side]["median_count_of_those_cells"] == pytest.approx(
+            median, rel=0.01
+        )
+        assert seen[side]["cell_bin_rates_below_1e-10"] == below

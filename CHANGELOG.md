@@ -11,7 +11,7 @@
   rate from taking `log(0)`. The old floor gave every bin below 1e-10 Hz the
   same rate, which threw away the tails of smoothed fields, where rates still
   rank positions by distance from the field. On Carey et al.'s (2019) tuning
-  curves, 39% of cell-bin rates were below it, and it changed the decoded
+  curves, 35% to 39% of cell-bin rates were below it, and it changed the decoded
   position in 8% of time bins on R050-2014-03-29.
   A spike from a neuron whose rate is zero in a bin still rules that bin out
   in practice. Decoded positions change wherever rate maps go below 1e-10 Hz.
