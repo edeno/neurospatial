@@ -4,10 +4,11 @@ What was recorded: five male Lister-Hooded rats with 24-tetrode microdrives
 in dorsal CA1 (two of them with 8 of the tetrodes in left V1 instead). Each
 session started with 1 h in a 20 cm rest pot, then the rat ran back and forth
 for about 15 min on each of two novel 2 m linear tracks (30 min on the second
-in Rat 4 session 3), with 10 min in the rest pot between them (none in Rat 2
-session 2), and ended with 2 h in the rest pot. In sessions of the paper's
-second protocol (Rat 1 session 1, Rat 4 sessions 1 and 2, Rat 5) the rat ran
-a third track first, which the paper removed, and the deposit does not hold.
+in one session, Rat 2 session 1 by the files: 32.8 min, inferred), with 10 min
+in the rest pot between them (none in Rat 2 session 2), and ended with 2 h in
+the rest pot. In sessions of the paper's second protocol (Rat 1 session 1,
+Rat 4 sessions 1 and 2, Rat 5) the rat ran a third track first, which the
+paper removed, and the deposit does not hold.
 The paper asks whether the change of a place cell's firing rate between the
 two tracks comes back during replay.
 
@@ -49,8 +50,9 @@ What the loader converts:
   README's "average cm/pixel value across tracks". The axes are the camera's:
   ``y`` runs down the image, so a plot with ``y`` up is mirrored. Each track's
   own scale, 200 cm over the length of the line the authors drew along it,
-  differs from that average by up to 9%, so lengths on a track measured in
-  ``positions`` are off by that much (a watch-out gives each track's).
+  differs from that average by up to 9.9% (8.9% among first exposures), so
+  lengths on a track measured in ``positions`` are off by that much (a
+  watch-out gives each track's).
 - linearized: the authors' ``position.linear(k).linear``, 0 to 200 cm along
   track ``k`` at that track's own scale, NaN off the track; the tracks do not
   overlap in time, so one array holds all of them and the epochs say which.
@@ -222,23 +224,32 @@ WORKED_RESULT: dict[str, Any] = {
     ),
     "source": f"{_PAPER}, eLife 11:e79031, Results and Figure 3A",
     "paper": 0.05,
-    #: B = 0.0537, R^2 = 0.461, F(1,223) = 190.5, p = 1e-31 over 225 stable
+    #: B = 0.0538, R^2 = 0.462, F(1,223) = 191.6, p = 7e-32 over 225 stable
     #: cells; the authors' code in Octave on the same files gives B = 0.0502,
     #: R^2 = 0.430, F(1,225) = 169.6 over 227.
-    "ours": 0.0537,
+    "ours": 0.0538,
     "criterion": (
         "fixed before the run: over the nine sessions, the least-squares slope "
         "of the replay difference on the place-field difference is within 0.01 "
-        "of the paper's B = 0.05, R^2 within 0.1 of its 0.41, and p < 0.001"
+        "of the paper's B = 0.05, R^2 within 0.1 of its 0.41, and p < 0.001. "
+        "First evaluated with a port of the choice between tracks that kept "
+        "both tracks of every event of the code's exception (first half "
+        "significant on one track, second half on another): B = 0.0537, R^2 = "
+        "0.461, F(1,223) = 190.5. The code applies its 60% rule to those events "
+        "too; the port was corrected after that result was seen, which drops "
+        "one track from each of two events and gives the result here. Both "
+        "meet the criterion"
     ),
     "parameters": (
         "the authors' RUN candidate events with ripple power of 3 SD or more "
         "(their detection, run in Octave); each decoded with decode_jointly on "
-        "both tracks' 10 cm raw rate maps (5 to 50 cm/s by position.v_cm, bins "
+        "all the session's tracks' 10 cm raw rate maps (two, four in Rat 2 "
+        "session 1 with its re-exposures; 5 to 50 cm/s by position.v_cm, bins "
         "never crossed left out) of the code's good place cells; TIROLE_2022 "
         "with 1,000 shuffles of each null, seeded per event, on the whole event "
         "(alpha 0.05) and on its halves split at the multi-unit minimum (alpha "
-        "0.025); one track per event by the code's posterior-sum rule; local "
+        "0.025); one track per event by the code's posterior-sum rule, with "
+        "its re-exposure option [] as in our Octave run; local "
         "events, those whose midpoint falls in that track's exposure; stable "
         "cells, a peak above 1 Hz in both halves of the laps on both tracks; x "
         "the difference of 10 cm raw peak rates, y the difference of each "
@@ -253,6 +264,14 @@ WORKED_RESULT: dict[str, Any] = {
         "neurospatial's decoder, without the code's rate floors and with "
         "unvisited bins left out (see TIROLE_2022's notes)",
         "our shuffles, not the authors'",
+        "the code's re-exposure option for Rat 2 session 1 (four tracks): the "
+        "authors' pipelines pass 2 (remapping_pipeline.m) or [1,3;2,4] "
+        "(batch_analysis.m), the paper does not say which made Figure 3A, and "
+        "our Octave run and the port pass []. Under [] an event significant on "
+        "a track and on its re-exposure keeps one only with a 60% share; under "
+        "2 the two exposures are judged apart. With 2, that session's final "
+        "events on tracks 1 and 2 go from 60 and 119 to 65 and 133, and ours "
+        "gives B = 0.0540, R^2 = 0.468, F(1,223) = 196.5",
     ),
     "attempted": None,
     "why": None,
