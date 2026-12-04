@@ -102,7 +102,7 @@ yourself.
 | What the loader did | Basis | Evidence |
 | --- | --- | --- |
 | times, spike times, windows: the nelpy objects' times, in seconds | inferred | nelpy stores seconds; position samples are a median 17.4 ms apart (a 60 Hz camera), and spikes, positions and windows share one span, 2572.0 to 4759.0 s |
-| positions: x and y as stored, in cm | inferred | No source read states the unit; the samples span 198.6 x 191.6 in the stated 2 x 2 m arena |
+| positions: x and y as stored, in cm | inferred | The file does not state the unit. The samples span 198.6 x 191.6 in the stated 2 x 2 m arena, and Krause & Drugowitsch (2022)'s code names Pfeiffer's MATLAB position columns `pos_xy_cm` and bins them over 0 to 200 cm. This file's x runs from 91 to 290 (Maboudi's notebook bins x over 90 to 290), so its x origin is not the one Krause's grid assumes |
 | unit labels: `ExcitatoryNeuronIDs` and `InhibitoryNeuronIDs`, read as the file's unit ids (1 to 212) | inferred | The two lists are disjoint and together hold every id once; Krause & Drugowitsch (2022)'s code subtracts 1 from the MATLAB lists for its 0-based arrays |
 | significant windows: `BradSignificantRippleIDs` as 0-based indices into the 322 | inferred | Krause & Drugowitsch's code loads MATLAB's `SignificantRipples - 1`; only offset 0 lines up with Maboudi's HMM significance per event |
 | environment: the stated 200 x 200 cm arena on the samples' minimum rotated rectangle, 2 cm bins | inferred | The file states no origin or rotation; the fit is centred at (188.8, 99.7) cm, rotated 1.9 degrees, close to the x 90-290, y 0-200 extent Maboudi's notebook bins over |

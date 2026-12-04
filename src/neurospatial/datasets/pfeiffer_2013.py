@@ -49,7 +49,9 @@ What the loader converts:
   MATLAB lists for its 0-based arrays).
 - ``times``, ``positions``: the position signal's times (seconds) and its two
   rows, x and y, as stored, in cm (inferred: the samples span 198.6 x 191.6
-  in the paper's 2 m arena).
+  in the paper's 2 m arena, and Krause's code names Pfeiffer's MATLAB
+  position columns ``pos_xy_cm``, though his grid's 0 to 200 cm does not
+  fit this file's x, which runs from 91 to 290).
 - ``events["ripples"]``: the 322 ``BradRippleStartEndTimes`` windows, which
   Krause's code reads as Pfeiffer's MATLAB ``RippleTimes``;
   ``events["significant_ripples"]``: the 110 of them that
@@ -431,8 +433,13 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
         "Its 212 units are the paper's for rat 1 day 1, and its 322 candidate "
         "windows are the n_SWRs = 322 Krause & Drugowitsch 2022's code lists "
         "for rat 1 day 1.",
-        "Positions are taken as cm: no source read states the unit, and the "
-        "samples span 198.6 x 191.6 in the paper's 2 x 2 m arena.",
+        "Positions are taken as cm. The file does not state the unit; the "
+        "samples span 198.6 x 191.6 in the paper's 2 x 2 m arena, and "
+        "Krause's code names Pfeiffer's MATLAB position columns pos_xy_cm and "
+        "bins them over 0 to 200 cm. This file's x runs from 91 to 290 "
+        "(Maboudi's notebook bins x over 90 to 290), so its x origin is not "
+        "the one Krause's grid assumes; the unit is supported, the origin is "
+        "not.",
         "How the 322 windows (events['ripples']) and the 110 significant ones "
         "were made is not documented in the file. Krause's code reads them as "
         "Pfeiffer's RippleTimes and SignificantRipples and calls them SWRs. "
@@ -703,8 +710,12 @@ def load_session(
             Conversion(
                 "positions: the position signal's two rows, x and y, as stored, in cm",
                 "inferred",
-                f"no source read states the unit; the samples span {span[0]:.1f} "
-                f"x {span[1]:.1f} in the stated 2 x 2 m arena ({_PAPER})",
+                "the file does not state the unit; the samples span "
+                f"{span[0]:.1f} x {span[1]:.1f} in the stated 2 x 2 m arena "
+                f"({_PAPER}), and {_KRAUSE} names Pfeiffer's MATLAB position "
+                "columns pos_xy_cm and bins them over 0 to 200 cm; this file's "
+                "x runs from 91 to 290 (Maboudi's notebook bins x over 90 to "
+                "290), so its x origin is not the one Krause's grid assumes",
             ),
             Conversion(
                 "units: ids 1 to 212, the file's _unit_ids; label from "
