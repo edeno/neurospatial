@@ -460,34 +460,10 @@ def _mua_score(rec, times) -> np.ndarray:
     return np.maximum(0.0, (total - slow - cap) / total.mean())
 
 
-def _adaptive_speed(times, x, *, window=1.0, smoothing=0.5) -> np.ndarray:
-    """``dxdt.m``, written from it, for one coordinate.
-
-    For each sample, the backward slope over 3 to ``window`` s of samples whose
-    linear fit has the smallest squared error, then a boxcar of ``smoothing``
-    s. Time steps count as their mean, as there.
-    """
-    step = float(np.nanmean(np.diff(times)))
-    n_window = int(np.ceil(window / step))
-    best = np.full(x.size, np.inf)
-    slope = np.zeros(x.size)
-
-    def lagged(lag):
-        return np.r_[np.full(lag, np.nan), x[:-lag]]
-
-    for span in range(3, n_window + 1):
-        candidate = (lagged(span) - x) / span
-        error = sum((lagged(k) - x + candidate * k) ** 2 for k in range(1, span + 1))
-        error = error / span
-        better = error < best
-        best[better] = error[better]
-        slope[better] = candidate[better]
-    n_smooth = int(np.ceil(smoothing / step))
-    return np.convolve(slope / step, np.ones(n_smooth) / n_smooth, mode="same")
-
-
 def _papers_speed(times) -> np.ndarray:
     """The paper's speed, pixels/s, on ``times``: dxdt of the tracked frames' pixels."""
+    from carey_authors_route import dxdt
+
     from neurospatial.datasets._fetch import cache_root
 
     track = read_video_track(cache_root() / "carey_2019" / SESSION / "VT1.nvt")
@@ -495,7 +471,7 @@ def _papers_speed(times) -> np.ndarray:
     clock = track.times[tracked]
     x = track.x[tracked].astype(np.float64)
     y = track.y[tracked].astype(np.float64)
-    speed = np.hypot(_adaptive_speed(clock, x), _adaptive_speed(clock, y))
+    speed = np.hypot(dxdt(clock, x), dxdt(clock, y))
     return np.interp(times, clock, speed, left=np.nan, right=np.nan)
 
 
@@ -938,7 +914,7 @@ def test_the_session_speed_keeps_fewer_of_the_papers_score_runs(rec, paper):
     makes them: the paper's ``dxdt.m`` speed below 10 pixels/s, and the session
     speed given to the packaged method below 4 cm/s.
     """
-    from carey_authors_route import tsd_to_iv
+    from carey_authors_route import dxdt, tsd_to_iv
 
     from neurospatial.datasets._fetch import cache_root
 
@@ -957,8 +933,8 @@ def test_the_session_speed_keeps_fewer_of_the_papers_score_runs(rec, paper):
     tracked = (track.x != 0) & (track.y != 0)
     clock = track.times[tracked]
     speed = np.hypot(
-        _adaptive_speed(clock, track.x[tracked].astype(np.float64)),
-        _adaptive_speed(clock, track.y[tracked].astype(np.float64)),
+        dxdt(clock, track.x[tracked].astype(np.float64)),
+        dxdt(clock, track.y[tracked].astype(np.float64)),
     )
     assert starts.size == 4628
     assert still(clock, speed < 10.0) == 2516
