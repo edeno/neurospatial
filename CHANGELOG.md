@@ -53,6 +53,10 @@
   does not sum to 1, and `template=` with a posterior that is not a joint
   decode, and say to pass the joint decode with `template=`.
   `weighted_correlation` itself still takes rows that sum to less than 1.
+- `detect_rank_order_replay` with several templates runs the cell-order
+  shuffle test only on the template it chooses (by criteria, active cells and
+  |rho|, none of which need a p-value). The result is unchanged, bit for bit;
+  with three templates it took about two thirds of the time.
 
 ### Datasets: `olafsdottir_2016` gives awake replay at the corners (Ólafsdóttir et al. 2017)
 

@@ -141,6 +141,42 @@ def test_diba_prefers_the_template_with_more_cells(place_code):
     assert chosen.template == "all"
 
 
+def test_only_the_chosen_template_is_shuffled(place_code, monkeypatch):
+    """The template is chosen without p-values, so one cell-order test runs.
+
+    The chosen template keeps its own stream: the result is the one testing
+    every template gave (pinned from that code: p = 2 / 501, z = 3.887...).
+    """
+    import neurospatial.replay.rank_order as rank_order
+
+    env, rates = place_code
+    few = rates.copy()
+    few[[c for c in range(40) if not 10 <= c < 25]] *= 0.1
+    order = [10, 11, 12, 13, 14, 15, 16, 17, 25, 18, 19, 26, 20, 27, 21, 28, 22, 29]
+    order += [23, 24]
+    tests = []
+    original = rank_order._cell_order_test
+
+    def counting(*args, **kwargs):
+        tests.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rank_order, "_cell_order_test", counting)
+    result = detect_rank_order_replay(
+        env,
+        _firing(order),
+        (1.0, 1.2),
+        {"all": rates, "few": few, "rev": rates[::-1]},
+        rank_order_method=DIBA_BUZSAKI_2007,
+        rng=3,
+    )
+    assert len(tests) == 1
+    assert result.template == "all"
+    assert result.p_value == 2 / 501
+    assert result.n_shuffles_used == 500
+    assert result.z_scores["cell_order"] == pytest.approx(3.887256637203999, rel=1e-9)
+
+
 def _epoch(env, n_cells, orders, start=10.0):
     """One event per order, 1 s apart, and decoded events holding only times."""
     trains = [[] for _ in range(n_cells)]

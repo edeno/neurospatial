@@ -3323,32 +3323,37 @@ def detect_rank_order_replay(
         single_template_method=method.name if method.template_choice is None else None,
     )
     streams = _template_rngs(rng, [name for name, _, _ in items])
-    results = [
-        _rank_order_verdict(
-            template_env,
-            spike_times,
-            interval,
-            models,
-            method,
-            template=name,
-            rng=stream,
+    measured = [
+        _rank_order_measured(
+            template_env, spike_times, interval, models, method, template=name
         )
-        for (name, template_env, models), stream in zip(items, streams, strict=True)
+        for name, template_env, models in items
     ]
-    if len(results) == 1:
-        return results[0]
-    candidates = [result for result in results if all(result.criteria.values())]
+    # The template is chosen without p-values (criteria, active cells, |rho|),
+    # so only the chosen one is tested, from its own stream.
+    candidates = [event for event in measured if all(event.passes.values())]
 
-    def strength(result: ReplayDetectionResult) -> tuple[float, float]:
-        cells = result.values[  # noqa: PD011  # a dataclass field holding a mapping, not a DataFrame
-            method.criteria[0].label
-        ]  # a dataclass field holding a mapping, not a DataFrame
-        return cells, abs(result.score) if np.isfinite(result.score) else -1.0
+    def strength(event: _RankOrderMeasured) -> tuple[float, float]:
+        cells = event.values[method.criteria[0].label]  # noqa: PD011  # a dict, not a DataFrame
+        return cells, abs(event.score) if np.isfinite(event.score) else -1.0
 
-    return max(candidates or results, key=strength)
+    chosen = max(candidates or measured, key=strength)
+    return _rank_order_verdict(chosen, method, streams[measured.index(chosen)])
 
 
-def _rank_order_verdict(
+@dataclass(frozen=True, eq=False)
+class _RankOrderMeasured:
+    """One template's rank-order correlation and criteria, before its test."""
+
+    template: str | None
+    pairs: Any
+    score: float
+    passes: dict[str, bool]
+    values: dict[str, float]
+    error: str
+
+
+def _rank_order_measured(
     env: Environment,
     spike_times: Any,
     interval: Any,
@@ -3356,17 +3361,9 @@ def _rank_order_verdict(
     method: RankOrderMethod,
     *,
     template: str | None,
-    rng: np.random.Generator,
-) -> ReplayDetectionResult:
-    """One template's rank-order verdict."""
-    from scipy import stats
-
-    from neurospatial.replay.rank_order import (
-        _cell_order_test,
-        _event_pairs,
-        _result,
-        _template_fields,
-    )
+) -> _RankOrderMeasured:
+    """One template's rank-order correlation and criteria."""
+    from neurospatial.replay.rank_order import _event_pairs, _result, _template_fields
 
     operation = "detect_rank_order_replay()"
     rates, positions = _template_fields(
@@ -3386,24 +3383,6 @@ def _rank_order_verdict(
         pairs, method.spike_statistic, method.field_order, analytic_p_value=False
     )
     score = float(observed.score)
-    p_value = np.nan
-    n_shuffles_used = None
-    z_scores: dict[str, float] = {}
-    if np.isfinite(score):
-        if method.test == "t_distribution":
-            n = pairs.times.size
-            if abs(score) >= 1.0:
-                p_value = 0.0
-            else:
-                t = score * np.sqrt((n - 2) / (1.0 - score**2))
-                p_value = float(2.0 * stats.t.sf(abs(t), n - 2))
-        else:
-            test = _cell_order_test(
-                pairs, score, method.n_shuffles, method.alternative, rng
-            )
-            n_shuffles_used = test.n_shuffles_used
-            p_value = test.p_value
-            z_scores["cell_order"] = test.z_score
     n_templates = int(np.isfinite(positions).sum())
     event_values = {
         "n_active_cells": float(observed.n_active_cells),
@@ -3422,18 +3401,48 @@ def _rank_order_verdict(
         passes[criterion.label] = not error and criterion.evaluate(
             event_values[criterion.quantity], np.nan
         )
+    return _RankOrderMeasured(template, pairs, score, passes, values, error)
+
+
+def _rank_order_verdict(
+    event: _RankOrderMeasured, method: RankOrderMethod, rng: np.random.Generator
+) -> ReplayDetectionResult:
+    """One template's rank-order verdict: its measures and their test."""
+    from scipy import stats
+
+    from neurospatial.replay.rank_order import _cell_order_test
+
+    score = event.score
+    p_value = np.nan
+    n_shuffles_used = None
+    z_scores: dict[str, float] = {}
+    if np.isfinite(score):
+        if method.test == "t_distribution":
+            n = event.pairs.times.size
+            if abs(score) >= 1.0:
+                p_value = 0.0
+            else:
+                t = score * np.sqrt((n - 2) / (1.0 - score**2))
+                p_value = float(2.0 * stats.t.sf(abs(t), n - 2))
+        else:
+            test = _cell_order_test(
+                event.pairs, score, method.n_shuffles, method.alternative, rng
+            )
+            n_shuffles_used = test.n_shuffles_used
+            p_value = test.p_value
+            z_scores["cell_order"] = test.z_score
     return ReplayDetectionResult(
         method=method.name,
         is_replay=bool(method._passes_alpha(p_value, method.alpha))
-        and all(passes.values()),
+        and all(event.passes.values()),
         score=score,
         p_value=p_value,
-        criteria=passes,
-        values=values,
-        template=template,
+        criteria=event.passes,
+        values=event.values,
+        template=event.template,
         n_shuffles_used=n_shuffles_used,
         z_scores=z_scores,
-        error=error,
+        error=event.error,
     )
 
 
