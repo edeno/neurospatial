@@ -428,9 +428,9 @@ def _entry(
     row: dict[str, Any],
     paper: str,
     *,
-    stream_only: str = "",
-    stated: dict[str, Any] | None = None,
-    registry_name: str = "",
+    stream_only: str,
+    stated: dict[str, Any],
+    registry_name: str,
 ) -> SessionEntry:
     """One session row, with its download location and checksums checked.
 
@@ -501,7 +501,7 @@ def _entry(
         lfp_files=lfp_files,
         stream_only=stream_only,
         own_stated=(
-            _stated({**(stated or {}), **row["stated"]}, registry_name)
+            _stated({**stated, **row["stated"]}, registry_name)
             if "stated" in row
             else None
         ),
