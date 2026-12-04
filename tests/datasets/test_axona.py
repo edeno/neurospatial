@@ -103,11 +103,76 @@ def test_tetrode_cut_short_is_refused(tmp_path):
 
 def test_tetrode_without_data_end_is_refused(tmp_path):
     path = tmp_path / "trial.1"
-    path.write_bytes(
-        _file(*_tetrode_lines(1), data=_spike(0, np.zeros((4, 50))), end=b"")
-    )
-    with pytest.raises(ValueError, match="before its end marker"):
+    whole = _file(*_tetrode_lines(1), data=_spike(0, np.zeros((4, 50))), end=b"")
+    path.write_bytes(whole)
+    expected = len(whole) + len(DATA_END)
+    with pytest.raises(
+        ValueError, match=f"should be {expected} bytes, but it is {len(whole)}"
+    ):
         read_tetrode(path)
+
+
+def test_tetrode_with_bytes_after_data_end_is_refused(tetrode, tmp_path):
+    """A whole file followed by more bytes is not what its header describes."""
+    source, _, _ = tetrode
+    whole = source.read_bytes()
+    path = tmp_path / "trailing.10"
+    path.write_bytes(whole + b"junk")
+    with pytest.raises(
+        ValueError, match=f"should be {len(whole)} bytes, but it is {len(whole) + 4}"
+    ):
+        read_tetrode(path)
+
+
+def test_tetrode_with_a_wrong_end_marker_is_refused(tetrode, tmp_path):
+    source, _, _ = tetrode
+    whole = source.read_bytes()
+    path = tmp_path / "marker.10"
+    path.write_bytes(whole[: -len(DATA_END)] + b"x" * len(DATA_END))
+    with pytest.raises(ValueError, match="not the end marker 'data_end'"):
+        read_tetrode(path)
+
+
+def test_tetrode_zero_filled_then_junk_is_refused(tmp_path):
+    """3 of 5 stated spikes, zeros where spikes 4 and 5 and data_end belong, then junk.
+
+    Without the size check this loaded with ``n_lost=2``; the junk shows the
+    file is longer than its header says, so it is refused, naming both sizes.
+    """
+    waves = np.ones((4, 50))
+    data = b"".join(_spike(96_000 * (k + 1), waves) for k in range(3))
+    zeros = bytes(2 * 216 + len(DATA_END))
+    head = _file(*_tetrode_lines(5), data=b"", end=b"")
+    path = tmp_path / "zero_then_junk.1"
+    path.write_bytes(head + data + zeros + b"junk")
+    expected = len(head) + 5 * 216 + len(DATA_END)
+    with pytest.raises(
+        ValueError, match=f"should be {expected} bytes, but it is {expected + 4}"
+    ):
+        read_tetrode(path)
+
+
+def test_tetrode_whole_with_a_zeroed_end_marker_then_junk_is_refused(tetrode, tmp_path):
+    """Every spike present, data_end zeroed, then junk: refused, not loaded silently."""
+    source, _, _ = tetrode
+    whole = source.read_bytes()
+    path = tmp_path / "zeroed_marker_then_junk.10"
+    path.write_bytes(whole[: -len(DATA_END)] + bytes(len(DATA_END)) + b"junk")
+    with pytest.raises(
+        ValueError, match=f"should be {len(whole)} bytes, but it is {len(whole) + 4}"
+    ):
+        read_tetrode(path)
+
+
+def test_position_with_bytes_after_data_end_is_refused(tmp_path):
+    path = tmp_path / "trial.pos"
+    _position_file(path, np.zeros((2, 8)), np.arange(2))
+    whole = path.read_bytes()
+    path.write_bytes(whole + b"\x00")
+    with pytest.raises(
+        ValueError, match=f"should be {len(whole)} bytes, but it is {len(whole) + 1}"
+    ):
+        read_position(path)
 
 
 def test_tetrode_zero_filled_from_a_spike_keeps_the_spikes_before(tetrode, tmp_path):
@@ -279,6 +344,24 @@ def test_file_without_exact_cut_for_is_refused(tmp_path):
         read_cut(path)
 
 
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("n_clusters: 3\r\n", "no 'Exact_cut_for:' line; not a Tint cut file"),
+        ("Exact_cut_for: t spikes:", "'Exact_cut_for: t spikes:' is not"),
+        ("Exact_cut_for: t", "'Exact_cut_for: t' is not"),
+        ("Exact_cut_for: t count: 1\r\n 0", "'Exact_cut_for: t count: 1' is not"),
+        ("Exact_cut_for: t spikes: three\r\n 0", "must be integers"),
+        ("Exact_cut_for: t spikes: 2\r\n 0 1.5", "must be integers"),
+    ],
+)
+def test_cut_line_is_refused_with_what_is_wrong(tmp_path, text, match):
+    path = tmp_path / "trial_10.cut"
+    path.write_text(text, encoding="latin-1")
+    with pytest.raises(ValueError, match=match):
+        read_cut(path)
+
+
 def test_clu_drops_its_cluster_count(tmp_path):
     path = tmp_path / "trial.clu.3"
     path.write_text("4\n1\n3\n4\n2\n", encoding="latin-1")
@@ -289,6 +372,22 @@ def test_clu_with_an_id_past_its_count_is_refused(tmp_path):
     path = tmp_path / "trial.clu.3"
     path.write_text("2\n1\n3\n", encoding="latin-1")
     with pytest.raises(ValueError, match="past its 2"):
+        read_clu(path)
+
+
+def test_empty_clu_is_refused(tmp_path):
+    path = tmp_path / "trial.clu.3"
+    path.write_text("", encoding="latin-1")
+    with pytest.raises(
+        ValueError, match=r"empty; a \.clu file opens with its cluster count"
+    ):
+        read_clu(path)
+
+
+def test_clu_with_a_negative_id_is_refused(tmp_path):
+    path = tmp_path / "trial.clu.3"
+    path.write_text("2\n1\n-1\n", encoding="latin-1")
+    with pytest.raises(ValueError, match="negative cluster ids \\(lowest -1\\)"):
         read_clu(path)
 
 
