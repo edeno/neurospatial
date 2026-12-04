@@ -117,6 +117,9 @@
   labels are counted toward P&F 2015's 815 trajectory events, and
   `PFEIFFER_FOSTER_2013`'s notes now state the two candidate steps it does
   not apply (bounds trimmed to 2 spikes, at least 10% of units).
+- A file holding another session is refused with the rats and days its
+  `data` holds (it could raise `KeyError` instead), and the times evidence
+  uses a session row's own `stated` rate where it has one.
 
 ### Datasets: `olafsdottir_2016`, Axona files and every spike's marks
 
@@ -140,6 +143,20 @@
 - The `OLAFSDOTTIR_2016` notes say how the paper's Supplementary Software
   (`lineTraj_decode.m`, `decode_calcPosterior.m`) differs from the preset, and
   how many verdicts that changes on real events.
+- **Fix:** `rec.marks.select(electrode, intervals)` dropped spikes when the
+  interval rows were unsorted or overlapping (`[[6, 9], [0, 3]]`,
+  `[[0, 9], [2, 3]]`). It now reads intervals as every `epochs=` argument
+  does (`in_epochs`: rows sorted and merged, half-open, bad rows refused).
+  `rec.marks.waveforms` raises `InputError` when the reader's shape is wrong.
+- Axona data files must be exactly their header, stated data and `data_end`
+  long; a file with bytes after its end, or a zero-filled end followed by
+  more bytes, is refused naming both sizes instead of loading. All 482
+  cached Axona data files meet the rule. `.cut` and `.clu` errors now name
+  a malformed `Exact_cut_for:` line, a non-integer count, an empty file and
+  negative ids.
+- An `.egf` file whose `.set` slot is not saved is refused instead of
+  skipped, and a track `.set` without `lightBearing_1` is refused instead of
+  read as 0 degrees. Every registered day states both.
 
 ### Replay: `TIROLE_2022` requires 5 time bins, as the authors' code does
 
@@ -189,6 +206,8 @@
 - `scripts/build_dataset_registry.py` fills a Zenodo registry: it locates
   each file a session row names in the record, checks the cached copy's MD5
   against the record's and pins its SHA-256.
+- Spikes whose `spike_id` the file's `id_conversion` does not list are
+  refused, naming the ids, instead of dropped uncounted. No session has any.
 
 ### Datasets: Diba & Buzsáki (2007), Diba's rats in CRCNS hc-3
 
@@ -227,6 +246,12 @@
   assignment was changed to the paper's: the template with more
   participating cells, then the stronger correlation, significant or not.
   Both results are recorded.
+- hc-3's electrode table is read by position: a blank shank region is
+  missing (`brain_region` None, with a watch-out) instead of shifting every
+  later shank's region; no session of Diba's rats has a blank interior
+  shank. A cell-table `cellType` other than `p`, `i` or `n` is refused
+  instead of becoming a missing label. An empty `.whl` or `.clu` file is
+  reported as empty.
 
 ### Datasets: Shin et al. (2019), W-maze learning with CA1 and prefrontal cortex
 
@@ -243,6 +268,11 @@
   stream=True)` reads the LFP the same way. A registry can now say its files
   are read by byte range (`archive.stream_only`); `load()` then streams them
   unless the file is already in the cache.
+- **Fix:** `rec.lfp.fetch(channels)` without `stream=True` downloaded the
+  whole 28 to 47 GB file, and `fetch_all("shin_2019")` every file. The LFP
+  file now carries the session's stream-only reason (`LFPFile.stream_only`),
+  so `fetch()` streams it unless it is cached, and `fetch_all` refuses a
+  dataset with an uncached stream-only session before downloading anything.
 - `rec.units["brain_region"]` reads the units table's `electrodes` column as
   the tetrode numbers it holds. pynwb reads it as rows of the electrodes table,
   which puts 35 of JS14's 72 units in the wrong area.
