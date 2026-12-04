@@ -157,6 +157,7 @@ Neo's `axonarawio.py` (BSD-3).
 | `analysis_epochs` | the runs | |
 | `min_speed_2017` | 10 cm/s | the 2017 paper's rate maps leave out slower periods |
 | `immobile_speed` | 3 cm/s | the 2017 paper's replay events stay below it |
+| `lab_speed` | cm/s at each track frame | the Barry lab's `postprocess_pos_data` (PythonSpkAnalysis at d51c15a): in each LED, frames reached faster than 2 m/s dropped and the gaps filled linearly, a 0.4 s boxcar, the two LEDs weighted by how often each was found (an LED never found left out). Defined at every frame; the 2017 analysis below takes it for the 3 cm/s rule |
 | `corner_stop_direction`, `corner_stop_corner` | per corner stop | the run it arrived on, and which corner (1 nearer the start) |
 | `train_epochs`, `test_epochs` | even and odd runs | held-out decoding |
 
@@ -299,7 +300,6 @@ than 10 s engaged throughout, and sections under 2 s left out.
 import numpy as np
 from ripple_detection.literature_methods import Recording, run_method
 
-from neurospatial.behavior import compute_speed
 from neurospatial.datasets import load
 
 rec = load("olafsdottir_2016")
@@ -318,7 +318,8 @@ multiunit = np.column_stack(
         for train in (rec.spike_times[names.index(u)] for u in place_cells)
     ]
 )
-speed = np.interp(grid, rec.times, compute_speed(rec.times, rec.positions))
+# The Barry lab's speed of each frame, defined where the big LED is lost too.
+speed = np.interp(grid, rec.times, rec.params["lab_speed"])
 signals = Recording.from_arrays(
     grid,
     1000.0,

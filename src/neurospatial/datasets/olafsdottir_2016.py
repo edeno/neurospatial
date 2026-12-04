@@ -58,6 +58,11 @@ What the loader converts:
   are, the direction from it to the big one does not follow movement (the
   watch-outs give the numbers). ``params["little_led_positions"]`` keeps the
   little LED's positions, in cm, for a reader who wants to try.
+- speed: ``params["lab_speed"]``, cm/s at each track frame, as the Barry lab's
+  own code computes it (``postprocess_pos_data``, PythonSpkAnalysis d51c15a:
+  jumps over 2 m/s dropped, gaps filled, a 0.4 s boxcar, both LEDs weighted);
+  defined at every frame, so the 2017 analysis's 3 cm/s rule can use it where
+  the big LED is lost. ``rec.positions`` stay the raw big LED.
 - corner stops: ``rec.epochs["corner_stops"]``, each stay at a corner of the
   Z from arriving within 20 cm of it, along the track, to the last sample
   that near before the animal is 40 cm away (our choice), with the run it
@@ -176,6 +181,14 @@ TOLERANCE_QUANTILE = 0.99
 MIN_SPEED_2017 = 10.0
 #: Its replay events are at the corners with the animal below 3 cm/s, cm/s.
 IMMOBILE_SPEED = 3.0
+#: The Barry lab's position post-processing (``postprocess_pos_data``,
+#: Barry-lab/PythonSpkAnalysis at d51c15a, ``barrylab.params``): a frame
+#: reached faster than this from the last kept one is dropped, cm/s ...
+LAB_MAX_SPEED = 200.0
+#: ... and each LED's positions are smoothed with a boxcar this long, s.
+LAB_BOXCAR = 0.4
+#: Its LED-swap test: a swap must bring both LEDs this much closer, pixels.
+_LAB_SWAP_PIXELS = 5.0
 #: A corner stop starts when the animal comes within CORNER_ZONE of a corner,
 #: along the track, and ends when it was last that near before going
 #: CORNER_LEAVE away, cm. Our choice: the paper names no distance. Of the
@@ -661,6 +674,122 @@ def _positions_cm(track: PositionTrack, spot: int) -> NDArray[np.float64]:
     xy = track.words[:, 2 * spot : 2 * spot + 2].astype(np.float64)
     xy[np.any(track.words[:, 2 * spot : 2 * spot + 2] == UNTRACKED, axis=1)] = np.nan
     return xy * 100.0 / track.pixels_per_metre
+
+
+def _lab_swaps(
+    position: NDArray[np.float64], pixels: NDArray[np.float64]
+) -> NDArray[np.intp]:
+    """Frames whose two LEDs the Barry lab's code swaps (``led_swap_filter``).
+
+    A frame is swapped when the big LED lies closer to the little one's
+    previous position than to its own by more than :data:`_LAB_SWAP_PIXELS`,
+    the little LED is not found or does the same, and the big LED's pixel
+    count lies further below its mean than above the little one's, in their
+    standard deviations. A step with a coordinate not found sums the found
+    ones, as the code's ``nansum``.
+
+    Parameters
+    ----------
+    position : ndarray, shape (n_frames, 2, 2)
+        Pixels of the big and the little LED, x then y; NaN where not found.
+    pixels : ndarray, shape (n_frames, 2)
+        Each LED's pixel count; NaN where not found.
+
+    Returns
+    -------
+    ndarray of int, shape (n_swapped,)
+    """
+    mean = np.nanmean(pixels, axis=0)
+    std = np.nanstd(pixels, axis=0, ddof=1)
+
+    def distance(led: int, previous: int) -> NDArray[np.float64]:
+        step = position[1:, led] - position[:-1, previous]
+        moved: NDArray[np.float64] = np.sqrt(np.nansum(step**2, axis=1))
+        return moved
+
+    switched = (distance(0, 1) < distance(0, 0) - _LAB_SWAP_PIXELS) & (
+        np.isnan(position[1:, 1, 0])
+        | (distance(1, 0) < distance(1, 1) - _LAB_SWAP_PIXELS)
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        shrunk = (mean[0] - pixels[1:, 0]) / std[0] > (pixels[1:, 0] - mean[1]) / std[1]
+    swaps: NDArray[np.intp] = np.flatnonzero(switched & shrunk) + 1
+    return swaps
+
+
+def _lab_speed(track: PositionTrack) -> NDArray[np.float64]:
+    """The head's speed as the Barry lab's code computes it, cm/s.
+
+    A port of ``postprocess_pos_data`` (``barrylab/io/_position.py``,
+    Barry-lab/PythonSpkAnalysis at d51c15a, MIT; a port of the lab's MATLAB
+    ``postprocess_pos_data.m``) as its ``load_dacq`` calls it. An LED found
+    in no frame is left out. Frames where the two LEDs swapped are swapped
+    back (:func:`_lab_swaps`). In each LED, a frame reached faster than
+    :data:`LAB_MAX_SPEED` from the last frame kept is dropped, the gaps are
+    filled linearly (the first and last position found held beyond them),
+    and the positions are smoothed with a :data:`LAB_BOXCAR` boxcar, edges
+    repeated. The head is the mean of the two LEDs weighted by the share of
+    frames each was found in. The speed of frame ``k`` is its distance to
+    frame ``k + 1`` times the frame rate; the last frame takes the one
+    before's.
+
+    Parameters
+    ----------
+    track : PositionTrack
+        The trial's ``.pos`` file.
+
+    Returns
+    -------
+    ndarray, shape (n_frames,)
+        Finite at every frame of a trial with an LED found.
+    """
+    from scipy.ndimage import convolve1d
+
+    position = track.words[:, :4].astype(np.float64).reshape(-1, 2, 2)
+    pixels = track.words[:, 4:6].astype(np.float64)
+    used = ~np.all((position == 0) | (position == UNTRACKED), axis=(0, 2))
+    position, pixels = position[:, used], pixels[:, used]
+    position[position == UNTRACKED] = np.nan
+    pixels[pixels == UNTRACKED] = np.nan
+    weights = np.sum(~np.isnan(position[:, :, 0]), axis=0) / float(len(position))
+    if position.shape[1] == 2:
+        swaps = _lab_swaps(position, pixels)
+        position[swaps] = position[swaps, ::-1]
+    rate = track.sample_rate
+    max_step = LAB_MAX_SPEED / 100.0 * track.pixels_per_metre / rate
+    frames = np.arange(len(position))
+    width = int(np.ceil(LAB_BOXCAR * rate))
+    smoothed = []
+    for led in range(position.shape[1]):
+        xy = position[:, led]
+        found = np.flatnonzero(~np.isnan(xy[:, 0]))
+        if found.size:
+            # Sequential: each frame is compared with the last frame kept.
+            previous = found[0]
+            for frame in found[1:]:
+                gap = frame - previous
+                step = (xy[frame, 0] - xy[previous, 0]) ** 2 + (
+                    xy[frame, 1] - xy[previous, 1]
+                ) ** 2
+                if step / gap**2 > max_step**2:
+                    xy[frame] = np.nan
+                else:
+                    previous = frame
+        missing = np.isnan(xy).any(axis=1)
+        if not missing.all():
+            for axis in range(2):
+                xy[missing, axis] = np.interp(
+                    frames[missing], frames[~missing], xy[~missing, axis]
+                )
+        smoothed.append(convolve1d(xy, np.ones(width) / width, axis=0, mode="nearest"))
+    if len(smoothed) == 1:
+        head = smoothed[0]
+    else:
+        head = (weights[0] * smoothed[0] + weights[1] * smoothed[1]) / np.sum(weights)
+    step = np.sqrt(np.diff(head[:, 0]) ** 2 + np.diff(head[:, 1]) ** 2)
+    speed = np.append(step, step[-1:] if step.size else 0.0)
+    speed_cm: NDArray[np.float64] = speed * (100.0 * rate / track.pixels_per_metre)
+    return speed_cm
 
 
 def _headings(
@@ -1537,6 +1666,7 @@ def _session_notes(
     times: NDArray[np.float64],
     positions: NDArray[np.float64],
     headings: NDArray[np.float64],
+    lab_speed: NDArray[np.float64],
     distance: NDArray[np.float64],
     width: float,
     spikes: dict[int, _Spikes],
@@ -1560,6 +1690,8 @@ def _session_notes(
         The fitted Z's length, cm.
     times, positions, headings : ndarray
         The track trial's samples, s, cm and radians.
+    lab_speed : ndarray, shape (n_time,)
+        The Barry lab's speed (:func:`_lab_speed`), cm/s.
     distance : ndarray, shape (n_time,)
         Each sample's distance from the track, cm.
     width : float
@@ -1638,6 +1770,7 @@ def _session_notes(
                 inside |= (times >= start) & (times <= stop)
             known = np.isfinite(speed[inside])
             slow = float(np.mean(speed[inside][known] < IMMOBILE_SPEED))
+            lab_slow = float(np.mean(lab_speed[inside] < IMMOBILE_SPEED))
             notes.append(
                 f"At the corners the speed (compute_speed's defaults) is unknown "
                 f"in {1 - known.mean():.1%} of the stops' samples (the big LED "
@@ -1645,7 +1778,9 @@ def _session_notes(
                 f"{slow:.1%} of the others: the head LED moves while the rat "
                 "eats. The 2017 paper's events must stay below that speed, and "
                 "ripple_detection leaves out an event with any sample of unknown "
-                "speed."
+                "speed. params['lab_speed'], the Barry lab's speed, is known at "
+                f"every sample and below {IMMOBILE_SPEED:g} cm/s in "
+                f"{lab_slow:.1%} of the stops' samples."
             )
     return notes
 
@@ -1691,6 +1826,7 @@ def load_session(
     rat = entry.session.split("-")[0]
     track_trial = next(t for t in trials if t.kind == "track1")
     track = read_position(track_trial.position)
+    lab_speed = _lab_speed(track)
     times = track.times
     positions = _positions_cm(track, 0)
     little = _positions_cm(track, 1)
@@ -1742,6 +1878,7 @@ def load_session(
         "corner_stop_corner": stop_corner,
         "paper_session": (PAPER_SESSIONS.get(entry.session) or (None, None, ""))[:2],
         "little_led_positions": little,
+        "lab_speed": lab_speed,
     }
     for trial in trials:
         if trial.kind == "track1":
@@ -1787,6 +1924,7 @@ def load_session(
         times=times,
         positions=positions,
         headings=headings,
+        lab_speed=lab_speed,
         distance=distance,
         width=width,
         spikes=spikes,

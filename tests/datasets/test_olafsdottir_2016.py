@@ -435,6 +435,78 @@ def test_a_day_with_fewer_ca1_units_than_a_sessions_place_cells_is_not_it():
     assert "which rules none of them out" in note
 
 
+def test_lab_speed_is_the_runs_speed_where_both_leds_are_found_or_lost(day):
+    """The synthetic laps run 600 cm per 6 s: 100 cm/s between the turns.
+
+    Frame 10 loses both LEDs and frame 20 the little one; the lab's code fills
+    them, so the speed is defined at every frame.
+    """
+    rec = day[0]
+    speed = rec.params["lab_speed"]
+    assert speed.shape == rec.times.shape
+    assert np.all(np.isfinite(speed))
+    # Mid-run, well over half a boxcar from a turn at an end (every 6 s).
+    mid_run = np.abs((rec.times % 6.0) - 3.0) < 2.0
+    np.testing.assert_allclose(np.median(speed[mid_run]), 100.0, rtol=0.01)
+
+
+def _position_track(words: np.ndarray):
+    """A 50 Hz ``.pos`` record of ``words`` (n, 8) at 300 pixels per metre."""
+    from neurospatial.datasets._axona import PositionTrack
+
+    return PositionTrack(
+        times=np.arange(1, len(words) + 1) / 50.0,
+        words=words.astype(np.uint16),
+        frame_counter=np.arange(len(words), dtype=np.uint32),
+        sample_rate=50.0,
+        pixels_per_metre=PPM,
+        header={},
+    )
+
+
+def test_lab_speed_drops_a_jump_faster_than_2_m_per_s():
+    """A tracker glitch 1 m away for one frame leaves the speed unchanged.
+
+    One LED moves 1 pixel a frame, 1/3 cm at 50 Hz: 16.7 cm/s.
+    """
+    n = 200
+    words = np.zeros((n, 8), dtype=np.int64)
+    words[:, 0], words[:, 1], words[:, 2:4] = 100 + np.arange(n), 200, 1023
+    glitched = words.copy()
+    glitched[100, 0] += PPM
+    clean = olafsdottir_2016._lab_speed(_position_track(words))
+    speed = olafsdottir_2016._lab_speed(_position_track(glitched))
+    np.testing.assert_allclose(speed, clean)
+    # The boxcar repeats the edges, so it slows the first and last 10 frames.
+    np.testing.assert_allclose(speed[20:-20], 100.0 / PPM * 50.0)
+
+
+def test_lab_speed_swaps_back_leds_the_tracker_swapped():
+    """Big and little LED 10 pixels apart; on frame 50 the tracker swaps them.
+
+    The big LED's pixel count there is far below its mean, as when the little
+    light is taken for the big one, so the lab's code swaps the frame back and
+    the head moves steadily. The little LED is lost in the first 30 frames, so
+    the head weights it 0.75 and the big one 1, and an unswapped frame moves
+    the head; its 10-pixel jump is slower than the 2 m/s jump filter (12
+    pixels a frame), which would keep it.
+    """
+    n = 120
+    words = np.zeros((n, 8), dtype=np.int64)
+    words[:, 0], words[:, 1] = 100 + np.arange(n), 200
+    words[:, 2], words[:, 3] = 90 + np.arange(n), 200
+    words[:, 4], words[:, 5] = 40, 10
+    words[:30, 2:4], words[:30, 5] = 1023, 0
+    swapped = words.copy()
+    swapped[50, :6] = words[50, [2, 3, 0, 1, 5, 4]]
+    clean = olafsdottir_2016._lab_speed(_position_track(words))
+    speed = olafsdottir_2016._lab_speed(_position_track(swapped))
+    np.testing.assert_allclose(speed, clean)
+    # Past the lost frames, held at the little LED's first position, and the
+    # boxcar's 10 frames on.
+    np.testing.assert_allclose(speed[40:-20], 100.0 / PPM * 50.0)
+
+
 def test_session_members_keep_what_a_load_reads():
     names = [
         "r2217/2014-12-13/20141213_R2217_track1.4",
@@ -978,6 +1050,14 @@ SEED_2017 = 2017
 #: misreads the Methods; it is kept and reported.
 MIN_FIELD_2017 = 40.0
 PRE_REGISTERED_MIN_FIELD_2017 = 20.0
+#: Corrected after the results above were seen, on a decision of the
+#: maintainer after an audit: the speed below 3 cm/s that admits a candidate
+#: is the Barry lab's (``rec.params["lab_speed"]``, the lab's
+#: ``postprocess_pos_data``: jumps over 2 m/s dropped, gaps filled, a 0.4 s
+#: boxcar, the two LEDs weighted), the lab of the paper, where the run fixed
+#: above took the session speed, which is unknown wherever the big LED is not
+#: found. The session-speed runs are kept beside it (``speed="session"``).
+SPEEDS_2017 = ("lab", "session")
 
 # The analysis of the 2017 paper, as fixed above and corrected.
 
@@ -1059,12 +1139,15 @@ def _decoding_error(rec, cells, maps):
     return float(np.median(np.concatenate(errors)))
 
 
-def _candidates_2017(rec, ca1, cells, *, unknown_speed_slow=False):
+def _candidates_2017(rec, ca1, cells, *, speed, unknown_speed_slow=False):
     """``literature_methods.olafsdottir_2017`` on the track trial, per analysis and section.
 
-    ``unknown_speed_slow`` counts a sample of unknown speed (the big LED not
-    found at or next to it) as slow: the detector leaves out an event with any
-    such sample, and this measures how many that rule removes.
+    ``speed`` is ``"lab"``, the Barry lab's speed of each frame
+    (``rec.params["lab_speed"]``), or ``"session"``, the session speed (NaN
+    where the big LED is not found at or next to a sample); either linear
+    between frames on the 1 ms grid. ``unknown_speed_slow`` counts a sample of
+    unknown speed as slow: the detector leaves out an event with any such
+    sample, and this measures how many that rule removes.
     """
     from ripple_detection.literature_methods import Recording, run_method
 
@@ -1076,15 +1159,20 @@ def _candidates_2017(rec, ca1, cells, *, unknown_speed_slow=False):
     counts = spike_counts(
         [rec.spike_times[names.index(u)] for u in ca1], grid, sampling_rate=1000.0
     )
-    speed = _speed_on_grid(rec, grid)
+    if speed == "lab":
+        on_grid = np.interp(
+            grid, rec.times, rec.params["lab_speed"], left=np.nan, right=np.nan
+        )
+    else:
+        on_grid = _speed_on_grid(rec, grid)
     if unknown_speed_slow:
-        speed = np.nan_to_num(speed, nan=0.0)
+        on_grid = np.nan_to_num(on_grid, nan=0.0)
     signals = Recording.from_arrays(
         grid,
         1000.0,
         multiunit=counts,
         place_cells=np.isin(ca1, cells),
-        speed=speed,
+        speed=on_grid,
     )
     found = {}
     for analysis in ("arm", "trajectory"):
@@ -1216,11 +1304,12 @@ def _reactivations(rec, cells, maps, events, *, jointly=False):
     return rows
 
 
-def _analysis_2017(rec, min_field, *, joint=True):
+def _analysis_2017(rec, min_field, *, speed, joint=True):
     """The 2017 analysis of a loaded day, with place fields of ``min_field`` cm.
 
-    ``joint=False`` leaves out the joint reactivation decode and the count of
-    candidates the unknown-speed rule removes.
+    ``speed`` as in ``_candidates_2017``. ``joint=False`` leaves out the joint
+    reactivation decode and the count of candidates the unknown-speed rule
+    removes.
     """
     ca1, cells = _place_cells(rec, RUN_SPEED_2017, min_field)
     maps = _rate_maps(rec, cells, RUN_SPEED_2017)
@@ -1230,7 +1319,7 @@ def _analysis_2017(rec, min_field, *, joint=True):
     }
     if out["decoding_error"] > DECODING_ERROR_LIMIT:
         return out
-    found = _candidates_2017(rec, ca1, cells)
+    found = _candidates_2017(rec, ca1, cells, speed=speed)
     for section in ("engaged", "disengaged"):
         out[f"trajectory_{section}"] = _judge_trajectory(
             rec, cells, maps, found["trajectory", section]
@@ -1243,17 +1332,20 @@ def _analysis_2017(rec, min_field, *, joint=True):
                 rec, cells, maps, found["arm", section], jointly=True
             )
     if joint:
-        relaxed = _candidates_2017(rec, ca1, cells, unknown_speed_slow=True)
+        relaxed = _candidates_2017(
+            rec, ca1, cells, speed=speed, unknown_speed_slow=True
+        )
         out["candidates"] = {key: (len(found[key]), len(relaxed[key])) for key in found}
     return out
 
 
 def _day_2017(session):
-    """The 2017 analysis of one deposit day, corrected and as first run."""
+    """The 2017 analysis of one deposit day: corrected, at the session speed, as first run."""
     rec = _load_day(session)
-    out = _analysis_2017(rec, MIN_FIELD_2017)
+    out = _analysis_2017(rec, MIN_FIELD_2017, speed="lab")
+    out["session_speed"] = _analysis_2017(rec, MIN_FIELD_2017, speed="session")
     out["pre_registered"] = _analysis_2017(
-        rec, PRE_REGISTERED_MIN_FIELD_2017, joint=False
+        rec, PRE_REGISTERED_MIN_FIELD_2017, speed="session", joint=False
     )
     return out
 
