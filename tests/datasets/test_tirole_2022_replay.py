@@ -172,6 +172,25 @@ def deposit(session: str) -> tuple[dict, dict]:
     return position, clusters
 
 
+def _authors_floor(n_cells: int) -> float:
+    """``bayesian_decoding.m``'s rate floor for ``n_cells`` cells, 10^(log2(N) - log2(400)) Hz."""
+    return float(10 ** (np.log2(n_cells) - np.log2(400)))
+
+
+def _event_counts(trains, onset: float, offset: float) -> tuple[np.ndarray, np.ndarray]:
+    """An event's ``REPLAY_BIN`` edges from its onset, and each train's counts.
+
+    Returns
+    -------
+    edges : ndarray, shape (n_bins + 1,)
+        ``ceil((offset - onset) / REPLAY_BIN)`` bins from ``onset``.
+    counts : ndarray, shape (n_trains, n_bins)
+    """
+    n_bins = int(np.ceil((offset - onset) / REPLAY_BIN))
+    edges = onset + REPLAY_BIN * np.arange(n_bins + 1)
+    return edges, np.array([np.histogram(train, edges)[0] for train in trains])
+
+
 @functools.cache
 def decoding_inputs(session: str, authors_floor: bool = False):
     """Good place cells' spike trains and each track's 10 cm raw rate maps.
@@ -188,7 +207,7 @@ def decoding_inputs(session: str, authors_floor: bool = False):
     ids = clusters["spike_id"].astype(int)
     trains = [np.sort(clusters["spike_times"][ids == g]) for g in good]
     names = [f"track_{k + 1}" for k in range(len(fields["track"]))]
-    floor = 10 ** (np.log2(len(good)) - np.log2(400))
+    floor = _authors_floor(len(good))
     rates = {}
     for k, name in enumerate(names):
         raw = fields["track"][k]["raw"][good - 1]
@@ -227,10 +246,9 @@ def judge_events(
     for column, event in enumerate(events):
         rng = np.random.default_rng([SESSIONS.index(session), int(event)])
         onset, offset, midpoint = run[event, :3]
-        n_bins = int(np.ceil((offset - onset) / REPLAY_BIN))
-        edges = onset + REPLAY_BIN * np.arange(n_bins + 1)
+        edges, counts = _event_counts(trains, onset, offset)
         centres = edges[:-1] + REPLAY_BIN / 2
-        counts = np.array([np.histogram(train, edges)[0] for train in trains]).T
+        counts = counts.T
         middle = int(np.argmin(np.abs(centres - midpoint)))
         parts = (slice(None), slice(0, middle + 1), slice(middle, None))
         for part, rows in enumerate(parts):
@@ -448,20 +466,17 @@ def regression(rows: np.ndarray) -> dict[str, float]:
     }
 
 
-def detect(session: str, speed: str) -> np.ndarray:
-    """``ripple_detection``'s ``tirole_2022`` on the loaded session, (n, 2) bounds.
+@functools.lru_cache(maxsize=1)  # one session's LFP, 1.1 to 1.6 GB
+def _detection_inputs(session: str):
+    """What detection uses whatever the speed: the session, LFP, multiunit counts.
 
     Place cells are the code's 2 cm good place cells; the spikes of the other
     units are pooled in one column (the population rate is the same, and a pooled
-    column is never a place cell), which keeps memory near 12 GB. ``speed`` is
-    ``"package"`` (the recording's speed) or ``"file"`` (``position.v_cm``, nearest
-    sample, as ``extract_replay_events.m``).
+    column is never a place cell), which keeps memory near 12 GB. The arrays
+    are read-only, so neither speed's detection can change them for the other.
     """
-    from ripple_detection.literature_methods import Recording as Signals
-    from ripple_detection.literature_methods import run_method
-
     from neurospatial.datasets import load
-    from neurospatial.datasets._ripple import _speed_on_grid, spike_counts
+    from neurospatial.datasets._ripple import spike_counts
 
     rec = load("tirole_2022", session)
     position, clusters = deposit(session)
@@ -473,6 +488,25 @@ def detect(session: str, speed: str) -> np.ndarray:
         [counts[:, place], counts[:, ~place].sum(axis=1)]
     ).astype(np.uint16)
     del counts
+    for array in (samples, times, multiunit, place):
+        array.setflags(write=False)
+    return rec, position, samples, times, multiunit, place
+
+
+def detect(session: str, speed: str) -> np.ndarray:
+    """``ripple_detection``'s ``tirole_2022`` on the loaded session, (n, 2) bounds.
+
+    ``speed`` is ``"package"`` (the recording's speed) or ``"file"``
+    (``position.v_cm``, nearest sample, as ``extract_replay_events.m``). The
+    session, its LFP and its multiunit counts are read once for both speeds
+    (:func:`_detection_inputs`).
+    """
+    from ripple_detection.literature_methods import Recording as Signals
+    from ripple_detection.literature_methods import run_method
+
+    from neurospatial.datasets._ripple import _speed_on_grid
+
+    rec, position, samples, times, multiunit, place = _detection_inputs(session)
     if speed == "package":
         on_grid = _speed_on_grid(rec, times)
     else:
@@ -647,7 +681,7 @@ def authors_decode(counts: np.ndarray, rates: np.ndarray) -> np.ndarray:
     A reference for the score check only. Rates below 10^(log2(N) - log2(400))
     are raised to it, and so is each rate raised to its spike count.
     """
-    floor = 10 ** (np.log2(rates.shape[0]) - np.log2(400))
+    floor = _authors_floor(rates.shape[0])
     fields = np.maximum(rates, floor)
     out = np.empty((fields.shape[1], counts.shape[1]))
     for j in range(counts.shape[1]):
@@ -687,10 +721,7 @@ def whole_event_scores(session: str, route: str) -> tuple[np.ndarray, np.ndarray
     mine, theirs = [], []
     for event in gated(session):
         onset, offset = run[event, :2]
-        edges = onset + REPLAY_BIN * np.arange(
-            int(np.ceil((offset - onset) / REPLAY_BIN)) + 1
-        )
-        counts = np.array([np.histogram(train, edges)[0] for train in trains])
+        edges, counts = _event_counts(trains, onset, offset)
         if counts.sum() == 0:
             continue
         if route == "package":
