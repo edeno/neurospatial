@@ -30,13 +30,12 @@
   joint decode with `template=`, as `detect_replay` and `event_properties` do.
   Positions, jumps, spread and segments are read from the posterior given the
   template; peak probabilities, `well_decoded_fraction()` and
-  `min_peak_probability` from the template's share. A time bin where the share
-  underflowed keeps its position on the template; its peak probability is 0,
-  so it fails any peak threshold (`IGATA_2021`, `MALLORY_2025`). The other
-  segmenting presets (`CAREY_2019`, `PFEIFFER_FOSTER_2013`,
-  `PFEIFFER_FOSTER_2015`, `WIDLOSKI_FOSTER_2022`, `WIDLOSKI_FOSTER_2025`)
-  segment such a time bin by its position, as a time bin whose share is small
-  but not 0.
+  `min_peak_probability` from the template's share. Segmentation treats a time
+  bin where the template's probability is 0 in float64 as having no position
+  on that template: it breaks segments as `valid_time_bins=False` does, for
+  every segmenting preset and for the event's shuffles alike. A time bin whose
+  probability is small but positive keeps its position, and its small peak
+  probability fails any peak threshold (`IGATA_2021`, `MALLORY_2025`).
 - Scores that need rows summing to 1 read the posterior given the template, in
   the event and in every shuffle. The weighted correlation with
   `row_normalization="none"` (`TIROLE_2022`) weighs each time bin by the

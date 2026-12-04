@@ -268,19 +268,21 @@ class TestTimeBinMasks:
         np.testing.assert_allclose(kept.dispersions, full.dispersions)
         assert rejected.n_segments == 0
 
-    def test_a_time_bin_another_template_explains_keeps_its_position(self, track):
-        """Where "A"'s probability underflows to 0 in its share, as one or two
-        spikes of a cell silent on "A" make it, the time bin keeps its
-        position given "A" and fails any peak threshold.
+    def test_a_time_bin_where_the_template_has_no_probability_is_invalid(self, track):
+        """Where "A"'s probability is 0 in float64, as one or two spikes of a
+        cell silent on "A" make it, the time bin has no position on "A": it
+        splits segments exactly as ``valid_time_bins=False`` does.
 
-        The sweep passes the track's middle, where a row read as uniform
-        would sit (mean 50 cm), so a lost position would not split it.
+        A time bin whose probability is small but positive keeps its
+        position, and its peak fails a peak threshold.
         """
         sweep = _sweep(track, [2, 3, 4, 5, 6, 7])
         log_probability = np.full(6, np.log(0.5))
         log_probability[3] = -800.0  # exp(-800) is 0 in float64
         joint = _joint(track, sweep, log_probability)
         assert joint.joint("A")[3].sum() == 0.0
+        invalid = np.ones(6, dtype=bool)
+        invalid[3] = False
         for options in (
             {},
             {"jump_rule": "drop_earlier"},
@@ -291,19 +293,32 @@ class TestTimeBinMasks:
             on_template = replay_segments(
                 track, joint, _times(6), max_jump=20.0, template="A", **options
             )
-            alone = replay_segments(track, sweep, _times(6), max_jump=20.0, **options)
-            assert _segments(on_template) == _segments(alone) == [[0, 6]]
+            alone = replay_segments(
+                track,
+                sweep,
+                _times(6),
+                max_jump=20.0,
+                valid_time_bins=invalid,
+                **options,
+            )
+            assert _segments(on_template) == _segments(alone)
+            assert not on_template.trajectory_time_bins[3]
             np.testing.assert_array_equal(on_template.path_lengths, alone.path_lengths)
+
+        log_probability[3] = -700.0  # small but positive in float64
+        small = _joint(track, sweep, log_probability)
+        assert small.joint("A")[3].sum() > 0.0
+        kept = replay_segments(track, small, _times(6), max_jump=20.0, template="A")
+        assert _segments(kept) == [[0, 6]]
         peaked = replay_segments(
             track,
-            joint,
+            small,
             _times(6),
             max_jump=20.0,
             min_peak_probability=1e-300,
             template="A",
         )
         assert _segments(peaked) == [[0, 3], [4, 6]]
-        assert not peaked.trajectory_time_bins[3]
 
     def test_a_bare_share_is_refused(self, track):
         joint = _joint(track, _sweep(track, [1, 2, 3]), np.log(0.5))

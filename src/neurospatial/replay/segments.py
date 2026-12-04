@@ -25,7 +25,12 @@ from neurospatial._pynapple import reads_pynapple_samples
 from neurospatial._results import ReadOnlyArraysMixin, ResultMixin
 from neurospatial._validation import is_integer_at_least, validate_choice
 from neurospatial.replay._compare import _compare
-from neurospatial.replay._inputs import _STEP_WHY, _posterior_rows, _posterior_times
+from neurospatial.replay._inputs import (
+    _STEP_WHY,
+    _posterior_rows,
+    _posterior_times,
+    _Share,
+)
 from neurospatial.replay.criteria import (
     _check_metric,
     _trajectory_metrics,
@@ -328,10 +333,12 @@ def replay_segments(
         with ``template`` naming the template segmented: positions, jumps
         and spread are read from the posterior given the template, and the
         peak probability from the template's share, ``result.joint(template)``,
-        as in :func:`trajectory_metrics`. A time bin in which another
-        template explains the spikes keeps its position on this template,
-        but its peak probability is small and fails any
-        ``min_peak_probability``.
+        as in :func:`trajectory_metrics`. A time bin in which the
+        template's probability is 0 in float64 (another template explains
+        the spikes far better) has no position on this template and breaks
+        segments as ``valid_time_bins=False`` does; a time bin whose
+        probability is small but positive keeps its position, and its small
+        peak probability fails any ``min_peak_probability``.
     times : NDArray[np.float64], shape (n_time_bins,)
         Center time of each posterior row, in seconds, increasing.
     max_jump : float
@@ -605,9 +612,10 @@ def replay_segments(
     )
     max_jump = checked["max_jump"]
 
+    rows = _posterior_rows(posterior, template, _OPERATION, env=env)
     metrics, map_distances = _trajectory_metrics(
         env,
-        _posterior_rows(posterior, template, _OPERATION, env=env),
+        rows,
         times,
         spike_counts=None,
         metric=metric,
@@ -625,6 +633,11 @@ def replay_segments(
         if valid_time_bins is None
         else _valid_time_bins(valid_time_bins, n_time_bins)
     )
+    if isinstance(rows, _Share):
+        # Where the template's probability is 0 in float64 (another template
+        # explains the spikes), the time bin has no position on this
+        # template: it breaks segments as an invalid time bin does.
+        valid = valid & (np.exp(rows.log_probability) > 0)
     accepted = _accepted_time_bins(metrics, jumps, valid, checked)
     bounds, lone, on_trajectory = _pieces(
         accepted, distance, max_jump=max_jump, max_gap_bins=checked["max_gap_bins"]

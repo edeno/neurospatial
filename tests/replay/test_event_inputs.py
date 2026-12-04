@@ -412,10 +412,10 @@ def share_with_underflowed_rows(track):
 
 
 class TestSegmentingAnUnderflowedShare:
-    """A time bin where the template's share underflows to 0 keeps its position.
+    """A time bin where the template's share underflows to 0 is not on a trajectory.
 
-    Positions are read given the template; the share's peak probability
-    there is 0, so a preset with a peak threshold rejects the time bin.
+    It has no position on the template, so it breaks segments as an invalid
+    time bin does; elsewhere positions are read given the template.
     """
 
     def test_the_share_has_no_mass_in_three_time_bins(
@@ -454,14 +454,17 @@ class TestSegmentingAnUnderflowedShare:
             env, joint, times, template="A", valid_time_bins=valid, **options
         )
         np.testing.assert_array_equal(result.segments.segments, expected.segments)
-        if options.get("min_peak_probability") is not None:
-            assert not result.segments.trajectory_time_bins[UNDERFLOWED_ROWS].any()
-        else:
+        assert not result.segments.trajectory_time_bins[UNDERFLOWED_ROWS].any()
+        if options.get("min_peak_probability") is None:
+            with_mass = (
+                np.ones(len(times), dtype=bool) if valid is None else valid.copy()
+            )
+            with_mass[UNDERFLOWED_ROWS] = False
             alone = replay_segments(
                 env,
                 joint.conditional["A"].posterior,
                 times,
-                valid_time_bins=valid,
+                valid_time_bins=with_mass,
                 **options,
             )
             np.testing.assert_array_equal(result.segments.segments, alone.segments)
