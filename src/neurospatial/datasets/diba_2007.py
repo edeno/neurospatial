@@ -268,6 +268,24 @@ REPLAY_CHECK: dict[str, Any] = {
     # paper's "events per second of immobility": 224 / 401.8 s and
     # 490 / 915.6 s.
     "events_per_immobile_second": {"long_track": 0.56, "short_track": 0.54},
+    # Detected windows of both directions (before overlapping windows are
+    # grouped) and how many start after 60 ms with no spike from the
+    # window's own template's place cells (the detector's reading), from
+    # both templates' place cells, and from every pyramidal unit.
+    "silent_before": {
+        "long_track": {
+            "windows": 277,
+            "own_template": 277,
+            "both_templates": 243,
+            "all_pyramidal": 134,
+        },
+        "short_track": {
+            "windows": 615,
+            "own_template": 615,
+            "both_templates": 583,
+            "all_pyramidal": 255,
+        },
+    },
     "why": (
         "With hc-3's units, 72 of 714 events (10.1%) are significant, 27 "
         "forward (3.8%) and 45 reverse (6.3%): no more than the 5% in each tail "
@@ -281,8 +299,15 @@ REPLAY_CHECK: dict[str, Any] = {
         "it 49.5% (paper 95%, p = 0.58 against one half). The sorting accounts "
         "for the excess of significant events; it does not account for the "
         "forward share, which neither sorting raises toward 95%. Events are "
-        "also about five times as frequent as the paper's 0.1 per second of "
-        "immobility (0.56 and 0.54 per second still on a platform)"
+        "0.56 and 0.54 per second still on a platform. The paper's rate is "
+        "loosely defined: it gives 'averaging 19 events per session, or 0.1 "
+        "events per second of immobility', but also 2,450 events in 69 "
+        "sessions, 35.5 per session. The detector takes the silence of the "
+        "window's own template's cells; of its 892 windows, 826 (92.6%) also "
+        "start after 60 ms with no spike from both templates' cells and 389 "
+        "(43.6%) after 60 ms with no pyramidal spike, the strictest reading. "
+        "Those 389 alone, overlapping ones not grouped, are 0.33 and 0.28 per "
+        "second still on a platform"
     ),
 }
 

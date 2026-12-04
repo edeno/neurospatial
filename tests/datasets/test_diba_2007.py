@@ -518,6 +518,38 @@ def test_events_per_immobile_second(replay):
 
 
 @pytest.mark.realdata
+def test_windows_silent_before_by_whose_silence(replay):
+    """Windows after 60 ms of silence of their own, both or all pyramidal cells.
+
+    Every window is silent over its own template's cells, which checks that
+    the count reads silence as the detector does.
+    """
+    rec, pipeline, _, _ = replay
+    record = diba_2007.REPLAY_CHECK["silent_before"]
+    strict = {}
+    for segment in ("long_track", "short_track"):
+        inputs = pipeline.segment_inputs(rec, segment)
+        found = pipeline.silent_before(inputs, pipeline.detect(rec, inputs))
+        assert found == record[segment]
+        assert found["own_template"] == found["windows"]
+        strict[segment] = round(
+            found["all_pyramidal"] / pipeline.immobile_seconds(rec, inputs), 2
+        )
+    total = {key: sum(record[s][key] for s in record) for key in record["long_track"]}
+    assert total == {
+        "windows": 892,
+        "own_template": 892,
+        "both_templates": 826,
+        "all_pyramidal": 389,
+    }
+    why = diba_2007.REPLAY_CHECK["why"]
+    assert "826 (92.6%)" in why
+    assert "389 (43.6%)" in why
+    assert strict == {"long_track": 0.33, "short_track": 0.28}
+    assert "0.33 and 0.28 per second" in why
+
+
+@pytest.mark.realdata
 def test_significant_events_are_chance_with_hc3_units_not_with_diba_sorting(replay):
     """The cause REPLAY_CHECK names: hc-3's sorting, not the forward share."""
     from scipy.stats import binomtest

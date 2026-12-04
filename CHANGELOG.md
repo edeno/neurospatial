@@ -333,8 +333,12 @@
   before it (59.3%, paper 95%, p = 0.22 against one half). With hc-3's units
   the significant events are no more than chance; Diba's own sorting of the
   same session gives 18.3% significant, 91.2% reverse after and 49.5% forward
-  before. Events are 0.56 and 0.54 per second still on a platform, about five
-  times the paper's 0.1 per second of immobility.
+  before. Events are 0.56 and 0.54 per second still on a platform. The
+  paper's rate is a loose baseline: "averaging 19 events per session, or 0.1
+  events per second of immobility", but 2,450 events in 69 sessions is 35.5
+  per session. 43.6% of the detected windows (389 of 892) start after 60 ms
+  with no spike from any pyramidal unit, the strictest reading of the
+  paper's silence; those alone are 0.33 and 0.28 per second.
 - The worked result's criterion, fixed before the run, assigned an event
   found for both directions among the significant templates first (18 of 29
   forward before, 62.1%, p = 0.13). After the result was seen, the

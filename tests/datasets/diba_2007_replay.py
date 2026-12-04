@@ -243,6 +243,59 @@ def immobile_seconds(rec, inputs):
     return float(np.sum(still & on) / GRID_HZ)
 
 
+def silent_before(inputs, windows):
+    """How many detected windows start after 60 ms of silence, by whose silence.
+
+    The detector, as the criterion assumes, takes the silence of the window's
+    own direction's place cells. The paper says only "silent periods >= 60
+    ms"; this counts, on the detection grid and at the detector's resolution,
+    the windows whose starting sample also follows 60 ms with no spike from
+    both directions' place cells, and from every pyramidal unit (the
+    strictest reading). A window with no earlier spike counts as silent.
+
+    Parameters
+    ----------
+    inputs : dict
+        :func:`segment_inputs` of the segment.
+    windows : dict of str to ndarray, shape (n, 2)
+        :func:`detect`'s windows of the segment, seconds.
+
+    Returns
+    -------
+    dict of str to int
+        ``windows`` (both directions), and how many of them are silent over
+        ``own_template``, ``both_templates`` and ``all_pyramidal``.
+    """
+    start, stop = inputs["span"]
+    grid = start + np.arange(int((stop - start) * GRID_HZ)) / GRID_HZ
+    silence = round(0.060 * GRID_HZ)  # samples
+    place = inputs["place"]
+
+    def spiking(mask):
+        trains = [
+            train for train, used in zip(inputs["trains"], mask, strict=True) if used
+        ]
+        counts = spike_counts(trains, grid, sampling_rate=GRID_HZ)
+        return np.flatnonzero(counts.sum(axis=1) > 0)
+
+    def n_silent(samples, onsets):
+        before = np.searchsorted(samples, onsets, side="left") - 1
+        previous = np.where(before >= 0, samples[np.maximum(before, 0)], -silence)
+        return int(np.sum(onsets - previous >= silence))
+
+    every = np.ones(len(inputs["trains"]), dtype=bool)
+    both = spiking(place["increasing"] | place["decreasing"])
+    pyramidal = spiking(every)
+    found = {"windows": 0, "own_template": 0, "both_templates": 0, "all_pyramidal": 0}
+    for direction in DIRECTIONS:
+        onsets = np.searchsorted(grid, windows[direction][:, 0])
+        found["windows"] += onsets.size
+        found["own_template"] += n_silent(spiking(place[direction]), onsets)
+        found["both_templates"] += n_silent(both, onsets)
+        found["all_pyramidal"] += n_silent(pyramidal, onsets)
+    return found
+
+
 def shares(events):
     """Forward-before and reverse-after counts and shares of the significant events."""
     forward = [e for e in events if e.significant and e.run_order_rho > 0]
