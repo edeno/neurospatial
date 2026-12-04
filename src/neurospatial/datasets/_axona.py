@@ -285,9 +285,15 @@ class PositionTrack(NamedTuple):
     ----------
     times : ndarray, shape (n_frames,)
         Seconds from the start of the trial: frame ``k``, counted from 1, at
-        ``k / sample_rate`` (the dacqUSB document: "the Xth sample in the file
-        was taken at time X/50 seconds"; the frame counter "should be
-        ignored").
+        ``k / sample_rate``, as the Barry lab's own reader times them
+        (``postprocess_pos_data`` in ``barrylab/io/_position.py``, PythonSpkAnalysis
+        at d51c15a: ``times = np.arange(1, n_pos + 1) / sample_rate``). The
+        dacqUSB document says the frame counter "should be ignored" and that
+        "the Xth sample in the file was taken at time X/50 seconds", which
+        does not settle whether X counts from 0 or 1. ephysiopy (06a057a,
+        ``AxonaTrial.load_pos_data``) divides the frame counter by the rate
+        instead; the counter starts at 0 in every cached Ólafsdóttir ``.pos``
+        file, so its times are one frame (20 ms at 50 Hz) earlier.
     words : ndarray of uint16, shape (n_frames, 8)
         The eight big-endian words after each frame counter. In two-spot mode
         (``pos_format t,x1,y1,x2,y2,numpix1,numpix2``): big spot x, y, little

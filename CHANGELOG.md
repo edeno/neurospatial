@@ -182,6 +182,11 @@
   more bytes, is refused naming both sizes instead of loading. All 482
   cached Axona data files meet the rule. `.cut` errors now name a malformed
   `Exact_cut_for:` line and a non-integer count.
+- `.pos` frame times (frame k, counted from 1, at k / 50 s) now cite the
+  Barry lab's own reader, which times them that way. The dacqUSB sentence
+  cited before ("the Xth sample in the file was taken at time X/50 seconds")
+  does not say whether frames count from 0 or 1; ephysiopy divides the frame
+  counter, which starts at 0, by the rate, putting every frame 20 ms earlier.
 - An `.egf` file whose `.set` slot is not saved is refused instead of
   skipped, and a track `.set` without `lightBearing_1` is refused instead of
   read as 0 degrees. Every registered day states both.
