@@ -345,20 +345,33 @@
   them. A pickle may call the functions the readers allow but not change
   them: one that tries (a `BUILD` on `numpy.dtype` that set its defaults
   made every later read in the process fail) is refused.
-- Worked result, not met: on the one session with positions, `ripple_detection`'s
-  `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 40 of 45 significant
-  reverse events after the run (88.9%, paper 85%) but 16 of 27 forward events
-  before it (59.3%, paper 95%, p = 0.22 against one half). With hc-3's units
-  the significant events are no more than chance; Diba's own sorting of the
-  same session gives 18.3% significant, 91.2% reverse after and 49.5% forward
-  before. Events are 0.56 and 0.54 per second still on a platform, about five
-  times the paper's 0.1 per second of immobility.
+- Worked result, not possible yet (its criterion is not met): on the one
+  session with positions, `ripple_detection`'s
+  `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 41 of 46 significant
+  reverse events after the run (89.1%, paper 85%) but 18 of 30 forward events
+  before it (60.0%, paper 95%, p = 0.18 against one half). With hc-3's units
+  the significant events are not significantly more than chance; Diba's own
+  sorting of the same session gives 19.1% significant, 91.7% reverse after
+  and 48.6% forward before. Events are 0.56 and 0.54 per second still on a platform. The
+  paper's rate is a loose baseline: "averaging 19 events per session, or 0.1
+  events per second of immobility", but 2,450 events in 69 sessions is 35.5
+  per session. 43.6% of the detected windows (389 of 892) start after 60 ms
+  with no spike from any pyramidal unit, the strictest reading of the
+  paper's silence; those alone are 0.33 and 0.28 per second.
 - The worked result's criterion, fixed before the run, assigned an event
   found for both directions among the significant templates first (18 of 29
   forward before, 62.1%, p = 0.13). After the result was seen, the
   assignment was changed to the paper's: the template with more
-  participating cells, then the stronger correlation, significant or not.
-  Both results are recorded.
+  participating cells, then the stronger correlation, significant or not
+  (16 of 27, 59.3%, p = 0.22). Both results are recorded.
+- Also after those results were seen, `DIBA_BUZSAKI_2007` took the paper's
+  significance cut, at most 25 of 500 shuffles as extreme instead of 24
+  (more correlated "than 95 percent of the shuffled events"). With it, 18 of
+  30 forward events are before the run (60.0%, p = 0.18), or 20 of 32 (62.5%,
+  p = 0.11) with significant templates first; reverse 41 of 46 either way.
+  hc-3's units give 76 significant events of 714 (was 72), Diba's sorting
+  183 of 956 (was 175). Every earlier result is kept in the record and the
+  dataset page.
 - hc-3's electrode table is read by position: a blank shank region is
   missing (`brain_region` None, with a watch-out) instead of shifting every
   later shank's region; no session of Diba's rats has a blank interior
