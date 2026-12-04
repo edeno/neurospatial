@@ -20,6 +20,17 @@
   normal number. Before, the floor was rounded to 0 in float16, so a zero
   rate still took `log(0)`.
 
+### Replay: a method counts shuffles as its paper did
+
+- `ReplayMethod` and `RankOrderMethod` take `p_count` and `p_comparison`.
+  `p_count="k/n"` makes each null's p-value the share of shuffles at least as
+  extreme as the event, as many papers and their code computed it; the default,
+  `"(k+1)/(n+1)"`, counts the event as one draw from the null, as before.
+  `p_comparison="<="` keeps an event whose p-value equals `alpha`; the default
+  is `"<"`, as before. Verdicts, `apply_alpha`, `matched_alpha` and
+  `compare_replay_methods` compare as the method says. `p_count="k/n"` needs a
+  test against shuffles: nulls, or the rank-order `"cell_order"` test.
+
 ### Replay: one template of a joint decode is read from the joint decode itself
 
 - `JointDecodingResult` stores `log_template_probability`, the log

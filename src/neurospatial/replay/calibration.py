@@ -1000,7 +1000,8 @@ def matched_alpha(
     UserWarning
         If no alpha holds the rate: more than ``target`` of the null events
         pass with p = 0, as the t-distribution test gives when the
-        correlation is 1 (alpha is then NaN). If the matched alpha is at
+        correlation is 1 and ``p_count="k/n"`` when no shuffle is as extreme
+        (alpha is then NaN). If the matched alpha is at
         the smallest p-value the shuffles can give, so real events cannot
         reach it either: run more shuffles. If there are too few null
         events for ``target`` to allow any to pass.
@@ -1022,7 +1023,7 @@ def matched_alpha(
     significant at p <= alpha. Here each event gets one verdict across
     templates, so on two-track data this rate can be up to about twice
     theirs; alpha is exact, the rate never exceeds ``target``, and, as in
-    each method, p < alpha (p <= alpha for a template-matching method with
+    each method, p < alpha (p <= alpha for a method with
     ``p_comparison="<="``, whose matched alpha then lies just below the
     first null p-value it excludes).
 
@@ -1098,8 +1099,10 @@ def matched_alpha(
             problem = (
                 f"{int(np.sum(p_values == 0))} of {n_events} null events pass "
                 "with p = 0 (the t-distribution test gives p = 0 when the "
-                f"correlation is 1), more than {target:g}, so no alpha holds "
-                "the rate; require more active cells or use the cell_order test"
+                "correlation is 1, and p_count='k/n' when no shuffle is as "
+                f"extreme as the event), more than {target:g}, so no alpha "
+                "holds the rate; require more active cells, use the cell_order "
+                "test, or run more shuffles"
             )
         elif alpha <= method._smallest_p_value * (1 + 1e-9):
             problem = (
@@ -1142,7 +1145,8 @@ def apply_alpha(
     """A comparison table's verdicts at other alphas, such as matched ones.
 
     Each event is called replay at the new alpha when it passes the
-    method's criteria and its p-value is below the alpha. The p-values and
+    method's criteria and its p-value is below the alpha (or at most it, for
+    a method with ``p_comparison="<="``). The p-values and
     criteria come from the table, so the shuffles are not run again; this
     gives the verdicts :func:`~neurospatial.replay.compare_replay_methods`
     would give with ``dataclasses.replace(method, alpha=...)`` and the
@@ -1321,8 +1325,8 @@ def _verdicts(
 ) -> NDArray[np.bool_]:
     """Rows scored without error that pass the criteria with p < alpha.
 
-    A template-matching method compares the p-value as its verdicts do
-    (``<`` or ``<=``, equal within round-off).
+    The p-value is compared as the method's verdicts compare it (``<``, or
+    ``<=`` for a method with ``p_comparison="<="``, equal within round-off).
     """
     columns = [f"criteria[{criterion.label}]" for criterion in method.criteria]
     absent = [column for column in columns if column not in frame]

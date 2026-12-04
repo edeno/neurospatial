@@ -108,7 +108,7 @@ from neurospatial.replay.trajectory import (
     regression_line_score,
 )
 from neurospatial.stats import _ALTERNATIVES
-from neurospatial.stats.shuffle import _tail_p_values
+from neurospatial.stats.shuffle import _shuffle_p_values, _tail_p_values
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -116,6 +116,8 @@ if TYPE_CHECKING:
     from neurospatial.decoding import DecodingResult, JointDecodingResult
     from neurospatial.environment import Environment
     from neurospatial.replay.segments import ReplaySegmentsResult
+    from neurospatial.replay.significance import ReplaySignificanceResult
+    from neurospatial.stats.shuffle import ShuffleTestResult
 
 __all__ = [
     "AMBROSE_2016",
@@ -297,14 +299,65 @@ class ReplayCriterion:
         )
 
 
-def _shuffle_p_floor(n_shuffles: int, alternative: str) -> float:
+def _shuffle_p_floor(
+    n_shuffles: int, alternative: str, p_count: str = "(k+1)/(n+1)"
+) -> float:
     """The smallest p-value ``n_shuffles`` shuffles can give.
 
     ``1 / (n + 1)`` for a one-sided test and twice that for a two-sided
-    test, which doubles the smaller tail (``shuffle_pvalue``).
+    test, which doubles the smaller tail (``shuffle_pvalue``); 0 when the
+    p-value is ``k / n``.
     """
+    if p_count == "k/n":
+        return 0.0
     smallest = 1.0 / (n_shuffles + 1)
     return min(2.0 * smallest, 1.0) if alternative == "two-sided" else smallest
+
+
+# How a method's p-value counts its shuffles, and compares with alpha.
+_P_COUNTS = ("(k+1)/(n+1)", "k/n")
+_P_COMPARISONS = ("<", "<=")
+
+
+def _check_p_rule(
+    p_count: Any, p_comparison: Any, *, counts_shuffles: bool, prefix: str, fix: str
+) -> None:
+    """Refuse an unknown ``p_count`` or ``p_comparison``, or ``k/n`` without shuffles."""
+    validate_choice(p_count, _P_COUNTS, name="p_count", owner=prefix)
+    validate_choice(p_comparison, _P_COMPARISONS, name="p_comparison", owner=prefix)
+    if p_count == "k/n" and not counts_shuffles:
+        raise ValueError(
+            _format_error(
+                f"{prefix}: p_count='k/n' needs a test against shuffles.",
+                why="p_count says how a p-value counts shuffles, and this "
+                "method's test has none",
+                fix=fix,
+            )
+        )
+
+
+def _counted_p_value(test: ShuffleTestResult, p_count: str) -> float:
+    """One null's p-value with its shuffles counted as ``p_count`` says.
+
+    ``"(k+1)/(n+1)"`` is the test's own p-value; ``"k/n"`` is the share of
+    its defined shuffles at least as extreme as the event, in the test's
+    direction (twice the smaller tail, capped at 1, for a two-sided test).
+    """
+    if p_count == "(k+1)/(n+1)":
+        return float(test.p_value)
+    null = test.null_scores[~np.isnan(test.null_scores)]
+    return float(
+        _shuffle_p_values(test.observed_score, null, test.alternative, plus_one=False)
+    )
+
+
+def _method_p_value(method: ReplayMethod, result: ReplaySignificanceResult) -> float:
+    """The largest p-value over ``result``'s nulls, counted as ``method`` counts."""
+    if method.p_count == "(k+1)/(n+1)":
+        return float(result.p_value)
+    return max(
+        _counted_p_value(test, method.p_count) for test in result.shuffles.values()
+    )
 
 
 def _active_cell_criteria(
@@ -557,7 +610,21 @@ class ReplayMethod:
     n_shuffles : int
         Shuffles per null.
     alpha : float
-        Significance level: the event's largest p-value must be below it.
+        Significance level: the event's p-value, the largest over its nulls,
+        must be below it (or at most it, by ``p_comparison``).
+    p_count : {"(k+1)/(n+1)", "k/n"}
+        How each null's p-value counts its ``n`` shuffles, ``k`` of them at
+        least as extreme as the event: ``(k + 1) / (n + 1)``, which counts
+        the event as one draw from the null so the p-value is never 0, or
+        ``k / n``, the share of shuffles, as many papers and their code
+        computed it. Shuffles with an undefined score are left out of ``n``.
+        A preset uses its paper's count where the paper or its code states
+        it, and says in its notes; ``"(k+1)/(n+1)"`` otherwise. Needs nulls
+        for ``"k/n"``.
+    p_comparison : {"<", "<="}
+        How the p-value is compared with ``alpha``: ``p < alpha``, or ``p <=
+        alpha`` for a paper that keeps an event at the threshold. Equality
+        is judged within round-off; a NaN p-value fails.
     alternative : {"greater", "less", "two-sided"}
         Tail of the shuffle test.
     use_absolute : bool or None
@@ -568,9 +635,9 @@ class ReplayMethod:
         rows, each tested against every null in the given tail, such as
         ``{"mean_spread": "less", "mean_mean_jump": "less"}`` (Widloski &
         Foster 2025: the event's posterior is sharper and steps less than
-        its shuffles'). Each quantity's p-value is ``(k + 1) / (n + 1)``
-        over the ``n`` shuffles of a null, ``k`` of them at least as extreme
-        as the event, and the largest over the nulls; the event's
+        its shuffles'). Each quantity's p-value counts the ``n`` shuffles of
+        a null, ``k`` of them at least as extreme as the event, as
+        ``p_count`` says, and is the largest over the nulls; the event's
         ``p_value`` is the largest over the quantities and the score's
         test, so every test must reject. Every test draws the same shuffles
         from one seed. The quantities are computed on the rows the score
@@ -673,6 +740,8 @@ class ReplayMethod:
     null_options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     n_shuffles: int = 1000
     alpha: float = 0.05
+    p_count: Literal["(k+1)/(n+1)", "k/n"] = "(k+1)/(n+1)"
+    p_comparison: Literal["<", "<="] = "<"
     alternative: Literal["greater", "less", "two-sided"] = "greater"
     use_absolute: bool | None = None
     tested_quantities: Mapping[str, Literal["less", "greater", "two-sided"]] = field(
@@ -742,6 +811,13 @@ class ReplayMethod:
         validate_alpha(self.alpha, owner=f"ReplayMethod {self.name!r}")
         validate_integer_at_least(
             self.n_shuffles, 1, name="n_shuffles", owner=f"ReplayMethod {self.name!r}"
+        )
+        _check_p_rule(
+            self.p_count,
+            self.p_comparison,
+            counts_shuffles=bool(self.nulls),
+            prefix=f"ReplayMethod {self.name!r}",
+            fix="give nulls, or keep p_count='(k+1)/(n+1)'",
         )
         if not (self.nulls or self.criteria or self.segmentation is not None):
             raise ValueError(
@@ -1122,13 +1198,13 @@ class ReplayMethod:
         return _POOL_NEEDS if any(name in _POOL_NULLS for name in self.nulls) else None
 
     def _passes_alpha(self, p_value: Any, alpha: float) -> Any:
-        """Whether ``p_value`` (scalar or array) is below ``alpha``."""
-        return p_value < alpha
+        """Whether ``p_value`` (scalar or array) passes ``alpha`` by ``p_comparison``."""
+        return _compare(p_value, self.p_comparison, alpha)
 
     @property
     def _smallest_p_value(self) -> float:
         """The smallest p-value the method's ``n_shuffles`` can give."""
-        return _shuffle_p_floor(self.n_shuffles, self.alternative)
+        return _shuffle_p_floor(self.n_shuffles, self.alternative, self.p_count)
 
     @property
     def _alpha_refusal(self) -> Literal["segment_choice", "no_test"] | None:
@@ -1263,7 +1339,17 @@ class RankOrderMethod:
     n_shuffles : int
         Cell-order permutations.
     alpha : float
-        Significance level: the p-value must be below it.
+        Significance level: the p-value must be below it (or at most it, by
+        ``p_comparison``).
+    p_count : {"(k+1)/(n+1)", "k/n"}
+        How the ``"cell_order"`` test's p-value counts its ``n`` shuffles,
+        ``k`` of them at least as extreme as the event (twice the smaller
+        tail for a two-sided test), as for :class:`ReplayMethod`. ``"k/n"``
+        needs the ``"cell_order"`` test.
+    p_comparison : {"<", "<="}
+        How the p-value is compared with ``alpha``, as for
+        :class:`ReplayMethod`. Not used by ``"pooled_ssi"``, which compares
+        the score with a quantile.
     min_epoch_events : int or None
         For ``"pooled_ssi"``, fewest events with enough active cells in the
         epoch; with fewer, no event is replay (Chenani et al. 2019: 20).
@@ -1298,6 +1384,8 @@ class RankOrderMethod:
     alternative: Literal["greater", "less", "two-sided"] = "two-sided"
     n_shuffles: int = 1000
     alpha: float = 0.05
+    p_count: Literal["(k+1)/(n+1)", "k/n"] = "(k+1)/(n+1)"
+    p_comparison: Literal["<", "<="] = "<"
     min_epoch_events: int | None = None
     template_choice: Literal["most_active"] | None = None
     notes: tuple[str, ...] = ()
@@ -1321,6 +1409,13 @@ class RankOrderMethod:
             )
         self._check_test(prefix)
         validate_alpha(self.alpha, owner=prefix)
+        _check_p_rule(
+            self.p_count,
+            self.p_comparison,
+            counts_shuffles=self.test == "cell_order",
+            prefix=prefix,
+            fix="use test='cell_order', or keep p_count='(k+1)/(n+1)'",
+        )
         self._check_counts(prefix)
 
     def _check_test(self, prefix: str) -> None:
@@ -1395,15 +1490,15 @@ class RankOrderMethod:
         return _SPIKE_ORDER_NEEDS
 
     def _passes_alpha(self, p_value: Any, alpha: float) -> Any:
-        """Whether ``p_value`` (scalar or array) is below ``alpha``."""
-        return p_value < alpha
+        """Whether ``p_value`` (scalar or array) passes ``alpha`` by ``p_comparison``."""
+        return _compare(p_value, self.p_comparison, alpha)
 
     @property
     def _smallest_p_value(self) -> float:
         """The smallest p-value of its test; the t-distribution has no floor."""
         if self.test == "t_distribution":
             return 0.0
-        return _shuffle_p_floor(self.n_shuffles, self.alternative)
+        return _shuffle_p_floor(self.n_shuffles, self.alternative, self.p_count)
 
     @property
     def _alpha_refusal(self) -> Literal["no_test"] | None:
@@ -1468,7 +1563,8 @@ class ReplayDetectionResult(ResultMixin):
         The method's score (NaN for a criteria-only method).
     p_value : float
         The largest p-value over the method's nulls (NaN without shuffles),
-        and over its tested quantities (NaN when one is undefined).
+        and over its tested quantities (NaN when one is undefined), each
+        counted as the method's ``p_count`` says.
     criteria : Mapping[str, bool]
         Whether each criterion holds, keyed by its label.
     values : Mapping[str, float]
@@ -2483,7 +2579,7 @@ def _tested_score(
         return _TestedScore(undefined_null_score=undefined.score)
     return _TestedScore(
         score=float(result.observed.score),
-        p_value=float(result.p_value),
+        p_value=_method_p_value(replay_method, result),
         n_shuffles_used=min(result.n_shuffles_used.values()),
         z_scores={name: float(test.z_score) for name, test in result.shuffles.items()},
         template=None if separate is None else result.template,
@@ -3121,7 +3217,7 @@ def _segment_detection_p_value(
         rng=rng,
         **inputs,
     )
-    return float(result.p_value), min(result.n_shuffles_used.values())
+    return _method_p_value(replay_method, result), min(result.n_shuffles_used.values())
 
 
 def _segment_rows(
@@ -3225,7 +3321,7 @@ def _quantity_test(
             values[quantity], p_values[quantity] = error.score, np.nan
         else:
             values[quantity] = float(result.observed.score)
-            p_values[quantity] = float(result.p_value)
+            p_values[quantity] = _method_p_value(replay_method, result)
             used.append(min(result.n_shuffles_used.values()))
     return _QuantityTest(values, p_values, min(used) if used else None)
 
@@ -3441,7 +3537,7 @@ def _rank_order_verdict(
                 event.pairs, score, method.n_shuffles, method.alternative, rng
             )
             n_shuffles_used = test.n_shuffles_used
-            p_value = test.p_value
+            p_value = _counted_p_value(test, method.p_count)
             z_scores["cell_order"] = test.z_score
     return ReplayDetectionResult(
         method=method.name,
