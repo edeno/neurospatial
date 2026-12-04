@@ -106,6 +106,30 @@
   `OLAFSDOTTIR_2016` and `SHIN_2019` keep the method differences and name the
   dataset whose worked result and docs page give the measured agreement.
 
+### Replay and datasets: Ólafsdóttir et al. as their code ran it
+
+- `detect_trajectory_radon` (and its `score_options` in a `ReplayMethod`)
+  takes `off_track="zero"`, nothing where a line leaves the track;
+  `min_on_track`, the smallest share of the time bins a line must lie on the
+  track to be searched; and `zero_rows="zero"`, time bins without spikes
+  scored 0 and kept in the mean. These are the choices of Ólafsdóttir et al.'s
+  (2016) Supplementary Software, `lineTraj_decode.m`.
+- `OLAFSDOTTIR_2016` now runs that code's line search: speeds from 1 m/s
+  (the Methods say 2), zeros beyond the track (it gave Davidson et al.'s
+  median), lines on the track for under a third of the time bins dropped, and
+  time bins without spikes set to 0 (it kept them), with the file and line of
+  each in its notes. Its verdicts change.
+- `olafsdottir_2016`: `params["lab_speed"]`, the speed of each track frame as
+  the Barry lab's own code computes it (`postprocess_pos_data`: jumps over
+  2 m/s dropped, gaps filled, a 0.4 s boxcar, both LEDs weighted); it matches
+  that code bit for bit on all 10 days and is defined where the big LED is
+  lost. The 2017 analysis takes it for the 3 cm/s rule of its events.
+- `olafsdottir_2016` watch-outs give each day's fitted length against the
+  stated one: `R2142-2014-08-06`'s header gives 390 pixels per metre, not 300,
+  so its Z is 0.81 times the stated length and every cm threshold spans 1.3 to
+  1.4 times as much of the apparatus. `R2192-2014-09-17`'s 71 CA1 units rule
+  out the paper's session 1 (72 place cells), as the docs said.
+
 ### Datasets: `olafsdottir_2016` gives awake replay at the corners (Ólafsdóttir et al. 2017)
 
 - `rec.epochs["corner_stops"]`, `["engaged"]` and `["disengaged"]`: each stay

@@ -248,11 +248,12 @@ The route, on `R2336-2015-11-01`:
 **681 of 1,118 (60.9%) are judged replay, so the criterion is not met.** The gap
 is not in neurospatial's line fit: the paper's own Supplementary Software
 (`decode_calcPosterior.m`, `lineTraj_decode.m`), ported to a test and run with the
-Methods' shuffle on 150 of these events, judges 91 replay where the preset judges
-93, 88 by both. Of the code's own choices only its zero padding beyond the track
-changes a verdict (3 of 150; the preset gives Davidson's median there); its 1 m/s
-speed floor (the Methods say 2), its rule that a line lie on the track for a third
-of the event, and its division by the time bins with spikes change none. What
+Methods' shuffle on 30 of these events, judged 21 replay where the preset, as then
+packaged, judged 21, 20 by both. Given Davidson's median beyond the track instead
+of its zeros, as the preset then did, the port agreed with the preset on one more
+event; its 1 m/s speed floor (the Methods say 2), its rule that a line lie on the
+track for a third of the event, and its division by the time bins with spikes
+left the counts unchanged. `OLAFSDOTTIR_2016` now follows the code in all four. What
 these files cannot settle is which events and cells the paper judged: it gives no
 share or candidate count per session (1,118 here against its mean of 398), its
 interneuron cut is unstated, and this day holds 56 CA1 units where Supplementary
@@ -420,9 +421,11 @@ As in the paper, the engaged and disengaged shares are close. Two differences
 from the paper are measured here:
 
 - **The threshold.** The paper calls an event replay when its score exceeds the
-  97.5th percentile of its 100 shuffles, which allows 2 shuffles as high;
-  `OLAFSDOTTIR_2017` takes p = (k + 1) / (n + 1) < 0.025, which allows 1. The
-  paper's rule calls 28 more events replay, 34.1% of the 372, inside the band.
+  97.5th percentile of its 100 shuffles, which allows 2 shuffles as high. These
+  runs judged with `OLAFSDOTTIR_2017` as it then was, p = (k + 1) / (n + 1) <
+  0.025, which allows 1; the preset now counts p = k / n < 0.025, the paper's
+  rule. That rule calls 28 more events replay, 34.1% of the 372, inside the
+  band.
 - **Fewer events.** 372 putative trajectory events on 10 days, against the
   paper's 1,347 on 24 sessions. The rat must stay below 3 cm/s through an
   event, by `compute_speed`'s default (0.1 s smoothing of the head LED). In the

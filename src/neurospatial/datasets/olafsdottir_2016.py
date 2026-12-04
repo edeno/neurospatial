@@ -328,10 +328,11 @@ WORKED_RESULT: dict[str, Any] = {
         ),
         "differs": (
             "the paper's own line-fit code, ported and run with the Methods' "
-            "shuffle on 150 of these events, judges 91 replay where the preset "
-            "judges 93 (88 by both): the gap to the paper is not in the line fit "
-            "or the decoder. The candidates' CA1 ripple power is 10.6 times that "
-            "of the rest outside them, so they are ripple-like events"
+            "shuffle on 30 of these events, judged 21 replay where the preset "
+            "as then packaged judged 21 (20 by both): the gap to the paper is "
+            "not in the line fit or the decoder. The candidates' CA1 ripple "
+            "power is 10.6 times that of the rest outside them, so they are "
+            "ripple-like events"
         ),
     },
     "why": (
@@ -378,9 +379,11 @@ AWAKE_RESULT: dict[str, Any] = {
         "among them is inferred from the rat IDs, and the paper's own exclusion "
         "of R2336's day 4 cannot be applied",
         "the threshold: the paper calls replay a score above the 97.5th "
-        "percentile of 100 shuffles, at most 2 as high; OLAFSDOTTIR_2017 takes "
-        "p = (k + 1) / (n + 1) < 0.025, at most 1. By the paper's rule 127 of "
-        "372 (34.1%) are replay: engaged 24 of 73, disengaged 103 of 299",
+        "percentile of 100 shuffles, at most 2 as high. The runs recorded here "
+        "judged with OLAFSDOTTIR_2017 as it then was, p = (k + 1) / (n + 1) < "
+        "0.025, at most 1; the preset now counts k / n < 0.025, the paper's "
+        "rule. By that rule 127 of 372 (34.1%) are replay: engaged 24 of 73, "
+        "disengaged 103 of 299",
         "the corner stops: the paper gives no distance from a corner; here "
         "within 20 cm along the track until 40 cm away, chosen on the default "
         "day's slow samples before any candidate was detected. Of the samples "
