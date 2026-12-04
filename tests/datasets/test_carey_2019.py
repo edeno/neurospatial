@@ -75,11 +75,11 @@ MIN_ACTIVE_CELLS, MIN_ROWS = 4, 10
 MAX_JUMP_CM, N_EDGES = 40.0, 112
 #: The worked result: sequences left and right on our candidates and the
 #: paper's; events a sequence overlaps, on one side or the other only; and
-#: each null's range and 95th percentile.
+#: each null's range, median and 95th percentile.
 OURS_SEQUENCES, PAPER_SEQUENCES = (11, 29), (14, 33)
 OURS_EVENTS = (63, 11, 29)
-FITTED_RANGE, FITTED_P95 = (25, 64), 60.2
-MOVED_RANGE, MOVED_P95 = (2, 10), 10.0
+FITTED_RANGE, FITTED_MEDIAN, FITTED_P95 = (25, 64), 41.0, 60.2
+MOVED_RANGE, MOVED_MEDIAN, MOVED_P95 = (2, 10), 6.0, 10.0
 #: The first null's median left share, beside the observed 11 of 40.
 FITTED_LEFT_SHARE = 0.38
 #: The same two nulls on the paper's candidates: their 95th percentiles.
@@ -677,10 +677,16 @@ def _sequences_in(model, summed, smoothed, centres) -> np.ndarray:
     return np.vstack(found)
 
 
-def _scan(model, trains) -> np.ndarray:
-    """Sequences of one side over the whole session, from its first spike."""
+def _scan(model, trains, grid_origin=None) -> np.ndarray:
+    """Sequences of one side over the whole session, from its first spike.
+
+    With ``grid_origin`` (s), the 5 ms grid instead starts at the last
+    ``grid_origin + k * STEP`` at or before the first spike.
+    """
     chosen = [trains[unit] for unit in model[1]]
     start = min(train[0] for train in chosen if train.size)
+    if grid_origin is not None:
+        start = grid_origin + STEP * np.floor((start - grid_origin) / STEP)
     stop = max(train[-1] for train in chosen if train.size) + STEP
     return _sequences_in(model, *_summed_counts(chosen, start, stop))
 
@@ -694,17 +700,18 @@ def _eligible(sequences, events) -> np.ndarray:
     return sequences[meets(sequences, events) & lasting]
 
 
-def _judged(rec, events, *, fit_on=None, decode=None):
+def _judged(rec, events, *, fit_on=None, decode=None, grid_origin=None):
     """Sequences of each side in ``events``, and what the old event count gives.
 
-    The rate maps come from ``fit_on`` spikes and the decoding from ``decode``.
+    The rate maps come from ``fit_on`` spikes and the decoding from ``decode``,
+    on a 5 ms grid from each side's first spike or aligned to ``grid_origin``.
     The last step of getEligibleSequences.m takes from each side what overlaps
     the other side's eligible sequences.
     """
     fit_on = rec.spike_times if fit_on is None else fit_on
     decode = rec.spike_times if decode is None else decode
     left, right = (
-        _eligible(_scan(_rates_on_side(rec, side, fit_on), decode), events)
+        _eligible(_scan(_rates_on_side(rec, side, fit_on), decode, grid_origin), events)
         for side in ("left", "right")
     )
     hit_left, hit_right = meets(events, left), meets(events, right)
@@ -1120,8 +1127,8 @@ def test_worked_result_sequences_in_the_candidates(rec, detected):
 
     The criterion asks the count to exceed the 95th percentile of both nulls.
     It is not met: the count is below the first null's 95th percentile and
-    above the second's. This test pins the counts and percentiles; it does not
-    assert that the criterion passes.
+    above the second's. This test pins the counts, medians and
+    percentiles; it does not assert that the criterion passes.
 
     The count is of sequences left after the code's order: overlap with a
     candidate, at least 50 ms, then removal against the other side. Null A
@@ -1148,6 +1155,12 @@ def test_worked_result_sequences_in_the_candidates(rec, detected):
     assert round(float(np.percentile(fitted, 95)), 2) == FITTED_P95
     assert round(float(np.percentile(moved, 95)), 2) == MOVED_P95
     assert round(float(np.median(shares)), 2) == FITTED_LEFT_SHARE
+    assert (float(np.median(fitted)), float(np.median(moved))) == (
+        FITTED_MEDIAN,
+        MOVED_MEDIAN,
+    )
+    for median in (FITTED_MEDIAN, MOVED_MEDIAN):
+        assert f"median {median:g}," in record["criterion"]
 
 
 @pytest.mark.realdata
@@ -1196,6 +1209,27 @@ def test_planted_recall(rec, detected):
         )
         for arm in PLANTED
     } == PLANTED
+
+
+@pytest.mark.realdata
+def test_the_codes_grid_phase_on_r064_2015_04_23():
+    """About 1 minute: R064-2015-04-23's sequences with the 5 ms grid from 0 s.
+
+    LoadSpikes.m reads this session's 64-bit spike files as 32-bit, which adds
+    a spike at 0 s before each and so starts the code's grid at 0 s. The route
+    starts it at each side's first spike, as for every session; this measures
+    what the code's phase would change.
+    """
+    session = "R064-2015-04-23"
+    rec = load("carey_2019", session=session)
+    events = _intervals_of(_paper_candidates(session))
+    record = carey_2019.ACROSS_SESSIONS["grid_phase_R064_2015_04_23"]
+    for grid_origin, field in (
+        (None, "sequences_left_right"),
+        (0.0, "with_the_codes_grid_from_0_s"),
+    ):
+        seen = _judged(rec, events, grid_origin=grid_origin)
+        assert (seen["left"], seen["right"]) == record[field]
 
 
 @pytest.mark.realdata

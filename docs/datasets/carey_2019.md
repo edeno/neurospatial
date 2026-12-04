@@ -270,7 +270,11 @@ and a test pins the observed ones. They were measured again when the rate maps c
 to smooth counts and occupancy apart and R044's attached time to follow `TSDtoIV.m`.
 Before that they were 3,661 in all, z = -2.76, and 17 of 20 null draws reached the
 observed difference; the reading below did not change. R042's bins lie up to 4.0 bins
-from the code's (see the analysis choices).
+from the code's (see the analysis choices). On R064-2015-04-23 the 5 ms grid starts at
+each side's first spike. The code's starts at 0 s, because `LoadSpikes.m` reads that
+session's 48 64-bit spike files as 32-bit and adds a spike at 0 s before each; that
+misread is not copied here. With the code's phase the session gives 133 left and 192
+right sequences instead of 132 and 186.
 
 | | R042 | R044 | R050 | R064 |
 | --- | --- | --- | --- | --- |

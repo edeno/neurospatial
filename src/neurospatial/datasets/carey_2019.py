@@ -227,8 +227,9 @@ WORKED_RESULT: dict[str, Any] = {
         "first: rate maps fitted on spikes with each unit shifted by its own "
         "offset within the task give 25 to 64 sequences, median 41, 95th "
         "percentile 60.2. They exceed the second: decoded spikes all shifted by "
-        "one offset over the recording give 2 to 10, 95th percentile 10.0. The "
-        "criterion was fixed for events before any decode, and moved to sequences "
+        "one offset over the recording give 2 to 10, median 6, 95th percentile "
+        "10.0. The criterion was fixed for events before any decode, and moved to "
+        "sequences "
         "before this count was seen, to follow the paper's code; the event "
         "counts of an earlier route at 4 cm/s had been seen. The spike density "
         "was added later, written down before it ran, after the count without "
@@ -332,7 +333,11 @@ ACROSS_SESSIONS: dict[str, Any] = {
         "CAREY_2019 sequences left after the order of the paper's code, in its 19 "
         "sessions, on its own candidates, with its identity-shuffle filter not "
         "applied. R042's drawn points are unevenly spaced, so its bins lie up to "
-        "4.0 bins from the code's, which follow the points' index"
+        "4.0 bins from the code's, which follow the points' index. On "
+        "R064-2015-04-23 the 5 ms grid starts at each side's first spike; the "
+        "code's starts at 0 s, because LoadSpikes.m reads that session's 48 "
+        "64-bit spike files as 32-bit and adds a spike at 0 s before each. That "
+        "misread is not copied here; grid_phase_R064_2015_04_23 gives its effect"
     ),
     "sequences_per_rat": {"R042": 1271, "R044": 105, "R050": 441, "R064": 2040},
     "paper_per_rat": {"R042": 1257, "R044": 95, "R050": 429, "R064": 1999},
@@ -344,6 +349,10 @@ ACROSS_SESSIONS: dict[str, Any] = {
     "r_with_left_trials": -0.62,
     "paper_r_with_behavior": -0.54,
     "left_share_follows_kept_units_r": 0.87,
+    "grid_phase_R064_2015_04_23": {
+        "sequences_left_right": (132, 186),
+        "with_the_codes_grid_from_0_s": (133, 192),
+    },
     "null_own_offsets": {
         "draws": 20,
         "seed": 2026,
