@@ -1346,28 +1346,6 @@ PRE_REGISTERED_TRAJECTORY_2017 = {
     "engaged": (19, 24, 63),
     "disengaged": (78, 94, 262),
 }
-#: Pooled over the days, per section: (congruent, events, chance, share of
-#: resamples above chance), and the share of resampled differences above 0.
-#: Decoded jointly (the comparison with the paper), each direction normalized
-#: apart (the decode fixed before the run), and that decode as first run.
-MEASURED_CONGRUENCE_JOINT_2017 = {
-    "engaged": (165, 273, 0.4894, 1.0),
-    "disengaged": (578, 963, 0.513, 1.0),
-    "difference": 0.5533,
-}
-MEASURED_CONGRUENCE_SEPARATE_2017 = {
-    "engaged": (111, 273, 0.4991, 0.0006),
-    "disengaged": (509, 963, 0.4814, 0.9979),
-    "difference": 0.0001,
-}
-PRE_REGISTERED_CONGRUENCE_2017 = {
-    "engaged": (122, 282, 0.5045, 0.0085),
-    "disengaged": (519, 994, 0.4818, 0.9934),
-    "difference": 0.0047,
-}
-#: On the default day's runs: (bins naming the running direction, bins with
-#: spikes), each direction normalized apart and both decoded jointly.
-DIRECTION_READ_2017 = ((1333, 2561), (1977, 2561))
 #: Pooled over the days, per analysis: candidates as detected, and with a
 #: sample of unknown speed counted as slow.
 MEASURED_UNKNOWN_SPEED_2017 = {"arm": (1236, 2213), "trajectory": (372, 613)}
@@ -1486,9 +1464,8 @@ def test_2017_congruence_decoded_jointly(days_2017):
     six arms' summed probabilities compare as the Methods compare them.
     """
     measured = _congruence(days_2017, "arm_joint")
-    assert measured == MEASURED_CONGRUENCE_JOINT_2017
     record = olafsdottir_2016.AWAKE_CONTENT
-    assert record["decoded_jointly"] == _as_record(measured)
+    assert _as_record(measured) == record["decoded_jointly"]
     met = measured["engaged"][3] > 0.975 and measured["difference"] > 0.975
     assert met is record["met"]
 
@@ -1501,11 +1478,9 @@ def test_2017_congruence_pre_registered_separately_normalized(days_2017):
     """
     record = olafsdottir_2016.AWAKE_CONTENT
     measured = _congruence(days_2017, "arm_separate")
-    assert measured == MEASURED_CONGRUENCE_SEPARATE_2017
-    assert record["pre_registered_separately_normalized"] == _as_record(measured)
+    assert _as_record(measured) == record["pre_registered_separately_normalized"]
     first = _congruence(_pre_registered(days_2017), "arm_separate")
-    assert first == PRE_REGISTERED_CONGRUENCE_2017
-    assert record["pre_registered_run"] == _as_record(first)
+    assert _as_record(first) == record["pre_registered_run"]
 
 
 @pytest.mark.realdata
@@ -1545,6 +1520,5 @@ def test_separate_decodes_cannot_tell_the_running_direction(rec):
     maps = _rate_maps(rec, cells, RUN_SPEED_2017)
     separate = _direction_read_while_running(rec, cells, maps, jointly=False)
     joint = _direction_read_while_running(rec, cells, maps, jointly=True)
-    assert (separate, joint) == DIRECTION_READ_2017
     recorded = olafsdottir_2016.AWAKE_CONTENT["direction_while_running"]
-    assert (recorded["separately"], recorded["jointly"]) == DIRECTION_READ_2017
+    assert (separate, joint) == (recorded["separately"], recorded["jointly"])

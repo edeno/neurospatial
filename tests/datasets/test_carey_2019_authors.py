@@ -24,9 +24,6 @@ from neurospatial.datasets import carey_2019, load
 from neurospatial.datasets._fetch import cache_root
 
 REFERENCE = Path(__file__).parents[1] / "data" / "carey_2019"
-#: Supplementary Fig. 6 of the paper: sequences per rat, and the total in the Fig. 4 legend.
-PAPER_PER_RAT = {"R042": 1257, "R044": 95, "R050": 429, "R064": 1999}
-PAPER_TOTAL = 3780
 #: The authors' code in Octave, shuffles off (the identity-shuffle filter
 #: removes nothing: see scripts/reproductions/carey_2019/README.md).
 AUTHORS_PER_RAT = {"R042": 1210, "R044": 91, "R050": 393, "R064": 1963}
@@ -126,8 +123,9 @@ def test_the_port_reproduces_the_authors_run_on_all_paper_sessions():
         counts = _check_session(session, ref)
         per_rat[session[:4]] += counts["left"] + counts["right"]
     assert dict(per_rat) == AUTHORS_PER_RAT
+    paper = carey_2019.ACROSS_SESSIONS["paper_per_rat"]  # Supplementary Fig. 6
     for rat, n in per_rat.items():
-        assert 0.90 * PAPER_PER_RAT[rat] <= n <= PAPER_PER_RAT[rat]
+        assert 0.90 * paper[rat] <= n <= paper[rat]
 
 
 def _against_authors():
