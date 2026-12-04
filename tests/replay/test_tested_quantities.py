@@ -542,6 +542,7 @@ class TestWidloskiFoster2025:
             "reference",
             "nulls",
             "n_shuffles",
+            "p_ties",
             "p_comparison",
             "tested_quantities",
             "decoding",
