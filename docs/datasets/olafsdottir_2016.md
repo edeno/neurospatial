@@ -157,7 +157,7 @@ Neo's `axonarawio.py` (BSD-3).
 | `analysis_epochs` | the runs | |
 | `min_speed_2017` | 10 cm/s | the 2017 paper's rate maps leave out slower periods |
 | `immobile_speed` | 3 cm/s | the 2017 paper's replay events stay below it |
-| `lab_speed` | cm/s at each track frame | the Barry lab's `postprocess_pos_data` (PythonSpkAnalysis at d51c15a): in each LED, frames reached faster than 2 m/s dropped and the gaps filled linearly, a 0.4 s boxcar, the two LEDs weighted by how often each was found (an LED never found left out). Defined at every frame; the 2017 analysis below takes it for the 3 cm/s rule |
+| `lab_speed` | cm/s at each track frame | the Barry lab's `postprocess_pos_data` (PythonSpkAnalysis at d51c15a): in each LED, frames reached faster than 2 m/s dropped and the gaps filled linearly, a 0.4 s boxcar, the two LEDs weighted by how often each was found (an LED never found left out). Defined at every frame; the 2017 analysis below takes it for every speed rule. The little LED is found in 4% to 25% of track frames and its gaps are filled linearly, so its weight can pull the head position towards a straight line between distant frames |
 | `corner_stop_direction`, `corner_stop_corner` | per corner stop | the run it arrived on, and which corner (1 nearer the start) |
 | `train_epochs`, `test_epochs` | even and odd runs | held-out decoding |
 
@@ -242,25 +242,33 @@ The route, on `R2336-2015-11-01`:
   at 1 kHz: 1,118 events. CA1 ripple power (150 to 250 Hz, wire T9.1) is 10.6
   times higher inside them than in the rest outside them.
 - **Judged** with `OLAFSDOTTIR_2016` as packaged: each event decoded in 10 ms bins
-  with the outbound and the inbound maps, each tested against 100 rotations of the
-  place cells' maps, the smaller p kept, replay at p < 0.2.
+  from its start to its last ms with the outbound and the inbound maps, each
+  tested against 100 rotations of the place cells' maps, the smaller p kept,
+  replay at p = k / n < 0.2. The preset runs the line fit of the paper's
+  Supplementary Software (`lineTraj_decode.m`, `decode_calcPosterior.m`): speeds
+  from 1 m/s (the Methods say 2), nothing beyond the track, lines on the track
+  for at least a third of the time bins, time bins without spikes set to 0.
 
-**681 of 1,118 (60.9%) are judged replay, so the criterion is not met.** The gap
-is not in neurospatial's line fit: the paper's own Supplementary Software
-(`decode_calcPosterior.m`, `lineTraj_decode.m`), ported to a test and run with the
-Methods' shuffle on 30 of these events, judged 21 replay where the preset, as then
-packaged, judged 21, 20 by both. Given Davidson's median beyond the track instead
-of its zeros, as the preset then did, the port agreed with the preset on one more
-event; its 1 m/s speed floor (the Methods say 2), its rule that a line lie on the
-track for a third of the event, and its division by the time bins with spikes
-left the counts unchanged. `OLAFSDOTTIR_2016` now follows the code in all four. What
+**688 of 1,118 (61.5%) are judged replay, so the criterion is not met.** The
+run fixed beforehand judged with the preset as then packaged (the line fit of
+Davidson et al.: speeds from 2 m/s, the median band mass beyond the track, time
+bins without spikes kept) and counted spikes to one ms before each event's end:
+681 (60.9%), also not met. The change to the paper's code was decided after that
+result was seen; both are pinned.
+
+The gap is not in neurospatial's line fit: the paper's code, ported to a test and
+run with the Methods' shuffle (rotations of 1 to n_bins - 1 bins) on 30 of these
+events, judges 21 replay where the preset judges 20, all 20 by both. Given
+Davidson's median beyond the track instead of its zeros, the port calls one more
+of the 30 replay; its 1 m/s floor, its third-of-the-event rule and its division
+by the time bins with spikes change none of them. What
 these files cannot settle is which events and cells the paper judged: it gives no
 share or candidate count per session (1,118 here against its mean of 398), its
 interneuron cut is unstated, and this day holds 56 CA1 units where Supplementary
 Table 1 lists 71 or 48 place cells for R2336.
 
-The tests `test_worked_result_share_of_candidates_judged_replay` and
-`test_the_papers_code_against_the_preset` in
+The tests `test_worked_result_share_of_candidates_judged_replay`,
+`test_worked_result_as_first_run` and `test_the_papers_code_against_the_preset` in
 `tests/datasets/test_olafsdottir_2016.py` pin these numbers.
 
 ## Awake replay at the corners (2017 paper)
@@ -283,7 +291,7 @@ the deposit's days.
 The loader gives what the analysis needs. `rec.epochs["corner_stops"]` holds
 each stay at a corner, from arriving within 20 cm of it (along the track) to
 the last sample that near before the rat is 40 cm away. The paper gives no
-distance. Of the samples below 3 cm/s within 40 cm of a corner, 87% are within
+distance. Of the samples below 3 cm/s (session speed) within 40 cm of a corner, 87% are within
 20 cm of it on the default day and 73% on `R2192-2014-09-17`
 (`scripts/reproductions/olafsdottir_2016/corner_stops.py`).
 `rec.params["corner_stop_direction"]` gives the run each stop arrived on. The
@@ -341,14 +349,14 @@ engaged = run_method(
 
 Fixed in writing before any candidate event on a track was detected or judged
 (the constants above `SEED_2017` in `tests/datasets/test_olafsdottir_2016.py`),
-then corrected in two places after the first run's results were seen (below):
+then corrected in four places after earlier results were seen (below):
 
 - **Which days.** The paper's rule: a session enters if the median error of
   decoding the running rat in 500 ms bins is at most 30 cm. Here the place
   cells' outbound and inbound maps over all runs decode each run with its own
   direction's maps; the error is the distance along the track from the most
   probable bin to the rat, in bins where it runs faster than 10 cm/s. All 10
-  days pass, at 5.2 to 22.7 cm. (`R2192-2014-10-01` entered after the first
+  days pass, at 5.1 to 20.5 cm. (`R2192-2014-10-01` entered after the first
   run, once the reader kept the spikes before its zero-filled file: the rule
   was every day the deposit's files can be read for, so the analysis did not
   change.)
@@ -361,14 +369,18 @@ then corrected in two places after the first run's results were seen (below):
   either direction. Interneurons, "narrow waveforms and high firing rates" in the
   paper, are a mean track rate above 5 Hz, our choice, as in the 2016 result.
   24 to 65 place cells a day.
+- **Speed**, for the maps' 10 cm/s, the decoding error's running bins and the
+  events' 3 cm/s: `rec.params["lab_speed"]`, the Barry lab's own position code
+  (see Analysis choices).
 - **Candidates**: `literature_methods.olafsdottir_2017` on the track trial at
   1 kHz (place-cell multi-unit activity smoothed by 5 ms, above its mean by 3 SD,
-  bounded at the mean, at least 40 ms, the rat below 3 cm/s throughout, by the
-  session's speed), kept when wholly inside one engaged or disengaged section.
+  bounded at the mean, at least 40 ms, the rat below 3 cm/s throughout), kept
+  when wholly inside one engaged or disengaged section.
   `analysis="trajectory"` adds the paper's 15% and more than 5 place cells.
 - **Trajectory events judged** by `OLAFSDOTTIR_2017` as packaged: each
   direction's posterior in 10 ms bins scored, the direction with the higher
-  score kept with its own p, replay at p < 0.025.
+  score kept with its own p, replay at p = k / n < 0.025, k the shuffles of 100
+  scoring at least as high.
 - **Reactivation events** decoded from their summed spikes with both
   directions' maps in one posterior (`neurospatial.decoding.decode_jointly`);
   the arm of the six (three arms, two directions) with the most posterior is
@@ -383,9 +395,9 @@ then corrected in two places after the first run's results were seen (below):
   than chance and than disengaged ones, each by the paper's bootstrap (more
   than 97.5% of 10,000 resamples).
 
-**Corrected after the first run.** Both corrections came after its results
-were seen; the first run's results are kept below and pinned beside the
-corrected ones.
+**Corrected after earlier results were seen.** Each correction came after the
+results before it were seen; every earlier result is kept below and pinned
+beside the latest.
 
 - *Place fields.* The first run took fields of 20 cm (10 bins), the 2016
   paper's length, though the rule written beforehand says the 2017 paper's 20
@@ -401,67 +413,89 @@ corrected ones.
   (Pc + Pi) with Pc and Pi the probability on the congruent and incongruent
   runs, would be 0 for every event if each direction summed to 1. So the two
   directions share one scale, as in `decode_jointly`.
+- *The count of shuffles.* The runs above judged with `OLAFSDOTTIR_2017` as
+  then packaged, p = (k + 1) / (n + 1) < 0.025, which allows 1 shuffle as high.
+  The paper calls replay a score above the 97.5th percentile of its 100
+  shuffles, which allows 2; the preset now counts p = k / n (decided
+  2026-12-04, after the 40 cm run was seen).
+- *The speed.* The runs above took the session speed (`compute_speed`'s
+  defaults), which is unknown wherever the big LED is not found, and
+  `ripple_detection` leaves out an event with any sample of unknown speed.
+  After an audit, the maintainer decided (2026-12-04, after the readings above
+  were seen) that every speed comes from the Barry lab's position code, as the
+  paper's lab computes it: `rec.params["lab_speed"]`.
 
 ### Results
 
-**Criterion A is not met: 99 of 372 trajectory events (26.6%) are judged
-replay**, 1.5 points below 28.1% to 48.1%. The first run, with 20 cm fields,
-met it: 97 of 325 (29.8%).
+**Criterion A is met, but only by a reading chosen after three others were
+seen, so it is not counted as reproduced: 218 of 563 trajectory events (38.7%)
+are judged replay at the lab's speed**, inside 28.1% to 48.1%. The readings, in
+the order they were made:
+
+1. the run fixed beforehand (20 cm fields, session speed, (k + 1) / (n + 1)):
+   97 of 325 (29.8%), met;
+2. 40 cm fields: 99 of 372 (26.6%), not met;
+3. the paper's count, k / n: 127 of 372 (34.1%), met;
+4. the lab's speed: 218 of 563 (38.7%), met.
 
 | Pooled over 10 days | Engaged | Disengaged | Pooled | Paper |
 | --- | --- | --- | --- | --- |
-| Putative trajectory events | 73 | 299 | 372 | 404, 943, 1,347 |
-| Judged replay by `OLAFSDOTTIR_2017` | 21 (28.8%) | 78 (26.1%) | 99 (26.6%) | 36.88%, 38.60%, 38.1% |
-| By the paper's rule, at most 2 of 100 shuffles as high | 24 (32.9%) | 103 (34.4%) | 127 (34.1%) | |
-| First run (20 cm fields): putative | 63 | 262 | 325 | |
-| First run: judged replay by `OLAFSDOTTIR_2017` | 19 (30.2%) | 78 (29.8%) | 97 (29.8%) | |
-| First run: by the paper's rule | 24 (38.1%) | 94 (35.9%) | 118 (36.3%) | |
+| Lab's speed: putative trajectory events | 151 | 412 | 563 | 404, 943, 1,347 |
+| Lab's speed: judged replay by `OLAFSDOTTIR_2017` | 65 (43.0%) | 153 (37.1%) | 218 (38.7%) | 36.88%, 38.60%, 38.1% |
+| Lab's speed, counted as (k + 1) / (n + 1) | 59 (39.1%) | 134 (32.5%) | 193 (34.3%) | |
+| Session speed: putative | 73 | 299 | 372 | |
+| Session speed: k / n | 24 (32.9%) | 103 (34.4%) | 127 (34.1%) | |
+| Session speed: (k + 1) / (n + 1) | 21 (28.8%) | 78 (26.1%) | 99 (26.6%) | |
+| First run (20 cm fields, session speed): putative | 63 | 262 | 325 | |
+| First run: k / n | 24 (38.1%) | 94 (35.9%) | 118 (36.3%) | |
+| First run: (k + 1) / (n + 1) | 19 (30.2%) | 78 (29.8%) | 97 (29.8%) | |
 
-As in the paper, the engaged and disengaged shares are close. Two differences
-from the paper are measured here:
+The pooled share is now close to the paper's, but engaged events are replay more
+often than disengaged ones here (43.0% against 37.1%), where the paper found
+them alike. Two things to know about these numbers:
 
-- **The threshold.** The paper calls an event replay when its score exceeds the
-  97.5th percentile of its 100 shuffles, which allows 2 shuffles as high. These
-  runs judged with `OLAFSDOTTIR_2017` as it then was, p = (k + 1) / (n + 1) <
-  0.025, which allows 1; the preset now counts p = k / n < 0.025, the paper's
-  rule. That rule calls 28 more events replay, 34.1% of the 372, inside the
-  band.
-- **Fewer events.** 372 putative trajectory events on 10 days, against the
-  paper's 1,347 on 24 sessions. The rat must stay below 3 cm/s through an
-  event, by `compute_speed`'s default (0.1 s smoothing of the head LED). In the
-  default day's corner stops the speed is unknown in 19.0% of the samples,
-  where the big LED is not found at or next to them, and below 3 cm/s in 13.1%
-  of the others, since the head moves while the rat eats. `ripple_detection`
-  leaves out an event with any sample of unknown speed. Counting those samples
-  as slow, the detector finds 613 trajectory candidates on the 10 days instead
-  of 372: the rule removes 241 (and 977 of 2,213 reactivation candidates). The paper does
-  not say how it estimated speed or what it did where the rat was not tracked.
+- **Fewer events.** 563 putative trajectory events on 10 days, against the
+  paper's 1,347 on 24 sessions. At the session speed there were 372: in the
+  default day's corner stops that speed is unknown in 19.0% of the samples,
+  where the big LED is not found at or next to them, and `ripple_detection`
+  leaves out an event with any sample of unknown speed (counting those samples
+  as slow gives 613 trajectory and 2,213 reactivation candidates instead of
+  372 and 1,236). The lab's speed is known at every frame, so it leaves none
+  out (563 and 1,757).
+- **The lab's head position.** The lab's code weights the little LED by the
+  share of frames it was found in (4% to 25% on the track) and fills its gaps
+  linearly, so it can pull the head position, and the speed, towards a straight
+  line between distant frames. The analysis follows the code.
 
-**Criterion B is not met.** With both directions decoded on one scale, as the
-Methods do:
+**Criterion B is met by the same late reading, so it is not counted as
+reproduced either.** With both directions decoded on one scale, as the Methods
+do, at the lab's speed:
 
 | Reactivation events, pooled | Engaged | Disengaged |
 | --- | --- | --- |
-| Congruent | 165 of 273 (60.4%) | 578 of 963 (60.0%) |
-| Cell-ID shuffle chance | 48.9% | 51.3% |
+| Congruent | 314 of 506 (62.1%) | 710 of 1,251 (56.8%) |
+| Cell-ID shuffle chance | 47.4% | 50.4% |
 | Resamples above chance | 100% | 100% |
 | The paper | 62.26% | 52.19% |
 
-The engaged share is close to the paper's, but disengaged events are as
-congruent (55.3% of resampled engaged-minus-disengaged differences above 0),
-where the paper found no bias.
+Engaged events are more congruent than disengaged ones in 97.8% of resampled
+differences, just over the 97.5% asked. At the session speed the same decode
+gave 165 of 273 engaged (60.4%, chance 48.9%) and 578 of 963 disengaged (60.0%,
+chance 51.3%), with engaged above disengaged in 55.3% of resamples: not met.
 
 The first run's decode, each direction normalized apart, gives engaged
 reactivations congruent in 111 of 273 (40.7%) against a chance of 49.9%
 (0.06% of resamples above chance), and disengaged ones in 509 of 963 (52.9%,
-chance 48.1%). With 20 cm fields, as first run, it gave 122 of 282 (43.3%,
-chance 50.5%) and 519 of 994 (52.2%, chance 48.2%). That decode cannot tell
-the directions apart: on the default day's runs, its arm of six names the
-direction the rat is running in 1,333 of 2,561 bins of 500 ms with spikes
-(52.1%, near a coin's rate); the joint decode names it in 1,977 (77.2%).
+chance 48.1%), at the session speed with 40 cm fields. With 20 cm fields, as
+first run, it gave 122 of 282 (43.3%, chance 50.5%) and 519 of 994 (52.2%,
+chance 48.2%). That decode cannot tell the directions apart: on the default
+day's runs, with the lab's speed, its arm of six names the direction the rat is
+running in 1,354 of 2,561 bins of 500 ms with spikes (52.9%, near a coin's
+rate); the joint decode names it in 1,963 (76.7%). With the session speed the
+counts were 1,333 and 1,977.
 
-The 2017 tests load the 10 days, run both the corrected and the first
-analysis, and take about 10 minutes.
+The 2017 tests load the 10 days, run the analysis at the lab's speed, at the
+session speed and as first run, and take about 15 minutes.
 
 `test_2017_every_day_enters_by_its_decoding_error`,
 `test_2017_worked_result_share_of_trajectory_events_judged_replay`,
@@ -472,7 +506,8 @@ analysis, and take about 10 minutes.
 `tests/datasets/test_olafsdottir_2016.py` pin these numbers;
 `olafsdottir_2016.AWAKE_RESULT` and `AWAKE_CONTENT` record them.
 `scripts/reproductions/olafsdottir_2016/corner_stops.py` measures the corner
-stops' speeds and directions.
+stops' speeds and directions with the session speed, on which the 20 cm corner
+zone was chosen before any candidate was detected; it is left on that speed.
 
 ## Cite
 
