@@ -294,6 +294,35 @@ def test_unit_lists_that_do_not_partition_the_units_are_refused(
         _load(_write(tmp_path / "bad.nel", obj, dill))
 
 
+def test_a_file_of_another_session_names_the_sessions_it_holds(
+    tmp_path, nelpy_and_dill
+):
+    """The refusal reads the file's ``data``, not a ``ratdays`` key it may lack."""
+    classes, dill = nelpy_and_dill
+    obj = _session_object(classes)
+    obj.data = {"Rat2": {"Day3": obj.data["Rat1"]["Day1"]}}
+    del obj.ratdays
+    with pytest.raises(
+        ValueError,
+        match=r"expected one session Rat1/Day1; the file's 'data' holds "
+        r"\{'Rat2': \['Day3'\]\}",
+    ):
+        _load(_write(tmp_path / "other.nel", obj, dill))
+
+
+def test_the_times_evidence_uses_the_sessions_own_stated_rate(written):
+    """A session row's own ``stated`` block replaces the dataset's in the evidence."""
+    path, _, _ = written
+    registry = _registry()
+    registry["sessions"][0]["stated"] = {
+        "sampling_rate": {"value": 25.0, "basis": "inferred", "source": "row"}
+    }
+    entry = _read(registry, "pfeiffer_2013.json")[0]
+    rec = pfeiffer_2013.load_session(entry, path)
+    (times,) = [c for c in rec.conversions if c.text.startswith("times, spike_times")]
+    assert "a median 40.0 ms apart" in times.evidence
+
+
 def test_significant_ids_beyond_the_windows_are_refused(tmp_path, nelpy_and_dill):
     classes, dill = nelpy_and_dill
     obj = _session_object(classes, significant=(1, 3))  # 1-based would reach 3
