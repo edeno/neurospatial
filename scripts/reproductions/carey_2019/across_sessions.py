@@ -25,9 +25,10 @@ Run::
 
     PYTHONPATH=src MPLBACKEND=Agg python scripts/reproductions/carey_2019/across_sessions.py OUT [--null] [--jobs 3]
 
-Observed: about 4 minutes on one process. With ``--null``, 380 more decodes:
-about 25 minutes on 3 processes, about 4 GB each. Each session and draw is
-written to ``OUT`` as JSON and is not run again, so a stopped run resumes. The
+Observed: about 4 minutes on one process. With ``--null``, 380 more decodes,
+one job per session that loads it once and loops over its 20 draws: about 25
+minutes on 3 processes, about 4 GB each. Each session and draw is written to
+``OUT`` as JSON and is not run again, so a stopped run resumes. The
 observed numbers are also checked by
 ``tests/datasets/test_carey_2019.py::test_the_left_share_over_the_papers_sessions``.
 """
@@ -68,28 +69,39 @@ def observed(session: str) -> dict[str, Any]:
     }
 
 
-def null(session: str, draw: int) -> dict[str, Any]:
-    """One draw of the own-offset null: maps fitted on shifted spikes."""
+def null(session: str, out: Path) -> None:
+    """Every draw of the own-offset null on one session, maps fitted on shifted spikes.
+
+    The session is loaded once; each draw not yet in ``out`` is written there.
+    """
     from neurospatial.datasets import load
 
+    paths = {draw: out / f"null_{session}_{draw}.json" for draw in range(route.N_NULL)}
+    if all(path.exists() for path in paths.values()):
+        return
     rec = load("carey_2019", session)
     events = route._intervals_of(route._paper_candidates(session))
-    seen = route._judged(rec, events, fit_on=route._own_offsets(rec, draw))
-    return {
-        "session": session,
-        "draw": draw,
-        "left": seen["left"],
-        "right": seen["right"],
-    }
+    for draw, path in paths.items():
+        if path.exists():
+            continue
+        seen = route._judged(rec, events, fit_on=route._own_offsets(rec, draw))
+        row = {
+            "session": session,
+            "draw": draw,
+            "left": seen["left"],
+            "right": seen["right"],
+        }
+        path.write_text(json.dumps(row))
 
 
-def _run(job: tuple[str, str, int], out: Path) -> None:
-    kind, session, draw = job
-    path = out / f"{kind}_{session}_{draw}.json"
-    if path.exists():
+def _run(job: tuple[str, str], out: Path) -> None:
+    kind, session = job
+    if kind == "null":
+        null(session, out)
         return
-    row = observed(session) if kind == "observed" else null(session, draw)
-    path.write_text(json.dumps(row))
+    path = out / f"observed_{session}_0.json"
+    if not path.exists():
+        path.write_text(json.dumps(observed(session)))
 
 
 def label_permutation(shares, food) -> dict[str, float]:
@@ -205,9 +217,9 @@ def main() -> None:
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     sessions = sorted(carey_2019.PAPER_SESSIONS)
-    jobs = [("observed", s, 0) for s in sessions]
+    jobs = [("observed", s) for s in sessions]
     if args.null:
-        jobs += [("null", s, d) for d in range(route.N_NULL) for s in sessions]
+        jobs += [("null", s) for s in sessions]
     with ProcessPoolExecutor(args.jobs) as pool:
         list(pool.map(_run, jobs, [args.out] * len(jobs)))
     print(json.dumps(summarize(args.out, sessions, args.null), indent=1))
