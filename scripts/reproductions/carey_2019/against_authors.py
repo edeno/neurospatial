@@ -12,8 +12,8 @@ counts and decoded rows are the code's; only the decoder and segmenter differ:
   the bin-1 tie is gone;
 - ``neurospatial``: ``decode_position`` and ``replay_segments``;
 - ``neurospatial_floor``: the same with the decoder's old 1e-10 Hz rate floor,
-  for the record of that change. The floor is set through the decoder's private
-  default, ``_PoissonRates.from_rates(min_rate=...)``.
+  for the record of that change: the rates passed to ``decode_position`` are
+  raised to ``OLD_RATE_FLOOR``, as that floor raised them.
 
 ``sequences OUT``: the eligible sequences of each route in the paper's 19
 sessions on the paper's candidates, one JSON per session and route in ``OUT``
@@ -56,30 +56,18 @@ import carey_authors_route as port
 import test_carey_2019 as route
 
 ROUTES = ("authors", "authors_no_tie", "neurospatial", "neurospatial_floor")
-OLD_FLOOR = 1e-10
 
 
 def route_sequences(session: str, name: str) -> dict[str, list]:
     """The eligible sequences of one route in one session, per side."""
     from neurospatial.datasets import load
     from neurospatial.datasets._fetch import cache_root
-    from neurospatial.decoding import likelihood
 
     rec = load("carey_2019", session=session)
     events = route._intervals_of(route._paper_candidates(session))
-    defaults = likelihood._PoissonRates.from_rates.__func__.__kwdefaults__
-    saved = defaults["min_rate"]
-    if name == "neurospatial_floor":
-        defaults["min_rate"] = OLD_FLOOR
-    try:
-        eligible, _ = port.session_sequences(
-            rec,
-            cache_root() / "carey_2019" / session,
-            events,
-            decoder=name.removesuffix("_floor"),
-        )
-    finally:
-        defaults["min_rate"] = saved
+    eligible, _ = port.session_sequences(
+        rec, cache_root() / "carey_2019" / session, events, decoder=name
+    )
     return {side: eligible[side].tolist() for side in ("left", "right")}
 
 
@@ -189,7 +177,7 @@ def map_rows(session: str) -> dict[str, Any]:
         active = q > 0  # (cells, rows)
         vetoed = active[:, differ] & zero_rate[:, ours_bin[differ]]
         supported = np.isfinite(code.tc).all(axis=0)
-        below += int(np.sum(code.tc[:, supported] < OLD_FLOOR))
+        below += int(np.sum(code.tc[:, supported] < port.OLD_RATE_FLOOR))
         occupied += int(code.tc[:, supported].size)
         result[side] = {
             "decoded_rows": int(decoded.size),
@@ -198,7 +186,7 @@ def map_rows(session: str) -> dict[str, Any]:
             "differ_with_a_zero_rate_active_cell": int(vetoed.any(axis=0).sum()),
             "median_count_of_those_cells": float(np.median(q[:, differ][vetoed])),
             "cell_bin_rates_below_1e-10": round(
-                float(np.mean(code.tc[:, supported] < OLD_FLOOR)), 3
+                float(np.mean(code.tc[:, supported] < port.OLD_RATE_FLOOR)), 3
             ),
         }
     result["cell_bin_rates_below_1e-10"] = round(below / occupied, 3)
