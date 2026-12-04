@@ -17,6 +17,34 @@
   A spike from a neuron whose rate is zero in a bin still rules that bin out
   in practice. Decoded positions change wherever rate maps go below 1e-10 Hz.
   `min_rate=1e-10` restores the old floor in `log_poisson_likelihood`.
+- Float16 rate maps are decoded in float32 and floored at float32's smallest
+  normal number. Before, the floor was rounded to 0 in float16, so a zero
+  rate still took `log(0)`.
+
+### Replay: a method counts shuffles as its paper did
+
+- `ReplayMethod` and `RankOrderMethod` take `p_count` and `p_comparison`.
+  `p_count="k/n"` makes each null's p-value the share of shuffles at least as
+  extreme as the event, as many papers and their code computed it; the default,
+  `"(k+1)/(n+1)"`, counts the event as one draw from the null, as before.
+  `p_comparison="<="` keeps an event whose p-value equals `alpha`; the default
+  is `"<"`, as before. Verdicts, `apply_alpha`, `matched_alpha` and
+  `compare_replay_methods` compare as the method says.
+- Presets whose paper or code states the count now use it, with the quote or
+  file and line in their notes: `p_count="k/n"` for `KARLSSON_FRANK_2009` (and
+  `JADHAV_2016`, `TANG_2017`, `SHIN_2019`), `WU_2017`,
+  `WIKENHEISER_REDISH_2013`, `TIROLE_2022`, `IGATA_2021`, `OLAFSDOTTIR_2017` (and
+  `OLAFSDOTTIR_2016`), `BHATTARAI_2020`, `CHANG_2025` and `LIU_2023`;
+  `p_count="k/n"` with `p_comparison="<="` for `DIBA_BUZSAKI_2007` and
+  `MABOUDI_2018`; `p_comparison="<="` for `WIDLOSKI_FOSTER_2025`. Their p-values
+  change, mostly from 1 / (n + 1) to 0 for an event no shuffle reaches. Verdicts
+  change only where alpha × n is not a whole number or the paper keeps an event
+  at alpha: `OLAFSDOTTIR_2017` (100 shuffles at 0.025) now allows 2 shuffles as
+  high, not 1; `DIBA_BUZSAKI_2007` allows 25 of 500 in the event's tail, not 24;
+  `MABOUDI_2018` allows 50 of 5,000, not 49. Where the sources do not settle the
+  count (a percentile without its definition, or no formula), the notes say so
+  and the preset keeps `(k+1)/(n+1)`. Several of these papers count only
+  shuffles strictly above the event; here a tie counts against it, as before.
 
 ### Replay: one template of a joint decode is read from the joint decode itself
 
@@ -51,6 +79,18 @@
   changed, so every pinned agreement stands. `tests/data/tirole_2022/ours.npz`
   holds the re-judged tables. The segment-detection test of `IGATA_2021` reads its
   shuffles decoded again as shares, as it reads the event.
+- A tested trajectory quantity (`tested_quantities`) on a template of a joint
+  decode reads the template's share as its criterion and `trajectory_metrics`
+  do, in the event and in its shuffles. `mean_peak_probability` was read from
+  the posterior given the template, so its tested value could differ from the
+  same quantity as a criterion; the other testable quantities read positions
+  and were already the same. No preset tests `mean_peak_probability`.
+- `replay_significance` with one environment per template checks the joint
+  decode's `template=` first, so a missing or misspelled template is refused
+  with the decode's template names instead of a bare `KeyError`, and a joint
+  decode without `template=` is no longer told it needs a joint decode. A
+  mapping of environments with no environment for the template is refused with
+  the environments it has.
 - `replay_significance`'s observed score no longer depends on which nulls run:
   it is always read from the joint decode, and decoding again must reproduce it.
 - A bare share is refused: `trajectory_metrics`, `replay_segments`,
@@ -353,9 +393,12 @@
   for the script. The differences come from its sampling and the random
   draws; the recipe's +1 in the p-value changes no verdict at 1,500
   shuffles.
-- `datasets.load` works under pandas 3 with warnings as errors: mat-io's
-  import sets pandas' deprecated `future.infer_string` option, which pandas 3
-  ignores, and its deprecation warning is no longer raised.
+- `datasets.load` works under pandas 3.1 with warnings as errors: pandas 3.1
+  deprecates the `future.infer_string` option that mat-io's import sets, and
+  the guard that restores it no longer raises that deprecation warning. The
+  caller's setting is still restored on every pandas version (pandas 3.0 and
+  3.1 still let it be turned off), so loading a dataset does not turn string
+  inference on.
 
 ### Environment: bin sequences, region subsets and the cost of smoothing
 

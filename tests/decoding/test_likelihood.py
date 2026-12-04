@@ -362,7 +362,7 @@ class TestSparseCounts:
 
 
 class TestFloat32RateFloor:
-    """Float32 rates are floored at float32's smallest normal number."""
+    """Float32 and float16 rates are floored at float32's smallest normal number."""
 
     def test_a_zero_float32_rate_is_floored_at_float32_tiny(self) -> None:
         import math
@@ -378,6 +378,18 @@ class TestFloat32RateFloor:
         # 1e-30 Hz is a normal float32 rate and is decoded as given.
         rate = float(np.float32(1e-30))
         assert ll[0, 1] == pytest.approx(math.log(rate * dt) - rate * dt, rel=1e-6)
+
+    def test_a_zero_float16_rate_is_floored_at_float32_tiny(self) -> None:
+        """Float16 rates are decoded in float32, whose floor float16 cannot hold."""
+        import math
+
+        dt = 0.02
+        rates = np.array([[0.0, 5.0]], dtype=np.float16)
+        ll = log_poisson_likelihood(np.array([[1]]), rates, dt=dt)
+        assert np.isfinite(ll).all()
+        floor = float(np.finfo(np.float32).tiny)
+        assert ll[0, 0] == pytest.approx(math.log(floor * dt) - floor * dt, rel=1e-6)
+        assert ll[0, 1] == pytest.approx(math.log(5.0 * dt) - 5.0 * dt, rel=1e-6)
 
 
 class TestInvalidRates:

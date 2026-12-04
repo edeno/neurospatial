@@ -30,6 +30,8 @@ DEFAULTS: dict[type, dict[str, Any]] = {
         "null_options": {},
         "n_shuffles": 1000,
         "alpha": 0.05,
+        "p_count": "(k+1)/(n+1)",
+        "p_comparison": "<",
         "alternative": "greater",
         "use_absolute": None,
         "tested_quantities": {},
@@ -51,6 +53,8 @@ DEFAULTS: dict[type, dict[str, Any]] = {
         "alternative": "two-sided",
         "n_shuffles": 1000,
         "alpha": 0.05,
+        "p_count": "(k+1)/(n+1)",
+        "p_comparison": "<",
         "min_epoch_events": None,
         "template_choice": None,
     },
@@ -173,6 +177,8 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "diba_buzsaki_2007": (
         RankOrderMethod,
         {
+            "p_count": "k/n",
+            "p_comparison": "<=",
             "spike_statistic": "first",
             "min_peak_rate": 5.0,
             "min_active_fraction": 0.3,
@@ -194,6 +200,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "karlsson_frank_2009": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
             "nulls": ("time_bin_permutation",),
@@ -275,6 +282,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "wu_2017": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "map"},
             "nulls": ("time_bin_permutation",),
@@ -286,6 +294,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "olafsdottir_2017": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "detect_trajectory_radon",
             "score_options": {"band": 30.0, "max_speed": 5000.0, "min_speed": 200.0},
             "nulls": ("place_field_circular",),
@@ -339,6 +348,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "igata_2021": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": None,
             "nulls": ("place_field_circular",),
             "criteria": (("segment_path_length", ">", 20.0, None, False),),
@@ -376,6 +386,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "tirole_2022": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "weighted_correlation",
             "score_options": {"row_normalization": "none"},
             "nulls": ("spike_train_circular", "place_field_circular", "column_cycle"),
@@ -469,6 +480,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "widloski_foster_2025": (
         ReplayMethod,
         {
+            "p_comparison": "<=",
             "score": None,
             "nulls": ("unit_identity",),
             "n_shuffles": 100,
@@ -502,6 +514,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "wikenheiser_redish_2013": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "fit_circular_sequence",
             "nulls": ("time_bin_permutation",),
             "n_shuffles": 10_000,
@@ -532,6 +545,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "jadhav_2016": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
             "nulls": ("time_bin_permutation",),
@@ -548,6 +562,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "olafsdottir_2016": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "detect_trajectory_radon",
             "score_options": {"band": 30.0, "max_speed": 5000.0, "min_speed": 200.0},
             "nulls": ("place_field_circular",),
@@ -566,6 +581,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "tang_2017": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
             "nulls": ("time_bin_permutation",),
@@ -630,6 +646,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "bhattarai_2020": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "map"},
             "nulls": ("time_bin_circular",),
@@ -650,6 +667,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "shin_2019": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
             "nulls": ("time_bin_permutation",),
@@ -754,6 +772,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "chang_2025": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "weighted_correlation",
             "nulls": ("column_cycle",),
             "alternative": "two-sided",
@@ -772,6 +791,8 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "maboudi_2018": (
         ReplayMethod,
         {
+            "p_count": "k/n",
+            "p_comparison": "<=",
             "score": "detect_trajectory_radon",
             "score_options": {
                 "band": 3.0,
@@ -798,6 +819,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "liu_2023": (
         ReplayMethod,
         {
+            "p_count": "k/n",
             "score": "detect_trajectory_radon",
             "score_options": {
                 "band": 22.5,

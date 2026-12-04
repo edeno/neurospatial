@@ -743,7 +743,9 @@ def shuffle_pvalue(
     return float(_shuffle_p_values(observed, null_scores, alternative))
 
 
-def _shuffle_p_values(observed: Any, null: Any, alternative: str) -> Any:
+def _shuffle_p_values(
+    observed: Any, null: Any, alternative: str, *, plus_one: bool = True
+) -> Any:
     """Monte Carlo p-values over the defined null scores, elementwise.
 
     Parameters
@@ -755,12 +757,14 @@ def _shuffle_p_values(observed: Any, null: Any, alternative: str) -> Any:
         infinite scores are counted like any other.
     alternative : {"greater", "less", "two-sided"}
         Direction of the test.
+    plus_one : bool, default=True
+        ``(k + 1) / (n + 1)``, or ``k / n`` when False.
 
     Returns
     -------
     float or NDArray[np.float64], shape (...)
-        ``(k + 1) / (n + 1)``; NaN where the observed score is not finite or
-        no null score is defined.
+        ``(k + 1) / (n + 1)`` (or ``k / n``); NaN where the observed score is
+        not finite or no null score is defined.
     """
     observed = np.asarray(observed, dtype=np.float64)
     null = np.asarray(null, dtype=np.float64)
@@ -770,11 +774,14 @@ def _shuffle_p_values(observed: Any, null: Any, alternative: str) -> Any:
         np.sum(null <= observed, axis=0),
         n,
         alternative,
+        plus_one=plus_one,
     )
     return np.where(np.isfinite(observed) & (n > 0), p, np.nan)
 
 
-def _tail_p_values(k_greater: Any, k_less: Any, n: Any, alternative: str) -> Any:
+def _tail_p_values(
+    k_greater: Any, k_less: Any, n: Any, alternative: str, *, plus_one: bool = True
+) -> Any:
     """Monte Carlo p-values ``(k + 1) / (n + 1)`` for one side or both.
 
     Parameters
@@ -786,14 +793,19 @@ def _tail_p_values(k_greater: Any, k_less: Any, n: Any, alternative: str) -> Any
         Null scores counted.
     alternative : {"greater", "less", "two-sided"}
         The side; ``"two-sided"`` doubles the smaller side, capped at 1.
+    plus_one : bool, default=True
+        Count the observed score as one draw from the null, ``(k + 1) / (n
+        + 1)``; False gives the share of null scores, ``k / n``.
 
     Returns
     -------
     float or NDArray[np.float64]
         The p-values, shaped like the broadcast counts.
     """
-    p_greater = (1.0 + k_greater) / (1.0 + n)
-    p_less = (1.0 + k_less) / (1.0 + n)
+    add = 1.0 if plus_one else 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):  # k / n with n = 0 is NaN
+        p_greater = (add + k_greater) / (add + n)
+        p_less = (add + k_less) / (add + n)
     if alternative == "greater":
         return p_greater
     if alternative == "less":

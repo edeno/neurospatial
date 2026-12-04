@@ -182,19 +182,20 @@ class TestPublishedMethods:
     def test_spike_methods_call_random_events_replay_at_alpha(
         self, place_code, method, n_events
     ):
-        """Random events are replay at the shuffle test's rate, 0.04.
+        """Random events are replay at the shuffle test's rate, 0.05.
 
-        A random event's time bins are independent, so Karlsson & Frank's
-        and Wu's time-bin permutations are exact. Their counts at 0.04 and
-        at the levels of ``NULL_LEVELS`` are held to both ends of the 99%
-        interval. With 80% power, Wu's 1000 events detect a true rate of
-        0.064 at alpha (1.6 times 0.04) and 0.235 at the 0.2 level (1.2
-        times 0.19); Karlsson & Frank's 600 events, which cost twice as
-        much each, detect 0.071 (1.8 times) and 0.247 (1.3 times).
+        The three recipes count k / n, so with 99 shuffles P(p < 0.05) is
+        P(k <= 4) = 0.05. A random event's time bins are independent, so
+        Karlsson & Frank's and Wu's time-bin permutations are exact. Their
+        counts at 0.05 and at the levels of ``NULL_LEVELS`` are held to both
+        ends of the 99% interval. With 80% power, Wu's 1000 events detect a
+        true rate of 0.077 at alpha (1.5 times 0.05) and 0.245 at the 0.2
+        level (1.2 times 0.2); Karlsson & Frank's 600 events, which cost
+        twice as much each, detect 0.086 (1.7 times) and 0.259 (1.3 times).
 
         Tirole's p-value is the largest of three, which can only lower the
-        rate, so it is held to the interval's high end only: 13 of 150,
-        which a true rate of 0.112 exceeds with 80% power.
+        rate, so it is held to the interval's high end only: 15 of 150,
+        which a true rate of 0.126 exceeds with 80% power.
         """
         env, rates = place_code
         method = self._spike_method(method, n_shuffles=99)
@@ -223,6 +224,8 @@ class TestPublishedMethods:
             # of 10%.
             min_eligible=int(0.9 * n_events),
             conservative=len(method.nulls) > 1,
+            p_count=method.p_count,
+            p_comparison=method.p_comparison,
         )
 
     def test_silva_thresholds_correlation_and_jump(self, place_code):
@@ -858,7 +861,8 @@ class TestSegmentationRecipes:
         )
         null = tests[0].shuffles["place_field_circular"].null_scores
         assert set(np.unique(null)) <= {0.0, 1.0}
-        assert result.p_value == pytest.approx((null.sum() + 1) / (len(null) + 1))
+        # IGATA_2021 counts as the SI does: the share of surrogates, k / n.
+        assert result.p_value == pytest.approx(null.sum() / len(null))
         assert result.criteria["segment_path_length > 20"]
         assert result.is_replay
         assert result.p_value < 0.05
@@ -1659,7 +1663,7 @@ class TestRankOrderMethods:
         )
         assert result.is_replay
         assert result.score == pytest.approx(order)
-        assert result.p_value == pytest.approx(2 / 501)
+        assert result.p_value == 0.0  # k / n: no permutation is as extreme
 
     def test_diba_rejects_a_shuffled_order(self, place_code):
         env, rates = place_code
@@ -2481,14 +2485,15 @@ class TestOlafsdottir:
     def test_detects_a_sweep(self, place_code):
         sweep = self._detect(*place_code, "sweep", seed=1)
         assert sweep.is_replay
-        assert sweep.p_value == pytest.approx(1 / 101)
+        assert sweep.p_value == 0.0  # k / n: no shuffle scores as high
 
     @pytest.mark.slow
     def test_calls_random_events_replay_at_alpha(self, place_code):
         """150 random events at the recipe's 100 shuffles and alpha = 0.025.
 
-        P(p < 0.025) is 2 / 101 for an exact test, so the 99% interval runs
-        from 0 to 8 replay events, and 4 are replay.
+        The recipe counts k / n, so P(p < 0.025) is P(k <= 2) = 3 / 101 for an
+        exact test, the 99% interval runs from 0 to 11 replay events, and 5
+        are replay.
 
         The place-field shift null still gives too many small p-values: 93
         of the 150 fall below 0.5 (62%), where an exact test gives 50 / 101
@@ -2509,9 +2514,10 @@ class TestOlafsdottir:
             # Every event passes the criteria; the minimum leaves a margin
             # of 10%.
             min_eligible=135,
+            p_count=OLAFSDOTTIR_2017.p_count,
         )
         assert_rejections_at_rate(
-            verdicts.replay, verdicts.exact_rate(OLAFSDOTTIR_2017.alpha)
+            verdicts.replay, verdicts.replay_rate(OLAFSDOTTIR_2017.alpha)
         )
         assert_rejections_at_rate(verdicts.below(0.5), 93 / 150)
         with pytest.raises(AssertionError, match="null cases rejected"):

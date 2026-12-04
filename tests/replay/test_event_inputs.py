@@ -759,3 +759,33 @@ class TestJointDecodesInReplaySignificance:
             )
         with pytest.raises(ValueError, match="needs template= one of"):
             replay_significance(env, joint, times, n_shuffles=10)
+
+    def test_a_mapping_of_environments_names_what_is_missing(self, track):
+        """Each wrong input with one environment per template gets its own fix."""
+        env, rates = track
+        short = Environment.linear_track(
+            endpoints=[[0.0, 50.0], [60.0, 50.0]], bin_size=5.0, units="cm"
+        )
+        envs = {"out": env, "in": short}
+        maps = {"out": rates, "in": rates[:, : short.n_bins]}
+        counts = _sweep_counts()
+        times = DT * (np.arange(len(counts)) + 0.5)
+        joint = decode_jointly(envs, counts, maps, dt=DT, times=times)
+        decoding = {"encoding_models": maps, "spike_counts": counts, "dt": DT}
+        for inputs in ({}, decoding):
+            with pytest.raises(ValueError, match=r"one of \['out', 'in'\], got 'up'"):
+                replay_significance(
+                    envs, joint, times, template="up", n_shuffles=5, **inputs
+                )
+        with pytest.raises(ValueError, match=r"one of \['out', 'in'\], got None"):
+            replay_significance(envs, joint, times, n_shuffles=5)
+        with pytest.raises(ValueError, match="mapping of environments needs a joint"):
+            replay_significance(
+                envs, joint.conditional["out"].posterior, times, n_shuffles=5
+            )
+        with pytest.raises(ValueError, match="no environment for template 'in'"):
+            replay_significance({"out": env}, joint, times, template="in", n_shuffles=5)
+        result = replay_significance(
+            envs, joint, times, template="in", nulls=("column_cycle",), n_shuffles=5
+        )
+        assert np.isfinite(result.p_value)

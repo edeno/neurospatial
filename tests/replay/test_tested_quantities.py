@@ -418,6 +418,42 @@ class TestSegments:
         assert result.p_value == pytest.approx(1 / 100)
         assert result.is_replay
 
+    def test_a_tested_peak_reads_the_templates_share(self, place_code):
+        """The tested peak is the criterion's and trajectory_metrics' value.
+
+        Each time bin's peak is the template's probability (0.9 or 0.3)
+        times the conditional peak (1), so the mean is 0.6, not the
+        conditional's 1.
+        """
+        from neurospatial.decoding import DecodingResult, JointDecodingResult
+
+        env, _ = place_code
+        times = np.arange(10) * 0.02
+        share = np.tile([0.9, 0.3], 5)
+        event = JointDecodingResult(
+            template_names=("outbound", "inbound"),
+            log_template_probability=np.log(np.column_stack([share, 1 - share])),
+            conditional={
+                name: DecodingResult(
+                    posterior=np.eye(env.n_bins)[rows], env=env, times=times
+                )
+                for name, rows in (("outbound", range(10, 20)), ("inbound", [40] * 10))
+            },
+        )
+        public = trajectory_metrics(env, event, times, template="outbound")
+        assert public.mean_peak_probability == pytest.approx(0.6)
+        method = _method(
+            nulls=("column_cycle",),
+            n_shuffles=19,
+            tested_quantities={"mean_peak_probability": "greater"},
+            criteria=(ReplayCriterion("mean_peak_probability", ">=", 0.0),),
+        )
+        result = detect_replay(
+            env, event, times, replay_method=method, template="outbound", rng=0
+        )
+        assert result.values["mean_peak_probability >= 0"] == pytest.approx(0.6)
+        assert result.tested_values["mean_peak_probability"] == pytest.approx(0.6)
+
 
 class TestValidation:
     @pytest.mark.parametrize(
@@ -506,6 +542,7 @@ class TestWidloskiFoster2025:
             "reference",
             "nulls",
             "n_shuffles",
+            "p_comparison",
             "tested_quantities",
             "decoding",
             "notes",

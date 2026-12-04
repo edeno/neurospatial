@@ -688,7 +688,7 @@ def replay_significance(
             rng=rng,
         )
     _check_test_options(n_shuffles, alternative, empty_time_bins)
-    track_env = _track_env(env, encoding_models, template)
+    track_env = _track_env(env, posterior, encoding_models, template)
     # The event as decoded: rows summing to 1, or a template's share.
     decoded_posterior = _posterior_rows(posterior, template, _OPERATION, env=track_env)
     if not isinstance(decoded_posterior, _Share):
@@ -798,15 +798,24 @@ def _zeroed_event_rows(posterior: Any, spike_counts: NDArray[Any] | None) -> Any
 
 def _track_env(
     env: Environment | Mapping[str, Environment],
+    posterior: Any,
     encoding_models: Any,
     template: str | None,
 ) -> Environment:
     """The environment the scored posterior is on.
 
-    Refuses rate maps that do not match ``template``: a mapping of
+    A joint decode is first checked to have ``template`` among its templates.
+    Then refuses rate maps that do not match ``template``: a mapping of
     ``encoding_models`` (a joint decode) without ``template``, or one set
-    with it; and a mapping of environments without a joint decode.
+    with it; a mapping of environments without a joint decode; and one
+    without an environment for ``template``.
     """
+    from neurospatial.decoding import JointDecodingResult
+
+    joint = isinstance(posterior, (JointDecodingResult, _Share))
+    if isinstance(posterior, JointDecodingResult):
+        # Names the decode's templates when template is missing or wrong.
+        _posterior_rows(posterior, template, _OPERATION)
     if encoding_models is not None and isinstance(encoding_models, Mapping) != (
         template is not None
     ):
@@ -822,15 +831,26 @@ def _track_env(
         )
     if not isinstance(env, Mapping):
         return env
-    # template is given exactly when the decode is joint (checked above).
-    if template is None:
+    if not joint:
         raise ValueError(
             _format_error(
-                f"{_OPERATION}: a mapping of environments needs a joint decode.",
+                f"{_OPERATION}: a mapping of environments needs a joint decode, "
+                f"got a posterior of type {type(posterior).__name__}.",
                 why="one environment per template describes a joint decode over "
                 "separate tracks",
                 fix="pass the JointDecodingResult as posterior with "
                 "template=name, or the one environment the posterior is on",
+            )
+        )
+    if template is None or template not in env:
+        raise ValueError(
+            _format_error(
+                f"{_OPERATION}: env has no environment for template "
+                f"{template!r}; it has {list(env)}.",
+                why="the template's posterior is scored on the environment it "
+                "was decoded on",
+                fix="pass env={name: result.conditional[name].env, ...} with "
+                "one environment per template of the joint decode",
             )
         )
     return env[template]
@@ -2195,12 +2215,17 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
         _CircularSequenceScorer,
         fit_circular_sequence,
     )
-    from neurospatial.replay.methods import _segment_detected
+    from neurospatial.replay.methods import _segment_detected, _trajectory_quantity
 
     def segment_scorer(
         env: Environment, posterior: Any, times: Any, **options: Any
     ) -> _Scorer:
         return _CallScorer(_segment_detected, env, posterior, times, options)
+
+    def quantity_scorer(
+        env: Environment, posterior: Any, times: Any, **options: Any
+    ) -> _Scorer:
+        return _CallScorer(_trajectory_quantity, env, posterior, times, options)
 
     return MappingProxyType(
         {
@@ -2223,6 +2248,11 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
             # share, in the event and in its shuffles.
             _segment_detected: _ScoreSpec(
                 segment_scorer, reads_share=lambda _: "share"
+            ),
+            # Tested trajectory quantities read a share as the criteria and
+            # trajectory_metrics do: peaks from the share.
+            _trajectory_quantity: _ScoreSpec(
+                quantity_scorer, reads_share=lambda _: "share"
             ),
         }
     )
