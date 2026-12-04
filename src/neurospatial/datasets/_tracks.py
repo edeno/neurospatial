@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "NearestSegment",
+    "end_to_end_runs",
     "fit_graph_nodes",
     "nearest_segment",
     "placement_tolerance",
@@ -228,3 +229,48 @@ def fit_graph_nodes(
     best = min(fits, key=lambda fit: fit.fun).x.reshape(-1, 2)
     return dict(zip(names, best, strict=True))
 
+
+def end_to_end_runs(
+    times: NDArray[np.float64],
+    at_start: NDArray[np.bool_],
+    at_end: NDArray[np.bool_],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Runs from one end zone of a linear track to the other.
+
+    A run starts at the last sample in one end zone before the animal reaches
+    the other end zone, and stops at the first sample there. Running out of a
+    zone and back into it is no run. A sample in both zones is at the end.
+
+    Parameters
+    ----------
+    times : ndarray, shape (n_time,)
+        Seconds.
+    at_start, at_end : ndarray of bool, shape (n_time,)
+        Whether each sample lies in the start or the end zone.
+
+    Returns
+    -------
+    rows : ndarray, shape (n_runs, 2)
+        ``[start, stop]`` seconds.
+    outbound : ndarray of bool, shape (n_runs,)
+        True for a run from the start zone to the end zone.
+
+    Examples
+    --------
+    >>> rows, outbound = end_to_end_runs(
+    ...     np.arange(5.0),
+    ...     np.array([True, False, True, False, False]),
+    ...     np.array([False, False, False, True, False]),
+    ... )
+    >>> rows.tolist(), outbound.tolist()
+    ([[2.0, 3.0]], [True])
+    """
+    zone = np.full(times.shape, -1)
+    zone[at_start] = 0
+    zone[at_end] = 1
+    at = np.flatnonzero(zone >= 0)
+    before, after = at[:-1], at[1:]
+    change = zone[before] != zone[after]
+    rows = np.column_stack([times[before[change]], times[after[change]]])
+    outbound: NDArray[np.bool_] = zone[before[change]] == 0
+    return rows.astype(np.float64).reshape(-1, 2), outbound

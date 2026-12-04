@@ -67,7 +67,6 @@ from __future__ import annotations
 import csv
 import functools
 import io
-import itertools
 import os
 import zipfile
 from dataclasses import dataclass
@@ -87,7 +86,11 @@ from neurospatial.datasets._neuroscope import (
 from neurospatial.datasets._params import alternating_blocks
 from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
 from neurospatial.datasets._recording import Conversion, Recording, tracked_mask
-from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
+from neurospatial.datasets._tracks import (
+    end_to_end_runs,
+    nearest_segment,
+    placement_tolerance,
+)
 
 if TYPE_CHECKING:
     from neurospatial import Environment
@@ -1066,16 +1069,8 @@ def _laps(
 
     A lap starts at the last sample on one platform (``along`` at or below
     ``low_edge``, or at or above ``high_edge``) before the rat next reaches the
-    other platform, and ends at the first sample on the other.
+    other platform, and ends at the first sample on the other (``end_to_end_runs``).
     """
-    side = np.where(along <= low_edge, -1, np.where(along >= high_edge, 1, 0))
-    on = np.flatnonzero(side != 0)
-    laps: dict[str, list[list[float]]] = {"increasing": [], "decreasing": []}
-    for a, b in itertools.pairwise(on):
-        if side[a] != side[b]:
-            direction = "increasing" if side[b] > side[a] else "decreasing"
-            laps[direction].append([float(times[a]), float(times[b])])
-    return {
-        key: np.array(rows, dtype=np.float64).reshape(-1, 2)
-        for key, rows in laps.items()
-    }
+    low = along <= low_edge
+    rows, increasing = end_to_end_runs(times, low, (along >= high_edge) & ~low)
+    return {"increasing": rows[increasing], "decreasing": rows[~increasing]}

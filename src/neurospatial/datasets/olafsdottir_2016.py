@@ -89,6 +89,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._axona import (
     UNTRACKED,
     PositionTrack,
@@ -109,7 +110,11 @@ from neurospatial.datasets._recording import (
     session_speed,
     tracked_mask,
 )
-from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
+from neurospatial.datasets._tracks import (
+    end_to_end_runs,
+    nearest_segment,
+    placement_tolerance,
+)
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -856,18 +861,10 @@ def run_intervals(
     >>> rows.tolist(), direction.tolist()
     ([[1.0, 3.0], [5.0, 6.0]], ['outbound', 'inbound'])
     """
-    zone = np.full(linear.shape, -1)
-    zone[linear <= end_zone] = 0
-    zone[linear >= length - end_zone] = 1
-    at = np.flatnonzero(zone >= 0)
-    rows, direction = [], []
-    for before, after in pairwise(at):
-        if zone[before] != zone[after]:
-            rows.append([times[before], times[after]])
-            direction.append("outbound" if zone[before] == 0 else "inbound")
-    return np.array(rows, dtype=np.float64).reshape(-1, 2), np.array(
-        direction, dtype=str
+    rows, outbound = end_to_end_runs(
+        times, linear <= end_zone, linear >= length - end_zone
     )
+    return rows, np.where(outbound, "outbound", "inbound")
 
 
 def corner_stops(
@@ -926,10 +923,7 @@ def corner_stops(
         )
         decided = np.flatnonzero(state != 0)
         near = state[decided] == 1
-        edges = np.diff(np.concatenate([[0], near.astype(np.int8), [0]]))
-        for first, after in zip(
-            np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True
-        ):
+        for first, after in run_sample_bounds(near):
             arrival = times[tracked[decided[first]]]
             departure = times[tracked[decided[after - 1]]]
             if first == 0 or departure == arrival:
