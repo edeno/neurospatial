@@ -143,6 +143,9 @@
   labels are counted toward P&F 2015's 815 trajectory events, and
   `PFEIFFER_FOSTER_2013`'s notes now state the two candidate steps it does
   not apply (bounds trimmed to 2 spikes, at least 10% of units).
+- `PFEIFFER_FOSTER_2015`'s notes say that Fig. S9's "total distance
+  traversed" of 50 cm is ambiguous (start to end, or path length) and how
+  to build either reading with `dataclasses.replace`.
 - A file holding another session is refused with the rats and days its
   `data` holds (it could raise `KeyError` instead), and the times evidence
   uses a session row's own `stated` rate where it has one.

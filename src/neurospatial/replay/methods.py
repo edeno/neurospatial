@@ -4577,9 +4577,13 @@ PFEIFFER_FOSTER_2015 = ReplayMethod(
         "posterior mean lies less than 50 cm from the previous one; events "
         "with fewer than 10 steps (11 time bins) or a start-to-end distance "
         "below 80 cm are eliminated.",
-        "Fig. S9 repeats the analysis with steps of at most 20 cm and a "
-        "total distance of 50 cm or more; build that variant with "
-        "dataclasses.replace.",
+        "Fig. S9 repeats the analysis with steps of at most 20 cm and 'the "
+        "total distance traversed' of 50 cm or more, 'as opposed to 80 cm "
+        "throughout the rest of this work'. The wording is ambiguous: it may "
+        "mean the start-to-end distance that the 80 cm applies to, or the "
+        "path length. dataclasses.replace with max_jump=20.0 and a "
+        "segment_start_to_end_distance criterion of 50.0 builds the first "
+        "reading; a segment_path_length criterion of 50.0 builds the second.",
         "No per-event shuffle test.",
         "The papers smooth place fields by smoothing counts and occupancy "
         "with a 4 cm Gaussian, then dividing; they do not say how unvisited "
