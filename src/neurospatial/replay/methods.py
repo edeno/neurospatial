@@ -37,7 +37,7 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeAlias, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -69,7 +69,13 @@ from neurospatial.replay._compare import (
     _compare,
     _criterion_label,
 )
-from neurospatial.replay._inputs import _event_identity, _window_width
+from neurospatial.replay._inputs import (
+    _event_identity,
+    _posterior_rows,
+    _probability_rows,
+    _Share,
+    _window_width,
+)
 from neurospatial.replay.arms import ArmReplayMethod
 from neurospatial.replay.circular import fit_circular_sequence
 from neurospatial.replay.correlation import weighted_correlation
@@ -384,14 +390,14 @@ class ReplaySegmentation:
             name
             for name, parameter in parameters.items()
             if parameter.kind is inspect.Parameter.KEYWORD_ONLY
-            and name != "valid_time_bins"
+            and name not in ("valid_time_bins", "template")
         ]
         unknown = sorted(set(self.options) - set(accepted))
         if unknown:
             msg = (
                 f"ReplaySegmentation: options has {unknown}, which "
                 f"replay_segments() does not take here; it takes {accepted}. "
-                "Pass valid_time_bins to detect_replay()."
+                "Pass valid_time_bins and template to detect_replay()."
             )
             raise ValueError(msg)
         if "max_jump" not in self.options:
@@ -1703,16 +1709,20 @@ def detect_replay(
     Parameters
     ----------
     env : Environment or Mapping[str, Environment]
-        The environment the posterior was decoded on; for one template's
-        share of a joint decode over separate tracks, the mapping of
-        environments passed to :func:`~neurospatial.decoding.decode_jointly`,
-        with ``template`` naming the share. For templates decoded separately
-        on different environments, a mapping keyed like ``posterior``.
+        The environment the posterior was decoded on; for a joint decode
+        over separate tracks, the mapping of environments passed to
+        :func:`~neurospatial.decoding.decode_jointly`. For templates decoded
+        separately on different environments, a mapping keyed like
+        ``posterior``.
     posterior : NDArray[np.float64], JointDecodingResult or Mapping
-        The event's posterior, as decoded, shape (n_time_bins, n_bins); the
-        event's joint decode over several templates, from
-        :func:`~neurospatial.decoding.decode_jointly`, whose tested
-        template is ``template=`` or the method's ``template_choice``; or,
+        The event's posterior, as decoded, shape (n_time_bins, n_bins), each
+        row summing to 1; the event's joint decode over several templates,
+        from :func:`~neurospatial.decoding.decode_jointly`, whose tested
+        template is ``template=`` or the method's ``template_choice``
+        (positions are read from the posterior given the template, as
+        :func:`~neurospatial.replay.replay_significance` and
+        :func:`~neurospatial.replay.trajectory_metrics` read a joint
+        decode); or,
         for a method with ``template_choice="smallest_p"`` or
         ``"max_score"``, the posteriors of templates decoded separately,
         such as the two running directions each decoded with
@@ -1731,11 +1741,12 @@ def detect_replay(
         methods that do not count cells.
     encoding_models, dt, prior, template
         The decoding inputs, for the nulls that decode again (see
-        :func:`~neurospatial.replay.replay_significance`), including one
-        template's share of a joint decode (``template=``). With a joint
-        decode as ``posterior``, ``template`` names the tested template. A
-        prior with one row per time bin is cut with the time bins the
-        method tests (its segment, or the time bins with spikes).
+        :func:`~neurospatial.replay.replay_significance`); for a joint
+        decode, every template's rate maps. With a joint decode as
+        ``posterior``, ``template`` names the tested template; it is refused
+        with any other ``posterior``. A prior with one row per time bin is
+        cut with the time bins the method tests (its segment, or the time
+        bins with spikes).
     pseudo_event_pool : NDArray[np.float64] or None
         Posterior rows of the session's candidate events, for the
         pseudo-event and weighted column-cycle nulls.
@@ -1743,10 +1754,8 @@ def detect_replay(
         For a method with a segmentation, False for time bins that cannot
         be on a trajectory, such as bins while the animal runs (Widloski &
         Foster 2022: 5 cm/s or faster); see
-        :func:`~neurospatial.replay.replay_segments`. A time bin where the
-        tested template's share has no mass (its probability underflowed to
-        0) is invalid too, in the event and in its shuffles. Methods without
-        a segmentation ignore it, but it must still have one entry per time
+        :func:`~neurospatial.replay.replay_segments`. Methods without a
+        segmentation ignore it, but it must still have one entry per time
         bin.
     rng : np.random.Generator, int, or None
         Random number generator or seed. With ``template_choice``
@@ -1785,8 +1794,11 @@ def detect_replay(
         a template criterion is used without a joint decode; if separately
         decoded templates are given to a method whose ``template_choice`` is
         not ``"smallest_p"`` or ``"max_score"``, with ``template=``, or with
-        inputs not keyed like them; if a joint decode is given without
-        ``template=`` to a ``"max_score"`` method; if a summed
+        inputs not keyed like them; if ``template=`` is given with a
+        posterior that is not a joint decode, or a posterior row has mass
+        that does not sum to 1 (one template's share, ``result.joint(name)``,
+        is passed as ``result`` with ``template=name``); if a joint decode is
+        given without ``template=`` to a ``"max_score"`` method; if a summed
         joint decode's templates are on different environments; if
         ``valid_time_bins`` is
         given with a segment-detection test whose nulls move time bins; or
@@ -1883,24 +1895,18 @@ class _Event:
     """One event's checked inputs, on the template :func:`detect_replay` tests.
 
     ``posterior`` is the tested template's posterior, read on ``track_env``:
-    a joint decode's share or summed posterior, or the first of separately
-    decoded templates (``separate``, on ``template_envs``). ``counts`` has
-    one column per cell, or one of counts summed over cells. ``values``
-    holds the event's template fraction and spike-count quantities.
-    ``given`` is the posterior given the template,
-    ``joint.conditional[template].posterior``, when ``posterior`` is a
-    joint decode's share (``joint`` and ``template`` set), else None. The
-    joint decode computes it in log space, so a time bin where the
-    template's probability underflows to 0 still has a probability mass,
-    which dividing the share by its row sums could not recover.
-    ``env``, ``encoding_models``, ``dt``, ``prior``, ``template`` and
+    a joint decode's :class:`_Share` (``joint`` and ``template`` set) or
+    summed posterior, or the first of separately decoded templates
+    (``separate``, on ``template_envs``). ``counts`` has one column per
+    cell, or one of counts summed over cells. ``values`` holds the event's
+    template fraction and spike-count quantities. ``env``,
+    ``encoding_models``, ``dt``, ``prior``, ``template`` and
     ``pseudo_event_pool`` are what the nulls draw on.
     """
 
     env: Environment | Mapping[str, Environment]
     track_env: Environment
-    posterior: NDArray[np.float64]
-    given: NDArray[np.float64] | None
+    posterior: NDArray[np.float64] | _Share
     times: NDArray[np.float64]
     counts: NDArray[np.int64] | None
     values: dict[str, float]
@@ -1944,7 +1950,13 @@ def _detection_event(
         if tested.template_envs is None
         else tuple(tested.template_envs.values()),
     )
-    rows = np.asarray(tested.posterior, dtype=np.float64)
+    rows = (
+        tested.posterior
+        if isinstance(tested.posterior, _Share)
+        else _probability_rows(
+            tested.posterior, _OPERATION, allow_empty=True, takes_joint=True
+        )
+    )
     counts, values = _event_spike_counts(replay_method, spike_counts, len(rows))
     if valid_time_bins is not None:
         valid_time_bins = _valid_time_bins(
@@ -1964,11 +1976,6 @@ def _detection_event(
         env=env,
         track_env=tested.track_env,
         posterior=rows,
-        given=None
-        if tested.joint is None or tested.template is None
-        else np.asarray(
-            tested.joint.conditional[tested.template].posterior, dtype=np.float64
-        ),
         times=np.asarray(times, dtype=np.float64),
         counts=counts,
         values={
@@ -2061,7 +2068,11 @@ def _tested_posterior(
                 "as posterior",
             )
         )
-    return _Tested(posterior, _template_environment(env, template), template)
+    return _Tested(
+        _posterior_rows(posterior, template, _OPERATION),
+        _template_environment(env, template),
+        template,
+    )
 
 
 def _joint_share(
@@ -2136,7 +2147,7 @@ def _joint_share(
         joint_env = joint.conditional[template].env
         if fractions:
             values["template_fraction"] = fractions[template]
-        posterior = joint.joint(template)
+        posterior = _Share.of(joint, template)
         track_env = _template_environment(env, template)
     mismatch = _environment_mismatch(track_env, joint_env)
     if mismatch is not None:
@@ -2169,9 +2180,11 @@ def _template_environment(
         raise ValueError(
             _format_error(
                 f"{_OPERATION}: a mapping of environments needs template=.",
-                why="the posterior is one template's share of a joint "
-                "decode, scored on that template's environment",
-                fix="pass template=name, the share's key in env",
+                why="one environment per template describes a joint decode "
+                "over separate tracks, scored on the tested template's "
+                "environment",
+                fix="pass the JointDecodingResult as posterior with "
+                "template=name, the template's key in env",
             )
         )
     return env[template]
@@ -2247,8 +2260,7 @@ class _Measured:
     """An event's score, shuffle tests and tested rows, before its criteria.
 
     ``posterior``, ``times`` and ``counts`` are the tested rows, on
-    ``track_env``; ``given`` the tested rows of the event's ``given``, None
-    when it is None; ``values`` the event's quantities that are not computed
+    ``track_env``; ``values`` the event's quantities that are not computed
     from them (see :func:`_event_quantities`).
     """
 
@@ -2261,12 +2273,11 @@ class _Measured:
     template: str | None
     track_env: Environment
     track_length: float
-    posterior: NDArray[np.float64]
+    posterior: NDArray[np.float64] | _Share
     times: NDArray[np.float64]
     counts: NDArray[np.int64] | None
     values: dict[str, float]
     quantity_test: _QuantityTest | None
-    given: NDArray[np.float64] | None
 
 
 def _measure_event(
@@ -2326,13 +2337,6 @@ def _measure_event(
     counts = None if event.counts is None else event.counts[rows]
 
     options = _score_options(replay_method, score_seed)
-    # A template's share of a joint decode is scored as the posterior given
-    # the template, unless the score is built for joint weights.
-    conditioned = (
-        event.given[rows]
-        if event.given is not None and _conditions_share(replay_method, options)
-        else None
-    )
     if replay_method.score is not None and nulls:
         tested = _tested_score(
             replay_method,
@@ -2342,7 +2346,6 @@ def _measure_event(
             times,
             counts,
             options,
-            conditioned,
             rng,
         )
         if tested.undefined_null_score is not None:
@@ -2371,7 +2374,7 @@ def _measure_event(
         score = _untested_score(
             replay_method,
             track_env,
-            posterior if conditioned is None else conditioned,
+            posterior,
             times,
             counts,
             options,
@@ -2420,7 +2423,6 @@ def _measure_event(
         counts=counts,
         values=values,
         quantity_test=quantity_test,
-        given=None if event.given is None else event.given[rows],
     )
 
 
@@ -2447,18 +2449,13 @@ def _tested_score(
     replay_method: ReplayMethod,
     event: _Event,
     rows: NDArray[np.intp],
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     counts: NDArray[np.int64] | None,
     options: dict[str, Any],
-    conditioned: NDArray[np.float64] | None,
     rng: np.random.Generator | int | None,
 ) -> _TestedScore:
-    """Test the event's score against the method's nulls.
-
-    ``conditioned`` is the tested rows given the template when a joint
-    decode's share is scored that way, else None.
-    """
+    """Test the event's score against the method's nulls."""
     from neurospatial.replay.significance import (
         _UndefinedNullError,
         _UndefinedScoreError,
@@ -2478,7 +2475,6 @@ def _tested_score(
             counts=counts,
             rows=rows,
             options=options,
-            conditioned=conditioned,
             rng=rng,
         )
     except _UndefinedScoreError:
@@ -2574,7 +2570,6 @@ def _event_quantities(names: Sequence[str], measured: _Measured) -> dict[str, fl
                     spike_counts=measured.counts,
                     metric=None,
                     operation="trajectory_metrics()",
-                    given=measured.given,
                 )
             value = float(getattr(metrics, name))
         values[name] = value
@@ -2647,15 +2642,6 @@ def _score_options(replay_method: ReplayMethod, seed: int | None) -> dict[str, A
     return options
 
 
-def _conditions_share(replay_method: ReplayMethod, options: Mapping[str, Any]) -> bool:
-    """Whether a joint decode's share is scored as the posterior given its template."""
-    from neurospatial.replay.significance import _uses_joint_weights
-
-    return replay_method.score is not None and not _uses_joint_weights(
-        replay_method.score, options
-    )
-
-
 def _decodes_again(replay_method: ReplayMethod) -> bool:
     """Whether a null of the method decodes the event's spike counts again."""
     return any(name in _DECODING_NULLS for name in replay_method.nulls)
@@ -2692,29 +2678,24 @@ def _null_inputs(
 def _score_test(
     replay_method: ReplayMethod,
     event: _Event,
-    posterior: NDArray[np.float64] | dict[str, NDArray[np.float64]],
+    posterior: NDArray[np.float64] | _Share | dict[str, NDArray[np.float64]],
     times: NDArray[np.float64],
     *,
     counts: NDArray[np.int64] | None,
     rows: NDArray[np.intp],
     options: dict[str, Any],
-    conditioned: NDArray[np.float64] | None,
     rng: np.random.Generator | int | None,
 ) -> Any:
     """The score of the tested rows against the method's nulls.
 
     ``posterior`` is a mapping for templates decoded separately, which are
-    tested on their own environments. ``conditioned`` is as in
-    :func:`_tested_score`.
+    tested on their own environments.
     """
     from neurospatial.replay.significance import replay_significance
 
     assert replay_method.score is not None
     zeroes = replay_method.empty_time_bins == "zero"
     separate = isinstance(posterior, dict)
-    if conditioned is not None and not _decodes_again(replay_method):
-        # Nulls that decode again condition the share themselves.
-        posterior = conditioned
     env, inputs = _null_inputs(
         replay_method,
         event,
@@ -2724,7 +2705,7 @@ def _score_test(
     )
     return replay_significance(
         env,
-        posterior,
+        cast("Any", posterior),  # a _Share, read as replay_significance reads it
         times,
         score=replay_method.score,
         score_options=options,
@@ -2740,24 +2721,35 @@ def _score_test(
 def _untested_score(
     replay_method: ReplayMethod,
     track_env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     counts: NDArray[np.int64] | None,
     options: dict[str, Any],
     rng: np.random.Generator | int | None,
 ) -> float:
-    """The score of the tested rows, for a method without a shuffle test."""
-    from neurospatial.replay.significance import _takes_rng, _zero_empty_rows
+    """The score of the tested rows, for a method without a shuffle test.
+
+    A template's share is read as :func:`replay_significance` reads it.
+    """
+    from neurospatial.replay.significance import (
+        _read_share,
+        _share_reading,
+        _takes_rng,
+        _unwrap_partial,
+        _zero_empty_rows,
+    )
 
     assert replay_method.score is not None
-    scored = posterior
     if replay_method.empty_time_bins == "zero":
         assert counts is not None
-        scored = _zero_empty_rows(scored, counts)
+        posterior = _zero_empty_rows(posterior, counts)
     if _takes_rng(replay_method.score) and "rng" not in options:
         # A sampled score draws from the method's seed, as it does in a test.
         options["rng"] = int(np.random.default_rng(rng).integers(2**63 - 1))
-    return float(replay_method.score(track_env, scored, times, **options).score)
+    posterior = _read_share(
+        posterior, _share_reading(*_unwrap_partial(replay_method.score, dict(options)))
+    )
+    return float(replay_method.score(track_env, posterior, times, **options).score)
 
 
 class _Segmented(NamedTuple):
@@ -2799,11 +2791,7 @@ def _segment_event(
     segment_options = segmentation.resolved_options(
         event.track_env,
         n_decoded_bins=_decoded_bins(
-            event.env,
-            event.track_env,
-            event.template,
-            event.encoding_models,
-            None if event.template is None else event.joint,
+            event.track_env, None if event.template is None else event.joint
         )
         if "chance" in segmentation.relative_to.values()
         else None,
@@ -2835,7 +2823,7 @@ def _segment_event(
         )
     segments = replay_segments(
         event.track_env,
-        event.posterior,
+        cast("Any", event.posterior),  # rows, or a _Share
         event.times,
         valid_time_bins=valid,
         **segment_options,
@@ -3005,31 +2993,11 @@ def _track_length(env: Environment, operation: str) -> float:
     return float(np.sum(stops - starts))
 
 
-def _decoded_bins(
-    env: Environment | Mapping[str, Environment],
-    track_env: Environment,
-    template: str | None,
-    encoding_models: Any,
-    joint: JointDecodingResult | None,
-) -> int:
+def _decoded_bins(track_env: Environment, joint: JointDecodingResult | None) -> int:
     """Bins of every template decoded together, for thresholds over chance."""
     if joint is not None:
         return sum(result.env.n_bins for result in joint.conditional.values())
-    if template is None:
-        return track_env.n_bins
-    if isinstance(env, Mapping):
-        return sum(template_env.n_bins for template_env in env.values())
-    if isinstance(encoding_models, Mapping):
-        return len(encoding_models) * track_env.n_bins
-    raise ValueError(
-        _format_error(
-            f"{_OPERATION}: a threshold relative to chance on one template's "
-            "share needs every template's rate maps to count the decoded bins.",
-            why="chance is 1 / (bins of all templates decoded together)",
-            fix="pass encoding_models, the mapping of every template's rate "
-            "maps given to decode_jointly",
-        )
-    )
+    return track_env.n_bins
 
 
 def _valid_rows(
@@ -3083,7 +3051,7 @@ def _tested_segment(
 
 def _segment_detected(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     *,
     replay_method: ReplayMethod,
@@ -3095,7 +3063,7 @@ def _segment_detected(
     from neurospatial.replay.segments import replay_segments
 
     segments = replay_segments(
-        env, posterior, times, valid_time_bins=valid, **segment_options
+        env, cast("Any", posterior), times, valid_time_bins=valid, **segment_options
     )
     segment = _tested_segment(replay_method, segments, track_length)
     detected = (
@@ -3144,7 +3112,7 @@ def _segment_detection_p_value(
         return 1.0, None
     result = replay_significance(
         env,
-        event.posterior,
+        cast("Any", event.posterior),  # rows, or a _Share
         event.times,
         score=_segment_detected,
         score_options=options,
@@ -3222,10 +3190,6 @@ def _quantity_test(
     )
     prior = _prior_rows(event.prior, rows, len(event.posterior))
     posterior, times = event.posterior[rows], event.times[rows]
-    if event.given is not None and not _decodes_again(replay_method):
-        # Positions are read given the template; nulls that decode again
-        # condition the share themselves.
-        posterior = event.given[rows]
     values: dict[str, float] = {}
     p_values: dict[str, float] = {}
     used = []
@@ -3233,7 +3197,7 @@ def _quantity_test(
         try:
             result = replay_significance(
                 env,
-                posterior,
+                cast("Any", posterior),  # rows, or a _Share
                 times,
                 score=_trajectory_quantity,
                 score_options={"quantity": quantity},
@@ -3359,32 +3323,37 @@ def detect_rank_order_replay(
         single_template_method=method.name if method.template_choice is None else None,
     )
     streams = _template_rngs(rng, [name for name, _, _ in items])
-    results = [
-        _rank_order_verdict(
-            template_env,
-            spike_times,
-            interval,
-            models,
-            method,
-            template=name,
-            rng=stream,
+    measured = [
+        _rank_order_measured(
+            template_env, spike_times, interval, models, method, template=name
         )
-        for (name, template_env, models), stream in zip(items, streams, strict=True)
+        for name, template_env, models in items
     ]
-    if len(results) == 1:
-        return results[0]
-    candidates = [result for result in results if all(result.criteria.values())]
+    # The template is chosen without p-values (criteria, active cells, |rho|),
+    # so only the chosen one is tested, from its own stream.
+    candidates = [event for event in measured if all(event.passes.values())]
 
-    def strength(result: ReplayDetectionResult) -> tuple[float, float]:
-        cells = result.values[  # noqa: PD011  # a dataclass field holding a mapping, not a DataFrame
-            method.criteria[0].label
-        ]  # a dataclass field holding a mapping, not a DataFrame
-        return cells, abs(result.score) if np.isfinite(result.score) else -1.0
+    def strength(event: _RankOrderMeasured) -> tuple[float, float]:
+        cells = event.values[method.criteria[0].label]  # noqa: PD011  # a dict, not a DataFrame
+        return cells, abs(event.score) if np.isfinite(event.score) else -1.0
 
-    return max(candidates or results, key=strength)
+    chosen = max(candidates or measured, key=strength)
+    return _rank_order_verdict(chosen, method, streams[measured.index(chosen)])
 
 
-def _rank_order_verdict(
+@dataclass(frozen=True, eq=False)
+class _RankOrderMeasured:
+    """One template's rank-order correlation and criteria, before its test."""
+
+    template: str | None
+    pairs: Any
+    score: float
+    passes: dict[str, bool]
+    values: dict[str, float]
+    error: str
+
+
+def _rank_order_measured(
     env: Environment,
     spike_times: Any,
     interval: Any,
@@ -3392,17 +3361,9 @@ def _rank_order_verdict(
     method: RankOrderMethod,
     *,
     template: str | None,
-    rng: np.random.Generator,
-) -> ReplayDetectionResult:
-    """One template's rank-order verdict."""
-    from scipy import stats
-
-    from neurospatial.replay.rank_order import (
-        _cell_order_test,
-        _event_pairs,
-        _result,
-        _template_fields,
-    )
+) -> _RankOrderMeasured:
+    """One template's rank-order correlation and criteria."""
+    from neurospatial.replay.rank_order import _event_pairs, _result, _template_fields
 
     operation = "detect_rank_order_replay()"
     rates, positions = _template_fields(
@@ -3422,24 +3383,6 @@ def _rank_order_verdict(
         pairs, method.spike_statistic, method.field_order, analytic_p_value=False
     )
     score = float(observed.score)
-    p_value = np.nan
-    n_shuffles_used = None
-    z_scores: dict[str, float] = {}
-    if np.isfinite(score):
-        if method.test == "t_distribution":
-            n = pairs.times.size
-            if abs(score) >= 1.0:
-                p_value = 0.0
-            else:
-                t = score * np.sqrt((n - 2) / (1.0 - score**2))
-                p_value = float(2.0 * stats.t.sf(abs(t), n - 2))
-        else:
-            test = _cell_order_test(
-                pairs, score, method.n_shuffles, method.alternative, rng
-            )
-            n_shuffles_used = test.n_shuffles_used
-            p_value = test.p_value
-            z_scores["cell_order"] = test.z_score
     n_templates = int(np.isfinite(positions).sum())
     event_values = {
         "n_active_cells": float(observed.n_active_cells),
@@ -3458,18 +3401,48 @@ def _rank_order_verdict(
         passes[criterion.label] = not error and criterion.evaluate(
             event_values[criterion.quantity], np.nan
         )
+    return _RankOrderMeasured(template, pairs, score, passes, values, error)
+
+
+def _rank_order_verdict(
+    event: _RankOrderMeasured, method: RankOrderMethod, rng: np.random.Generator
+) -> ReplayDetectionResult:
+    """One template's rank-order verdict: its measures and their test."""
+    from scipy import stats
+
+    from neurospatial.replay.rank_order import _cell_order_test
+
+    score = event.score
+    p_value = np.nan
+    n_shuffles_used = None
+    z_scores: dict[str, float] = {}
+    if np.isfinite(score):
+        if method.test == "t_distribution":
+            n = event.pairs.times.size
+            if abs(score) >= 1.0:
+                p_value = 0.0
+            else:
+                t = score * np.sqrt((n - 2) / (1.0 - score**2))
+                p_value = float(2.0 * stats.t.sf(abs(t), n - 2))
+        else:
+            test = _cell_order_test(
+                event.pairs, score, method.n_shuffles, method.alternative, rng
+            )
+            n_shuffles_used = test.n_shuffles_used
+            p_value = test.p_value
+            z_scores["cell_order"] = test.z_score
     return ReplayDetectionResult(
         method=method.name,
         is_replay=bool(method._passes_alpha(p_value, method.alpha))
-        and all(passes.values()),
+        and all(event.passes.values()),
         score=score,
         p_value=p_value,
-        criteria=passes,
-        values=values,
-        template=template,
+        criteria=event.passes,
+        values=event.values,
+        template=event.template,
         n_shuffles_used=n_shuffles_used,
         z_scores=z_scores,
-        error=error,
+        error=event.error,
     )
 
 
@@ -4419,10 +4392,13 @@ TIROLE_2022 = ReplayMethod(
         "set to zero, against three shuffles; significant when above the 95th "
         "percentile of all three. The paper does not say |r|; the Bendor-lab "
         "code (weighted_correlation.m) returns abs(r).",
-        "The paper normalizes the posterior across both tracks: pass one "
-        "track's share, decode_jointly(...).joint(name), with every track's "
-        "rate maps as encoding_models and template=name, so shuffles are "
-        "decoded jointly too.",
+        "The paper normalizes the posterior across both tracks: pass the "
+        "joint decode, decode_jointly(...), with every track's rate maps as "
+        "encoding_models and template=name, so shuffles are decoded jointly "
+        "too. Each time bin is weighted by the track's probability, as the "
+        "track's share of the posterior weighs it; the weights are scaled so "
+        "the most probable time bin has probability 1, which does not change "
+        "the correlation and keeps them from underflowing to 0.",
         "At least 5 time bins, as the Bendor-lab code scores an event or a "
         "segment (replay_scoring.m). The paper's other candidate rules (100 "
         "to 750 ms, at least 5 active place cells, speed, ripple power) "
@@ -4437,30 +4413,17 @@ TIROLE_2022 = ReplayMethod(
         "0.025) at the same counts.",
         "The Bendor-lab code zeroes the original event's empty time bins in "
         "shuffles that move time bins; here each shuffle zeroes its own.",
-        "A shuffle whose share of the template has no mass in any time bin "
-        "(the template's probability underflowed to 0 throughout) has no "
-        "weighted correlation: it is left out of the null as NaN, visible in "
-        "n_shuffles_used, whereas the Bendor-lab code counts it as not "
-        "exceeding the score.",
-        "Checked against the Bendor-lab code run in Octave on the paper's data "
-        "(neurospatial.datasets tirole_2022; tests/datasets/"
-        "test_tirole_2022_replay.py). The code's decoding differs from "
-        "neurospatial's in three ways that change scores: it raises every rate "
-        "below 10^(log2(N) - log2(400)) Hz to that floor, and each rate raised "
-        "to its spike count too (bayesian_decoding.m); it sets bins the rat "
-        "never crossed to 0 rather than leaving them out; and it zeroes a time "
-        "bin when no spike falls in it inside the event's bounds, while its "
-        "last 20 ms bin can reach past the event's end. Reproducing those gives "
-        "the code's stored scores within 1e-6 for 99.75% of one session's 806 "
-        "(track, event) pairs; neurospatial's decoding gives 72.5% within 0.01 "
-        "(r = 0.967). On the paper's RUN candidates of nine sessions (7,002 "
-        "track-event pairs, whole event or a half), this method on "
-        "neurospatial's decoding finds 89.9% of the code's 1,658 significant "
-        "pairs, and 95.0% of its own 1,568 are the code's; two runs that differ "
-        "only in their shuffles agree on 96.7% to 98.0%. The floors make an "
-        "unlikely bin less unlikely, so the code calls a few more events "
-        "replay: on one session, with the code's floored maps passed in, 96.6% "
-        "of its significant pairs are found against 93.6% without.",
+        "The Bendor-lab code's decoding differs from neurospatial's in three "
+        "ways that change scores: it raises every rate below "
+        "10^(log2(N) - log2(400)) Hz to that floor, and each rate raised to "
+        "its spike count too (bayesian_decoding.m); it sets bins the rat "
+        "never crossed to 0 rather than leaving them out; and it zeroes a "
+        "time bin when no spike falls in it inside the event's bounds, while "
+        "its last 20 ms bin can reach past the event's end. The floors make "
+        "an unlikely bin less unlikely, so the code calls a few more events "
+        "replay. The method's agreement with that code, run in Octave on the "
+        "paper's data, is in the tirole_2022 dataset's WORKED_RESULT and docs "
+        "page.",
         "Measured on simulated events with no sequence (1,000 events of ten "
         "20 ms bins, spikes from a random position in each bin, 30 place "
         "cells on a 200 cm track, weighted correlation, 39 shuffles): each "
@@ -4589,13 +4552,9 @@ PFEIFFER_FOSTER_2013 = ReplayMethod(
         "shorter than 50 ms or longer than 2,000 ms, were excluded. "
         "ripple_detection's pfeiffer_2013 candidate detector applies them; "
         "apply them to candidates from elsewhere before decoding.",
-        "On the one public session (rat 1 day 1, the pfeiffer_2013 dataset), "
-        "this preset agrees with Pfeiffer's 110 significant labels of his 322 "
-        "windows on 65.5% of them (kappa 0.208), against 84.2% for "
-        "PFEIFFER_FOSTER_2015: the labels are most likely the 2015 paper's, "
-        "and the windows are not this paper's population-burst candidates "
-        "(the two candidate steps above are not applied to them). Pinned in "
-        "tests/datasets/test_pfeiffer_2013.py.",
+        "Its agreement with Pfeiffer's own replay labels on the one public "
+        "session is in the pfeiffer_2013 dataset's JUDGING_CHECK and docs "
+        "page.",
     ),
 )
 
@@ -4622,17 +4581,12 @@ PFEIFFER_FOSTER_2015 = ReplayMethod(
         "total distance of 50 cm or more; build that variant with "
         "dataclasses.replace.",
         "No per-event shuffle test.",
-        "Against Pfeiffer's own labels: on the one public session (rat 1 day "
-        "1, the pfeiffer_2013 dataset), this preset agrees with the 110 "
-        "significant of his 322 windows on 84.2% of them (kappa 0.624): 70 "
-        "both, 11 ours only, 40 his only, with place fields smoothed as the "
-        "papers say (counts and occupancy, 4 cm Gaussian, then divided). "
-        "Kappa runs from 0.596 to 0.624 across kernels the papers' words "
-        "allow, and was 0.569 with the rate smoothed instead. 39 of the 40 "
-        "decode to a path shorter than 80 cm; the papers do not say how "
-        "unvisited bins, speed or the kernel's tails and walls were handled "
-        "and published no code, so the cause is not settled. Pinned in "
-        "tests/datasets/test_pfeiffer_2013.py.",
+        "The papers smooth place fields by smoothing counts and occupancy "
+        "with a 4 cm Gaussian, then dividing; they do not say how unvisited "
+        "bins, speed or the kernel's tails and walls were handled, and "
+        "published no code. Its agreement with Pfeiffer's own replay labels "
+        "on the one public session is in the pfeiffer_2013 dataset's "
+        "WORKED_RESULT and docs page.",
     ),
 )
 
@@ -5225,20 +5179,10 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "lines on the posterior for under a third of its time bins dropped; "
         "time bins without spikes set to 0 and the best band mass divided by "
         "the summed probability, so by the time bins with spikes; line "
-        "positions rounded to 2 cm bins. Measured on 150 rest candidates of "
-        "olafsdottir_2016's R2336-2015-11-01, with a port of that code and "
-        "the Methods' shuffle (each map rotated by 1 to n_bins - 1 bins, 100 "
-        "times): the code judges 91 replay and this recipe 93, 88 by both, "
-        "3 by the code alone and 5 by this recipe alone. Of the code's "
-        "choices only the zero padding changes a verdict: with the median "
-        "instead the port calls 3 more of the 150, 3 of the 5 this recipe "
-        "alone calls. A 2 m/s floor, keeping every line, and dividing by "
-        "every time bin (this recipe's empty_time_bins='keep') change none. "
-        "The rest of the disagreement is near p = 0.2, where the two draw "
-        "different shuffles. "
-        "Pinned on 30 of those events by "
-        "test_the_papers_code_against_the_preset "
-        "(tests/datasets/test_olafsdottir_2016.py).",
+        "positions rounded to 2 cm bins. How often a port of that code "
+        "agrees with this recipe on the paper's rest candidates, and which "
+        "of its choices change a verdict, is in the olafsdottir_2016 "
+        "dataset's docs page.",
     ),
 )
 
@@ -5537,14 +5481,8 @@ SHIN_2019 = dataclasses.replace(
         "script. Here (k + 1) / (n + 1): with 1,500 shuffles both k / n < "
         "0.05 and (k + 1) / (n + 1) < 0.05 hold exactly when k <= 74, so the "
         "+1 changes no verdict.",
-        "Measured on Shin et al.'s own data (DANDI 000978, rat JS14, the "
-        "shin_2019 dataset's worked result): of 822 candidate events at the "
-        "reward wells, this recipe calls 212 replay and that script's line "
-        "fit, run on the same joint decodes, 182; 51 are replay only here "
-        "and 21 only there. The differences come from its sampling (10,000 "
-        "samples in all, split by spike count; R² averaged over 500 draws; "
-        "each shuffle drawn once) and from the random draws on each side, "
-        "not from the +1. tests/datasets/test_shin_2019.py pins both counts.",
+        "How often that script's line fit agrees with this recipe on Shin et "
+        "al.'s own data is in the shin_2019 dataset's docs page.",
     ),
 )
 

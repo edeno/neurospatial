@@ -391,7 +391,9 @@ class TestSegments:
         times = np.arange(20) * 0.005
         event = JointDecodingResult(
             template_names=("outbound", "inbound"),
-            template_probability=np.column_stack([np.full(20, 0.8), np.full(20, 0.2)]),
+            log_template_probability=np.log(
+                np.column_stack([np.full(20, 0.8), np.full(20, 0.2)])
+            ),
             conditional={
                 "outbound": DecodingResult(
                     posterior=np.eye(env.n_bins)[10:30], env=env, times=times

@@ -47,7 +47,7 @@ def _joint(env_a, env_b):
     a, b = _sweep(env_a), _sweep(env_b)
     return JointDecodingResult(
         template_names=("a", "b"),
-        template_probability=np.full((len(a.times), 2), 0.5),
+        log_template_probability=np.log(np.full((len(a.times), 2), 0.5)),
         conditional={"a": a, "b": b},
     )
 

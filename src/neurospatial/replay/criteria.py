@@ -28,8 +28,10 @@ from neurospatial._results import ReadOnlyArraysMixin, ResultMixin
 from neurospatial._validation import is_integer_at_least, validate_choice
 from neurospatial.replay._inputs import (
     _STEP_WHY,
+    _posterior_rows,
     _posterior_times,
     _probability_rows,
+    _Share,
 )
 
 if TYPE_CHECKING:
@@ -82,13 +84,13 @@ class TrajectoryMetrics(ReadOnlyArraysMixin, ResultMixin):
     map_positions : NDArray[np.float64], shape (n_time_bins, n_dims)
         Center of each MAP bin, in environment coordinates.
     peak_probability : NDArray[np.float64], shape (n_time_bins,)
-        Posterior mass in the MAP bin, as given (not renormalized). On equal
-        bins this is the largest mass in the time bin.
+        Posterior mass in the MAP bin; for a joint decode, the template's
+        share of it. On equal bins this is the largest mass in the time bin.
     mean_positions : NDArray[np.float64], shape (n_time_bins, n_dims)
-        Posterior mean position of each renormalized row, as
-        :func:`neurospatial.decoding.mean_position` returns. On a track whose
-        bins are 2-D points the mean of mass on two arms can lie off the
-        track.
+        Posterior mean position of each row (given the template, for a joint
+        decode), as :func:`neurospatial.decoding.mean_position` returns. On a
+        track whose bins are 2-D points the mean of mass on two arms can lie
+        off the track.
     map_jumps : NDArray[np.float64], shape (n_time_bins - 1,)
         Distance, by ``metric``, between the MAP bins of consecutive time
         bins.
@@ -103,8 +105,8 @@ class TrajectoryMetrics(ReadOnlyArraysMixin, ResultMixin):
         True for a time bin without spikes; None when no ``spike_counts``
         were given.
     max_posterior : NDArray[np.float64], shape (n_bins,)
-        Largest posterior mass, as given, that each bin reaches during the
-        event.
+        Largest posterior mass (for a joint decode, the template's share)
+        that each bin reaches during the event.
     space_fractions : NDArray[np.float64], shape (n_bins,)
         Each bin's share of the environment's length, area or volume.
     metric : {"geodesic", "euclidean"}
@@ -284,9 +286,8 @@ class TrajectoryMetrics(ReadOnlyArraysMixin, ResultMixin):
         The Mallory et al. (2025) code (``coverage_wu``) applies the
         threshold to one direction's share of a posterior decoded jointly
         over both running directions, with chance ``1 / (2 * n_bins)``. To
-        reproduce it, pass that share, ``result.joint(name)`` of a
-        :func:`~neurospatial.decoding.decode_jointly` result, to
-        :func:`trajectory_metrics` and call
+        reproduce it, pass the :func:`~neurospatial.decoding.decode_jointly`
+        result with ``template=name`` to :func:`trajectory_metrics` and call
         ``well_decoded_fraction(chance_bins=2 * env.n_bins)``. On unequal
         bins, ``1 / chance_bins`` is not the mass a uniform posterior puts in
         each bin; the papers used equal bins.
@@ -329,11 +330,12 @@ class TrajectoryMetrics(ReadOnlyArraysMixin, ResultMixin):
 @reads_pynapple_samples
 def trajectory_metrics(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | JointDecodingResult,
     times: NDArray[np.float64],
     *,
     spike_counts: NDArray[np.int64] | None = None,
     metric: Literal["geodesic", "euclidean"] | None = None,
+    template: str | None = None,
 ) -> TrajectoryMetrics:
     """Every published per-event metric used to accept or reject a replay event.
 
@@ -347,14 +349,18 @@ def trajectory_metrics(
     Parameters
     ----------
     env : Environment
-        The environment the posterior was decoded on.
-    posterior : NDArray[np.float64], shape (n_time_bins, n_bins)
-        Posterior probability mass per bin in each time bin of the event.
-        Each row sums to 1, or to less than 1 when it is one template's share
-        of a joint decode, ``result.joint(name)``, as in the Mallory et al.
-        (2025) and Bendor-lab code. Positions, jumps and spread use each row
-        rescaled to sum to 1; ``peak_probability`` and
-        ``well_decoded_fraction()`` use the mass as given.
+        The environment the posterior was decoded on; for a joint decode,
+        the environment of ``template``.
+    posterior : NDArray[np.float64] or JointDecodingResult
+        Posterior probability mass per bin in each time bin of the event,
+        shape (n_time_bins, n_bins); each row sums to 1. Or the event's
+        joint decode from :func:`~neurospatial.decoding.decode_jointly`,
+        with ``template`` naming the template measured, as in the Mallory
+        et al. (2025) and Bendor-lab code: positions, jumps and spread are
+        read from the posterior given the template, and ``peak_probability``
+        and ``well_decoded_fraction()`` from the template's share,
+        ``result.joint(template)``, whose rows sum to the template's
+        probability.
     times : NDArray[np.float64], shape (n_time_bins,)
         Center time of each posterior row, in seconds, increasing.
     spike_counts : NDArray[np.int64] or None, shape (n_time_bins, n_neurons), optional
@@ -369,6 +375,11 @@ def trajectory_metrics(
         track or 1-D environment and Euclidean on a 2-D or 3-D arena, where
         paths along the bin graph are longer than straight lines (Pfeiffer &
         Foster 2013 measured straight-line distances in the arena).
+    template : str or None, default=None
+        The template measured when ``posterior`` is a joint decode; not used
+        otherwise. To measure some of its time bins, such as one segment's,
+        decode those time bins' spike counts jointly: each time bin is
+        decoded on its own.
 
     Returns
     -------
@@ -380,8 +391,10 @@ def trajectory_metrics(
     ------
     ValueError
         If ``metric`` is not one of the options; if ``posterior`` does not
-        have one column per bin, or a row has NaN, Inf or negative entries,
-        no mass, or more than 1; if ``times`` does not have one finite,
+        have one column per bin, or a row has NaN, Inf or negative entries
+        or does not sum to 1; if ``template`` is given without a joint
+        decode, or is not one of its templates, or ``env`` is not the
+        template's environment; if ``times`` does not have one finite,
         increasing value per row; or if ``spike_counts`` does not have one
         row of finite, non-negative counts per time bin.
     CartesianOnlyError
@@ -520,7 +533,7 @@ def trajectory_metrics(
     """
     metrics, _ = _trajectory_metrics(
         env,
-        posterior,
+        _posterior_rows(posterior, template, _OPERATION, env=env),
         times,
         spike_counts=spike_counts,
         metric=metric,
@@ -536,30 +549,21 @@ def _check_metric(metric: Any, operation: str) -> None:
 
 def _trajectory_metrics(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     *,
     spike_counts: NDArray[np.int64] | None,
     metric: Literal["geodesic", "euclidean"] | None,
     operation: str,
-    given: NDArray[np.float64] | None = None,
-    massless_rows: bool = False,
 ) -> tuple[TrajectoryMetrics, tuple[NDArray[np.float64], NDArray[np.intp]]]:
     """:func:`trajectory_metrics`, naming ``operation`` in its errors.
 
     Also returns the :func:`_bin_distance_lookup` of the MAP bins, so a
     caller measuring further distances between them reuses it.
 
-    ``given``, for ``posterior`` a template's share of a joint decode, is
-    the posterior given the template, ``(n_time_bins, n_bins)``, from the
-    same decode: positions are read from it, and peak probabilities from
-    the share. A share row may then have no mass, where the template's
-    probability underflowed.
-
-    ``massless_rows``, without ``given``, accepts rows without mass, which
-    have no decoded position. Their positions, jumps and spread are those
-    of a uniform row, kept finite only so the arrays have one entry per
-    time bin; the caller must not read them (their peak probability is 0).
+    For a template's :class:`_Share` of a joint decode, positions, jumps and
+    spread are read from its posterior given the template, and the peak
+    probabilities from the share itself.
     """
     from neurospatial.decoding import map_bin, mean_position
     from neurospatial.environment import _track_extents
@@ -573,7 +577,10 @@ def _trajectory_metrics(
         "between (distance, angle) bins are not path lengths",
         fix="decode the event on the allocentric environment the animal ran in",
     )
-    raw = np.asarray(posterior, dtype=np.float64)
+    share = posterior if isinstance(posterior, _Share) else None
+    raw = np.asarray(
+        posterior if share is None else share.conditional, dtype=np.float64
+    )
     if raw.ndim != 2 or raw.shape[1] != env.n_bins or len(raw) == 0:
         raise ValueError(
             _format_error(
@@ -583,29 +590,23 @@ def _trajectory_metrics(
                 fix="pass the posterior decoded on this environment",
             )
         )
-    if given is None:
-        raw = _probability_rows(
-            raw, operation, upper="at_most_one", allow_empty=massless_rows
-        )
-        sums = raw.sum(axis=1, keepdims=True)
-        posterior = np.divide(
-            raw, sums, out=np.full_like(raw, 1.0 / raw.shape[1]), where=sums > 0
-        )
-    else:
-        raw = _probability_rows(raw, operation, upper="at_most_one", allow_empty=True)
-        posterior = _probability_rows(given, operation, upper="one", allow_empty=False)
-    times = _posterior_times(times, len(raw), operation, why=_STEP_WHY, increasing=True)
+    posterior = _probability_rows(raw, operation, allow_empty=False, takes_joint=True)
+    # The mass the peak probabilities read: the share itself, or the posterior.
+    mass = posterior if share is None else share.mass
+    times = _posterior_times(
+        times, len(posterior), operation, why=_STEP_WHY, increasing=True
+    )
     empty_time_bins = (
         None
         if spike_counts is None
-        else _empty_time_bins(spike_counts, len(raw), operation)
+        else _empty_time_bins(spike_counts, len(posterior), operation)
     )
     extents = _track_extents(env)
     if metric is None:
         metric = "euclidean" if extents is None else "geodesic"
 
     bins = map_bin(env, posterior)
-    rows = np.arange(len(raw))
+    rows = np.arange(len(posterior))
     centers = np.asarray(env.bin_centers, dtype=np.float64)
     means = mean_position(env, posterior)
     between, rows_of = _bin_distance_lookup(env, bins, metric)
@@ -627,13 +628,13 @@ def _trajectory_metrics(
     metrics = TrajectoryMetrics(
         map_bins=bins,
         map_positions=centers[bins],
-        peak_probability=raw[rows, bins],
+        peak_probability=mass[rows, bins],
         mean_positions=means,
         map_jumps=map_jumps,
         mean_jumps=mean_jumps,
         spread=spread,
         empty_time_bins=empty_time_bins,
-        max_posterior=raw.max(axis=0),
+        max_posterior=mass.max(axis=0),
         space_fractions=sizes / sizes.sum(),
         metric=metric,
         units=env.units,

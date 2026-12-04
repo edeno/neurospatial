@@ -441,9 +441,7 @@ def _track_positions(
             "environment, with one column per bin."
         )
         raise ValueError(msg)
-    posterior = _probability_rows(
-        posterior, operation, upper="one", allow_empty=allow_zero_rows
-    )
+    posterior = _probability_rows(posterior, operation, allow_empty=allow_zero_rows)
     # A stable sort keeps bins that are already in track order in place, so
     # sampling below draws the same bins as it would in bin numbering.
     order = np.argsort(starts, kind="stable")

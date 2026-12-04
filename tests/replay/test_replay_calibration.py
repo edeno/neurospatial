@@ -82,7 +82,7 @@ def _joint(track_a, track_b, rows_a, rows_b):
     times = np.arange(len(rows_a)) * DT
     return JointDecodingResult(
         template_names=("a", "b"),
-        template_probability=np.full((len(rows_a), 2), 0.5),
+        log_template_probability=np.log(np.full((len(rows_a), 2), 0.5)),
         conditional={
             "a": DecodingResult(
                 posterior=np.eye(track_a.n_bins)[rows_a], env=track_a, times=times

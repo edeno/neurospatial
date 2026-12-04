@@ -228,7 +228,7 @@ def test_joint_place_field_shuffles_shift_each_template_independently(
     monkeypatch.setattr(decoding, "decode_jointly", spy)
     replay_significance(
         env,
-        joint.joint("a"),
+        joint,
         times,
         score=_Recorder(),
         nulls="place_field_circular",
