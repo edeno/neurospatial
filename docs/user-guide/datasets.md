@@ -4,7 +4,7 @@ You want to try an analysis on a real recording: place fields from a rat in a
 maze, head-direction tuning from a mouse's thalamus, decoding from a bat in
 flight. Finding the archive, reading its file layout, and working out the
 units, the clock and the apparatus can take longer than the analysis.
-`neurospatial.datasets` does that work once, for seventeen published datasets, and
+`neurospatial.datasets` does that work once, for twenty-two published datasets, and
 hands you the arrays neurospatial's functions take.
 
 ```bash
@@ -305,13 +305,14 @@ detection, where it states them. `rec.lfp.unit_basis` and
 Ask for the channels you need: [`forli_2025`](../datasets/forli_2025.md) holds 384
 channels, one 53 MB in memory and all of them 405 GB, and
 [`huszar_2022`](../datasets/huszar_2022.md)'s LFP sits in raw files of up to
-184 GB, which `stream=True` reads by byte range. Eight datasets have an LFP:
+184 GB, which `stream=True` reads by byte range. Nine datasets have an LFP:
 `forli_2025`, `igata_2021` (every tetrode of the session, read from its own
 files), `bhattarai_2020` (one channel), `carey_2019` (each channel from its own
 file), `huszar_2022` (12 sessions), `olafsdottir_2016` (the two or three
 wires the recording saved at 4.8 kHz, each trial's file joined on the day's
-clock) and `tirole_2022` (the authors' four chosen channels, 1.2 to 1.7 GB per
-session). [`shin_2019`](../datasets/shin_2019.md) holds the LFP of every tetrode inside
+clock), `tirole_2022` (the authors' four chosen channels, 1.2 to 1.7 GB per
+session) and `diba_2007` (the session archive's `.eeg`, fetched on request).
+[`shin_2019`](../datasets/shin_2019.md) holds the LFP of every tetrode inside
 its 28 to 47 GB files, which are never downloaded:
 `rec.lfp.fetch(channels, stream=True)` reads 14 to 24 GB however few channels
 you ask for, so ask for all you need in one call.
