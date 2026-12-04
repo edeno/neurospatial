@@ -5363,7 +5363,9 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "shuffle or p-value code, so p = k / 100 < 0.2 is inherited from "
         "OLAFSDOTTIR_2017, a reading of the text (no formula is given). It "
         "allows at most 19 shuffles at least as high, as (k + 1) / (n + 1) "
-        "would.",
+        "would. k counts shuffles that tie the event (p_ties='count', the "
+        "default); neither the paper nor its code says how ties were "
+        "counted.",
         "Supplementary Fig. 3 marks the 95th percentile of the shuffles as "
         "the threshold for significance, which contradicts the Methods and "
         "main text (p < 0.2 for the 1,826 replay events); the Methods are "
