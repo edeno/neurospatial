@@ -1503,133 +1503,58 @@ def _paper_watch_out(session: str, n_ca1: int) -> str:
     )
 
 
-def load_session(
-    entry: SessionEntry, path_or_stream: str | os.PathLike[str]
-) -> Recording:
-    """Read one recording day's files into a :class:`Recording`.
+def _session_notes(
+    entry: SessionEntry,
+    trials: list[_Trial],
+    units: pd.DataFrame,
+    track: PositionTrack,
+    *,
+    length: float,
+    times: NDArray[np.float64],
+    positions: NDArray[np.float64],
+    headings: NDArray[np.float64],
+    distance: NDArray[np.float64],
+    width: float,
+    spikes: dict[int, _Spikes],
+    lost_spikes: list[str],
+    runs: NDArray[np.float64],
+    direction: NDArray[np.str_],
+    stops: NDArray[np.float64],
+    epochs: Mapping[str, NDArray[np.float64]],
+) -> list[str]:
+    """The day's watch-outs found in its files, in order.
 
     Parameters
     ----------
     entry : SessionEntry
-        The session's registry entry.
-    path_or_stream : str or path
-        The directory holding the fetched members.
+    trials : list of _Trial
+    units : pandas.DataFrame
+        The units table.
+    track : PositionTrack
+        The track trial's ``.pos``.
+    length : float
+        The fitted Z's length, cm.
+    times, positions, headings : ndarray
+        The track trial's samples, s, cm and radians.
+    distance : ndarray, shape (n_time,)
+        Each sample's distance from the track, cm.
+    width : float
+        ``track_width``, cm.
+    spikes : dict of int to _Spikes
+        Each tetrode's spikes over the day.
+    lost_spikes : list of str
+        The zero-filled tetrode files' notes.
+    runs, direction : ndarray
+        The runs and their directions (:func:`run_intervals`).
+    stops : ndarray, shape (n_stops, 2)
+        The corner stops.
+    epochs : mapping of str to ndarray
+        The day's epochs, with ``engaged`` and ``disengaged``.
 
     Returns
     -------
-    Recording
-        Unchecked; :func:`neurospatial.datasets.load` runs the checks.
-
-    Raises
-    ------
-    ValueError
-        If a trial lacks its ``.set`` or ``.pos``, two trials overlap, a cut
-        file is for another trial or another number of spikes, the track
-        trial's ``.set`` has no ``lightBearing_1`` angle, an ``.egf`` file's
-        slot is not saved on a channel in its ``.set``, or a file breaks its
-        format.
-
-    Warns
-    -----
-    UserWarning
-        For each tetrode file whose end is zero-filled: which spikes it
-        lost, and whether any unit loses spikes. The same note is in the
-        recording's watch-outs.
+    list of str
     """
-    from neurospatial import Intervals
-
-    folder = Path(path_or_stream)
-    names = {Path(member.path).name for member in entry.members}
-    trials = _trials(folder, names)
-    rat = entry.session.split("-")[0]
-    track_trial = next(t for t in trials if t.kind == "track1")
-    track = read_position(track_trial.position)
-    times = track.times
-    positions = _positions_cm(track, 0)
-    little = _positions_cm(track, 1)
-    bearing = _light_bearing(track_trial)
-    headings = _headings(positions, little, bearing)
-    env, nodes, width, placement = _declared_track(times, positions, entry.session)
-    linear, distance = _linear(positions, nodes)
-    length = float(np.sum(np.linalg.norm(np.diff(nodes, axis=0), axis=1)))
-    runs, direction = run_intervals(times, linear, length)
-
-    tetrodes = sorted({t for trial in trials for t in trial.tetrodes})
-    spikes = {t: _tetrode_spikes(trials, t) for t in tetrodes}
-    spike_times, units = _units(spikes, trials, rat)
-    lost_spikes = [
-        _lost_spikes_watch_out(tetrode, lost)
-        for tetrode, day in spikes.items()
-        for lost in day.lost
-    ]
-    for note in lost_spikes:
-        warnings.warn(note, UserWarning, stacklevel=3)  # load_session <- load <- user
-
-    epochs: dict[str, NDArray[np.float64]] = {
-        EPOCHS[t.kind]: np.array([[t.start, t.start + t.duration]]) for t in trials
-    }
-    epochs["outbound"] = runs[direction == "outbound"]
-    epochs["inbound"] = runs[direction == "inbound"]
-    corners = np.cumsum(np.linalg.norm(np.diff(nodes, axis=0), axis=1))[:-1]
-    stops, stop_direction, stop_corner = corner_stops(times, linear, corners)
-    epochs["corner_stops"] = stops
-    epochs["engaged"], epochs["disengaged"] = engagement_sections(stops)
-    params: dict[str, Any] = {
-        "bin_size": BIN_SIZE,
-        "min_speed": MIN_SPEED,
-        "bandwidth": BANDWIDTH,
-        "dt": DT,
-        "replay_dt": REPLAY_DT,
-        "analysis_epochs": runs,
-        "train_epochs": runs[::2],
-        "test_epochs": runs[1::2],
-        "track_nodes": nodes,
-        "track_length": length,
-        "track_width": width,
-        "end_exclusion": END_EXCLUSION,
-        "corner_exclusion": CORNER_EXCLUSION,
-        "min_speed_2017": MIN_SPEED_2017,
-        "immobile_speed": IMMOBILE_SPEED,
-        "corner_stop_direction": stop_direction,
-        "corner_stop_corner": stop_corner,
-        "paper_session": (PAPER_SESSIONS.get(entry.session) or (None, None, ""))[:2],
-        "little_led_positions": little,
-    }
-    for trial in trials:
-        if trial.kind == "track1":
-            continue
-        other = read_position(trial.position)
-        name = EPOCHS[trial.kind]
-        params[f"{name}_times"] = other.times + trial.start
-        params[f"{name}_positions"] = _positions_cm(other, 0)
-
-    files = {
-        f"T{t}": tuple(
-            (trial.tetrodes[t].name, f"{trial.stem}.set")
-            for trial in trials
-            if t in trial.tetrodes
-        )
-        for t in tetrodes
-    }
-    marks = SpikeMarks(
-        electrodes=tuple(f"T{t}" for t in tetrodes),
-        times=tuple(spikes[t].times for t in tetrodes),
-        amplitudes=tuple(spikes[t].amplitudes for t in tetrodes),
-        clusters=tuple(spikes[t].clusters for t in tetrodes),
-        unit="uV",
-        basis=Conversion(
-            "marks: each channel's largest stored sample of the spike's 50 x "
-            "1000 ADC_fullscale_mv / (gain_ch 128), in microvolts",
-            "stated",
-            "the dacqUSB document's tetrode layout (50 8-bit samples per "
-            "channel); ephysiopy's axonaIO scales tetrode waveforms by "
-            "ADC_fullscale_mv / 1000 / gain / 128 volts with the gains of "
-            "channels 4 (tetrode - 1) to 4 (tetrode - 1) + 3",
-        ),
-        reader=functools.partial(read_waveforms, files=files),
-        folder=folder,
-        regions={f"T{t}": _region(rat, t) for t in tetrodes},
-    )
     gaps = [
         f"{EPOCHS[b.kind]} starts {b.start - (a.start + a.duration):.0f} s after "
         f"{EPOCHS[a.kind]} ends"
@@ -1693,6 +1618,155 @@ def load_session(
                 "ripple_detection leaves out an event with any sample of unknown "
                 "speed."
             )
+    return notes
+
+
+def load_session(
+    entry: SessionEntry, path_or_stream: str | os.PathLike[str]
+) -> Recording:
+    """Read one recording day's files into a :class:`Recording`.
+
+    Parameters
+    ----------
+    entry : SessionEntry
+        The session's registry entry.
+    path_or_stream : str or path
+        The directory holding the fetched members.
+
+    Returns
+    -------
+    Recording
+        Unchecked; :func:`neurospatial.datasets.load` runs the checks.
+
+    Raises
+    ------
+    ValueError
+        If a trial lacks its ``.set`` or ``.pos``, two trials overlap, a cut
+        file is for another trial or another number of spikes, the track
+        trial's ``.set`` has no ``lightBearing_1`` angle, an ``.egf`` file's
+        slot is not saved on a channel in its ``.set``, or a file breaks its
+        format.
+
+    Warns
+    -----
+    UserWarning
+        For each tetrode file whose end is zero-filled: which spikes it
+        lost, and whether any unit loses spikes. The same note is in the
+        recording's watch-outs.
+    """
+    from neurospatial import Intervals
+
+    folder = Path(path_or_stream)
+    names = {Path(member.path).name for member in entry.members}
+    trials = _trials(folder, names)
+    rat = entry.session.split("-")[0]
+    track_trial = next(t for t in trials if t.kind == "track1")
+    track = read_position(track_trial.position)
+    times = track.times
+    positions = _positions_cm(track, 0)
+    little = _positions_cm(track, 1)
+    bearing = _light_bearing(track_trial)
+    headings = _headings(positions, little, bearing)
+    env, nodes, width, placement = _declared_track(times, positions, entry.session)
+    linear, distance = _linear(positions, nodes)
+    segments = np.linalg.norm(np.diff(nodes, axis=0), axis=1)
+    length = float(np.sum(segments))
+    runs, direction = run_intervals(times, linear, length)
+
+    tetrodes = sorted({t for trial in trials for t in trial.tetrodes})
+    spikes = {t: _tetrode_spikes(trials, t) for t in tetrodes}
+    spike_times, units = _units(spikes, trials, rat)
+    lost_spikes = [
+        _lost_spikes_watch_out(tetrode, lost)
+        for tetrode, day in spikes.items()
+        for lost in day.lost
+    ]
+    for note in lost_spikes:
+        warnings.warn(note, UserWarning, stacklevel=3)  # load_session <- load <- user
+
+    epochs: dict[str, NDArray[np.float64]] = {
+        EPOCHS[t.kind]: np.array([[t.start, t.start + t.duration]]) for t in trials
+    }
+    epochs["outbound"] = runs[direction == "outbound"]
+    epochs["inbound"] = runs[direction == "inbound"]
+    corners = np.cumsum(segments)[:-1]
+    stops, stop_direction, stop_corner = corner_stops(times, linear, corners)
+    epochs["corner_stops"] = stops
+    epochs["engaged"], epochs["disengaged"] = engagement_sections(stops)
+    params: dict[str, Any] = {
+        "bin_size": BIN_SIZE,
+        "min_speed": MIN_SPEED,
+        "bandwidth": BANDWIDTH,
+        "dt": DT,
+        "replay_dt": REPLAY_DT,
+        "analysis_epochs": runs,
+        "train_epochs": runs[::2],
+        "test_epochs": runs[1::2],
+        "track_nodes": nodes,
+        "track_length": length,
+        "track_width": width,
+        "end_exclusion": END_EXCLUSION,
+        "corner_exclusion": CORNER_EXCLUSION,
+        "min_speed_2017": MIN_SPEED_2017,
+        "immobile_speed": IMMOBILE_SPEED,
+        "corner_stop_direction": stop_direction,
+        "corner_stop_corner": stop_corner,
+        "paper_session": (PAPER_SESSIONS.get(entry.session) or (None, None, ""))[:2],
+        "little_led_positions": little,
+    }
+    for trial in trials:
+        if trial.kind == "track1":
+            continue
+        other = read_position(trial.position)
+        name = EPOCHS[trial.kind]
+        params[f"{name}_times"] = other.times + trial.start
+        params[f"{name}_positions"] = _positions_cm(other, 0)
+
+    files = {
+        f"T{t}": tuple(
+            (trial.tetrodes[t].name, f"{trial.stem}.set")
+            for trial in trials
+            if t in trial.tetrodes
+        )
+        for t in tetrodes
+    }
+    marks = SpikeMarks(
+        electrodes=tuple(f"T{t}" for t in tetrodes),
+        times=tuple(spikes[t].times for t in tetrodes),
+        amplitudes=tuple(spikes[t].amplitudes for t in tetrodes),
+        clusters=tuple(spikes[t].clusters for t in tetrodes),
+        unit="uV",
+        basis=Conversion(
+            "marks: each channel's largest stored sample of the spike's 50 x "
+            "1000 ADC_fullscale_mv / (gain_ch 128), in microvolts",
+            "stated",
+            "the dacqUSB document's tetrode layout (50 8-bit samples per "
+            "channel); ephysiopy's axonaIO scales tetrode waveforms by "
+            "ADC_fullscale_mv / 1000 / gain / 128 volts with the gains of "
+            "channels 4 (tetrode - 1) to 4 (tetrode - 1) + 3",
+        ),
+        reader=functools.partial(read_waveforms, files=files),
+        folder=folder,
+        regions={f"T{t}": _region(rat, t) for t in tetrodes},
+    )
+    notes = _session_notes(
+        entry,
+        trials,
+        units,
+        track,
+        length=length,
+        times=times,
+        positions=positions,
+        headings=headings,
+        distance=distance,
+        width=width,
+        spikes=spikes,
+        lost_spikes=lost_spikes,
+        runs=runs,
+        direction=direction,
+        stops=stops,
+        epochs=epochs,
+    )
     return Recording(
         **entry.identity(path_or_stream),
         animal=f"rat {rat}",
