@@ -523,14 +523,14 @@ class TestJointDecode:
         counts, grid = bin_spikes_in_time(
             list(event.spike_times), dt=DT, t_start=0.0, t_stop=event.duration
         )
-        share = decode_jointly(envs, counts, models, dt=DT).joint("a")
-        return envs, models, counts, grid, share
+        joint = decode_jointly(envs, counts, models, dt=DT)
+        return envs, models, counts, grid, joint
 
     def test_tirole_on_one_tracks_share_of_a_joint_decode(self, two_tracks):
-        envs, models, counts, grid, share = two_tracks
+        envs, models, counts, grid, joint = two_tracks
         result = detect_replay(
             envs,
-            share,
+            joint,
             grid,
             replay_method=_fast(TIROLE_2022),
             spike_counts=counts,
@@ -541,12 +541,28 @@ class TestJointDecode:
         )
         assert result.is_replay, result.summary()
 
-    def test_one_tracks_rate_maps_do_not_reproduce_a_joint_share(self, two_tracks):
-        envs, models, counts, grid, share = two_tracks
+    def test_other_rate_maps_do_not_reproduce_the_joint_decode(self, two_tracks):
+        envs, models, counts, grid, joint = two_tracks
         with pytest.raises(ValueError, match="does not reproduce posterior"):
             detect_replay(
+                envs,
+                joint,
+                grid,
+                replay_method=_fast(TIROLE_2022),
+                spike_counts=counts,
+                encoding_models={"a": models["a"], "b": 2.0 * models["b"]},
+                dt=DT,
+                template="a",
+                rng=0,
+            )
+
+    def test_a_bare_share_is_refused(self, two_tracks):
+        """A share's rows sum to its template's probability, not to 1."""
+        envs, models, counts, grid, joint = two_tracks
+        with pytest.raises(ValueError, match="pass result itself with template=name"):
+            detect_replay(
                 envs["a"],
-                share,
+                np.asarray(joint.joint("a")),
                 grid,
                 replay_method=_fast(TIROLE_2022),
                 spike_counts=counts,
@@ -554,11 +570,21 @@ class TestJointDecode:
                 dt=DT,
                 rng=0,
             )
+        with pytest.raises(ValueError, match="not a JointDecodingResult"):
+            detect_replay(
+                envs,
+                joint.conditional["a"].posterior,
+                grid,
+                replay_method=SILVA_2015,
+                template="a",
+            )
 
     def test_a_mapping_of_environments_needs_a_template(self, two_tracks):
-        envs, _, _, grid, share = two_tracks
+        envs, _, _, grid, joint = two_tracks
         with pytest.raises(ValueError, match="needs template"):
-            detect_replay(envs, share, grid, replay_method=SILVA_2015)
+            detect_replay(
+                envs, joint.conditional["a"].posterior, grid, replay_method=SILVA_2015
+            )
 
 
 class TestCompareStreamsAndPool:
@@ -1017,8 +1043,12 @@ class TestSegmentationRecipes:
         assert p_value(False) < 1.0
 
     def test_chance_counts_every_template_of_a_joint_decode(self, place_code):
-        """Peak mass 0.02 on one track of two: 1.5 x chance is 0.015."""
-        env, rates = place_code
+        """Peak mass 0.02 on one track of two: 1.5 x chance is 0.015, not 0.03.
+
+        Over one track's 50 bins, 1.5 x chance would be 0.03, which 0.02
+        fails; a peak of 0.01 fails 0.015 too.
+        """
+        env, _ = place_code
         method = ReplayMethod(
             name="chance",
             reference="test",
@@ -1028,25 +1058,18 @@ class TestSegmentationRecipes:
                 relative_to={"min_peak_probability": "chance"},
             ),
         )
-        share = 0.02 * _one_hot(env, range(10))
+        sweep = _one_hot(env, range(10))
         times = _steps(10)
-        joint = detect_replay(
-            {"a": env, "b": env}, share, times, replay_method=method, template="a"
-        )
-        alone = detect_replay(env, share, times, replay_method=method)
-        assert joint.is_replay
-        assert not alone.is_replay
-        both = detect_replay(
-            env,
-            share,
-            times,
-            replay_method=method,
-            template="a",
-            encoding_models={"a": rates, "b": rates},
-        )
-        assert both.is_replay
-        with pytest.raises(ValueError, match="every template's rate maps"):
-            detect_replay(env, share, times, replay_method=method, template="a")
+        for envs in (env, {"outbound": env, "inbound": env}):
+            for p_outbound, replay in ((0.02, True), (0.01, False)):
+                result = detect_replay(
+                    envs,
+                    _joint_event(env, sweep, sweep, p_outbound),
+                    times,
+                    replay_method=method,
+                    template="outbound",
+                )
+                assert result.is_replay is replay
 
     def test_methods_without_segmentation_ignore_valid_time_bins(self, place_code):
         env, _ = place_code
@@ -1282,6 +1305,12 @@ def direction_track():
     )
 
 
+def _log(probability):
+    """Log template probabilities; a probability of 0 is -inf."""
+    with np.errstate(divide="ignore"):
+        return np.log(np.asarray(probability, dtype=float))
+
+
 def _joint_event(env, outbound, inbound, p_outbound):
     """A joint decode whose conditional posteriors are given row by row.
 
@@ -1293,7 +1322,7 @@ def _joint_event(env, outbound, inbound, p_outbound):
     times = _steps(len(outbound))
     return JointDecodingResult(
         template_names=("outbound", "inbound"),
-        template_probability=np.column_stack([p_outbound, 1.0 - p_outbound]),
+        log_template_probability=_log(np.column_stack([p_outbound, 1.0 - p_outbound])),
         conditional={
             "outbound": DecodingResult(posterior=outbound, env=env, times=times),
             "inbound": DecodingResult(posterior=inbound, env=env, times=times),
@@ -2289,7 +2318,7 @@ class TestWeightedCorrelationRecipes:
         times = _steps(10)
         event = JointDecodingResult(
             template_names=("outbound", "inbound"),
-            template_probability=np.full((10, 2), 0.5),
+            log_template_probability=np.log(np.full((10, 2), 0.5)),
             conditional={
                 "outbound": DecodingResult(
                     posterior=_one_hot(env, range(10)), env=env, times=times

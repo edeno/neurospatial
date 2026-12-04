@@ -25,13 +25,14 @@ from neurospatial._pynapple import reads_pynapple_samples
 from neurospatial._results import ReadOnlyArraysMixin, ResultMixin
 from neurospatial._validation import is_integer_at_least, validate_choice
 from neurospatial.replay._compare import _compare
-from neurospatial.replay._inputs import _STEP_WHY, _posterior_times
+from neurospatial.replay._inputs import _STEP_WHY, _posterior_rows, _posterior_times
 from neurospatial.replay.criteria import (
     _check_metric,
     _trajectory_metrics,
 )
 
 if TYPE_CHECKING:
+    from neurospatial.decoding import JointDecodingResult
     from neurospatial.environment import Environment
 
 _OPERATION = "replay_segments()"
@@ -265,7 +266,7 @@ class ReplaySegmentsResult(ReadOnlyArraysMixin, ResultMixin):
 @reads_pynapple_samples
 def replay_segments(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | JointDecodingResult,
     times: NDArray[np.float64],
     *,
     max_jump: float,
@@ -281,6 +282,7 @@ def replay_segments(
     min_dispersion: float | None = None,
     valid_time_bins: NDArray[np.bool_] | None = None,
     metric: Literal["geodesic", "euclidean"] | None = None,
+    template: str | None = None,
 ) -> ReplaySegmentsResult:
     """Cut a decoded event into segments in which the position moves smoothly.
 
@@ -292,9 +294,8 @@ def replay_segments(
     this order:
 
     1. **Reject time bins** marked invalid in ``valid_time_bins``, whose
-       posterior row has no mass, whose posterior spread is not below
-       ``max_spread``, or whose peak probability is not above
-       ``min_peak_probability``.
+       posterior spread is not below ``max_spread``, or whose peak
+       probability is not above ``min_peak_probability``.
     2. **Split at jumps.** A jump is the distance between the decoded
        positions of consecutive time bins ``t - 1`` and ``t``; a jump not
        below ``max_jump`` separates them. ``jump_rule`` sets whether a bin
@@ -318,19 +319,19 @@ def replay_segments(
     Parameters
     ----------
     env : Environment
-        The environment the posterior was decoded on.
-    posterior : NDArray[np.float64], shape (n_time_bins, n_bins)
-        Posterior probability mass per bin in each time bin of the event.
-        Each row sums to 1, or to less than 1 when it is one template's
-        share of a joint decode, ``result.joint(name)``; positions, jumps
-        and spread then use each row rescaled to sum to 1, and the peak
-        probability uses the mass as given, as in
-        :func:`trajectory_metrics`. A row may have no mass: in a share, a
-        time bin where the template's probability underflowed to 0, as one
-        or two spikes of a cell silent on the template make it. Such a time
-        bin has no position on the template and is treated as invalid (see
-        ``valid_time_bins``); a row with any mass, however small, keeps its
-        position.
+        The environment the posterior was decoded on; for a joint decode,
+        the environment of ``template``.
+    posterior : NDArray[np.float64] or JointDecodingResult
+        Posterior probability mass per bin in each time bin of the event,
+        shape (n_time_bins, n_bins); each row sums to 1. Or the event's
+        joint decode from :func:`~neurospatial.decoding.decode_jointly`,
+        with ``template`` naming the template segmented: positions, jumps
+        and spread are read from the posterior given the template, and the
+        peak probability from the template's share, ``result.joint(template)``,
+        as in :func:`trajectory_metrics`. A time bin in which another
+        template explains the spikes keeps its position on this template,
+        but its peak probability is small and fails any
+        ``min_peak_probability``.
     times : NDArray[np.float64], shape (n_time_bins,)
         Center time of each posterior row, in seconds, increasing.
     max_jump : float
@@ -391,17 +392,19 @@ def replay_segments(
         False for time bins that must not be part of a trajectory, such as
         bins with too few active cells (Carey et al. 2019: fewer than 4) or
         while the animal runs (Widloski & Foster 2022: 5 cm/s or faster).
-        Rows of ``posterior`` without mass are invalid too. Invalid bins are
-        rejected like a blurred bin: they split segments, and merging may
-        bridge them. With ``jump_rule="drop_earlier"``, the bin before an
-        invalid bin is rejected too, because its jump to the next position
-        is undefined. None treats every time bin with mass as valid. Keep
-        the rows in ``posterior`` rather than deleting them: deleting rows
-        makes their neighbors consecutive and measures a jump across them.
+        They are rejected like a blurred bin: they split segments, and
+        merging may bridge them. With ``jump_rule="drop_earlier"``, the bin
+        before an invalid bin is rejected too, because its jump to the next
+        position is undefined. None treats every time bin as valid. Keep the
+        rows in ``posterior`` rather than deleting them: deleting rows makes
+        their neighbors consecutive and measures a jump across them.
     metric : {"geodesic", "euclidean"} or None, default=None
         Distance between MAP bins, as in :func:`trajectory_metrics`: None
         uses geodesic on a track or 1-D environment and Euclidean in an
         arena. Distances between posterior means are Euclidean.
+    template : str or None, default=None
+        The template segmented when ``posterior`` is a joint decode; not
+        used otherwise.
 
     Returns
     -------
@@ -417,9 +420,10 @@ def replay_segments(
         options; if a threshold is out of range; if only one of the merge
         thresholds is given; if ``valid_time_bins`` is not one boolean per
         row; if ``posterior`` does not have one column per
-        bin, or a row has NaN, Inf or negative entries or sums to more than
-        1; or if ``times`` does not have one finite, increasing value
-        per row.
+        bin, or a row has NaN, Inf or negative entries or does not sum to
+        1; if ``template`` is given without a joint decode, or is not one of
+        its templates, or ``env`` is not the template's environment; or if
+        ``times`` does not have one finite, increasing value per row.
     CartesianOnlyError
         If ``env`` is an egocentric polar environment.
 
@@ -544,8 +548,9 @@ def replay_segments(
       jump_rule="drop_earlier", max_spread=10.0, merge_max_time_gap=0.05,
       merge_max_distance=20.0, min_duration=0.1, min_dispersion=12.0``;
       every segment.
-    - Mallory et al. (2025): on the template share ``result.joint(name)``
-      with more posterior, ``max_jump=0.4 * track_length, method="map",
+    - Mallory et al. (2025): on the joint decode ``result`` with
+      ``template=`` the template with more posterior, ``max_jump=0.4 *
+      track_length, method="map",
       min_peak_probability=5 / (2 * env.n_bins), merge_max_time_gap=0.05,
       merge_max_distance=0.4 * track_length, min_duration=0.03``; keep
       ``result.longest``. The code compares the templates' posterior with
@@ -602,12 +607,11 @@ def replay_segments(
 
     metrics, map_distances = _trajectory_metrics(
         env,
-        posterior,
+        _posterior_rows(posterior, template, _OPERATION, env=env),
         times,
         spike_counts=None,
         metric=metric,
         operation=_OPERATION,
-        massless_rows=True,
     )
     times = _posterior_times(
         times, metrics.n_time_bins, _OPERATION, why=_STEP_WHY, increasing=True
@@ -616,11 +620,11 @@ def replay_segments(
     distance = _distance_function(metrics, method, map_distances)
     jumps = metrics.map_jumps if method == "map" else metrics.mean_jumps
 
-    # A row without mass has no position (its peak, the row's largest
-    # entry, is 0), so its metrics are never read: it is invalid.
-    valid = metrics.peak_probability > 0
-    if valid_time_bins is not None:
-        valid &= _valid_time_bins(valid_time_bins, n_time_bins)
+    valid = (
+        np.ones(n_time_bins, dtype=bool)
+        if valid_time_bins is None
+        else _valid_time_bins(valid_time_bins, n_time_bins)
+    )
     accepted = _accepted_time_bins(metrics, jumps, valid, checked)
     bounds, lone, on_trajectory = _pieces(
         accepted, distance, max_jump=max_jump, max_gap_bins=checked["max_gap_bins"]

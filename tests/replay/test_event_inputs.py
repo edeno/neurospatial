@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,6 +17,7 @@ from neurospatial.replay import (
     detect_trajectory_radon,
     event_properties,
     fit_linear_trajectory,
+    replay_segments,
     replay_significance,
     trajectory_metrics,
     weighted_correlation,
@@ -255,9 +255,16 @@ class TestVanishingTemplate:
 
 
 class TestTemplateWithoutMass:
-    """A share that underflows to 0 in every time bin has no weighted correlation."""
+    """A share that underflows to 0 in every time bin is weighed exactly.
 
-    def test_the_event_gets_no_verdict(self, track):
+    The weighted correlation with ``row_normalization="none"`` weighs each
+    time bin by the template's probability. It does not change when every
+    weight is multiplied by one number, so the share is weighed relative to
+    its most probable time bin, which keeps mass where the share has none.
+    """
+
+    @pytest.fixture(scope="class")
+    def underflowed(self, track):
         env, rates = track
         counts = _sweep_counts()
         counts[:, 0] = 40  # every bin: impossible on the "in" maps
@@ -266,6 +273,10 @@ class TestTemplateWithoutMass:
         silent[0] = 0.0
         maps = {"out": rates, "in": silent}
         joint = decode_jointly(env, counts, maps, dt=DT, times=times)
+        return env, maps, counts, times, joint
+
+    def test_the_event_and_every_shuffle_are_scored(self, underflowed):
+        env, maps, counts, times, joint = underflowed
         assert not joint.joint("in").any()
         result = detect_replay(
             env,
@@ -278,18 +289,46 @@ class TestTemplateWithoutMass:
             template="in",
             rng=0,
         )
-        assert np.isnan(result.score)
-        assert not result.is_replay
+        log_p = joint.log_template_probability[:, 1]
+        weights = (
+            np.asarray(joint.conditional["in"].posterior)
+            * np.exp(log_p - log_p.max())[:, None]
+        )
+        expected = weighted_correlation(env, weights, times, row_normalization="none")
+        assert result.score == pytest.approx(expected.score)
+        assert result.n_shuffles_used == 30
 
-    def test_a_shuffle_without_mass_scores_nan(self, joint_sweep):
-        from neurospatial.replay.significance import _WeightedCorrelationScorer
+    def test_zeroed_time_bins_do_not_set_the_weights_scale(self):
+        """A zeroed time bin's probability cannot leave the others without mass.
 
+        Template probability exp(-800) in the spiking bins and 0.5 in the
+        bin without spikes: scaled by the zeroed bin, the others would
+        underflow to 0.
+        """
+        from neurospatial.replay._inputs import _Share
+
+        share = _Share(np.eye(4)[:3], np.array([-800.0, -801.0, np.log(0.5)]))
+        weights = share.zeroed(np.array([False, False, True])).weights
+        np.testing.assert_allclose(weights.sum(axis=1), [1.0, np.exp(-1.0), 0.0])
+
+    def test_a_share_with_mass_scores_as_the_share(self, joint_sweep):
+        """Weighing relative to the most probable time bin changes no score."""
         env, _maps, _counts, times, joint = joint_sweep
-        share = joint.joint("out")
-        scorer = _WeightedCorrelationScorer(env, share, times, row_normalization="none")
-        scores = scorer.scores([share, np.zeros_like(share), share], 3)
-        assert np.isnan(scores[1])
-        assert scores[0] == scores[2] == pytest.approx(scorer.observe().score)
+        result = replay_significance(
+            env,
+            joint,
+            times,
+            score=weighted_correlation,
+            score_options={"row_normalization": "none"},
+            nulls=("column_cycle",),
+            template="out",
+            n_shuffles=10,
+            rng=0,
+        )
+        expected = weighted_correlation(
+            env, joint.joint("out"), times, row_normalization="none"
+        )
+        assert result.observed.score == pytest.approx(expected.score, abs=1e-12)
 
 
 def test_a_sampled_score_without_shuffles_follows_the_seed(track, monkeypatch):
@@ -372,8 +411,12 @@ def share_with_underflowed_rows(track):
     return env, maps, counts, times, joint
 
 
-class TestSegmentingAShareWithoutMass:
-    """A time bin where the template's share has no mass is an invalid bin."""
+class TestSegmentingAnUnderflowedShare:
+    """A time bin where the template's share underflows to 0 keeps its position.
+
+    Positions are read given the template; the share's peak probability
+    there is 0, so a preset with a peak threshold rejects the time bin.
+    """
 
     def test_the_share_has_no_mass_in_three_time_bins(
         self, share_with_underflowed_rows
@@ -403,22 +446,43 @@ class TestSegmentingAShareWithoutMass:
         )
         assert result.error == ""
         assert result.segments is not None
-        assert not result.segments.trajectory_time_bins[UNDERFLOWED_ROWS].any()
+        options = method.segmentation.resolved_options(
+            env, n_decoded_bins=2 * env.n_bins
+        )
+        valid = replay_methods._valid_rows(method, counts, None)
+        expected = replay_segments(
+            env, joint, times, template="A", valid_time_bins=valid, **options
+        )
+        np.testing.assert_array_equal(result.segments.segments, expected.segments)
+        if options.get("min_peak_probability") is not None:
+            assert not result.segments.trajectory_time_bins[UNDERFLOWED_ROWS].any()
+        else:
+            alone = replay_segments(
+                env,
+                joint.conditional["A"].posterior,
+                times,
+                valid_time_bins=valid,
+                **options,
+            )
+            np.testing.assert_array_equal(result.segments.segments, alone.segments)
 
-    def test_segment_detection_shuffles_shares_alike(
+    def test_segment_detection_reads_shares_in_the_event_and_shuffles(
         self, share_with_underflowed_rows, monkeypatch
     ):
         """Igata et al.'s segment test sees the share in the event and shuffles.
 
-        Its peak threshold is relative to chance over both templates, so the
-        shuffles are shares too, and their underflowed rows stay empty.
+        Its peak threshold is relative to chance over both templates, so
+        each shuffle decoded again is a share too, with the template's
+        probability decoded again.
         """
+        from neurospatial.replay._inputs import _Share
+
         env, maps, counts, times, joint = share_with_underflowed_rows
         seen = []
         segment = replay_segments_module.replay_segments
 
         def recording_segments(env, posterior, times, **options):
-            seen.append(np.array(posterior))
+            seen.append(posterior)
             return segment(env, posterior, times, **options)
 
         monkeypatch.setattr(
@@ -435,16 +499,69 @@ class TestSegmentingAShareWithoutMass:
             template="A",
             rng=0,
         )
-        assert result.segments.segments.tolist() == [[0, 8]]
         assert result.n_shuffles_used == 19
         # The event (before the test, in the test, and when segmented) and
         # each of its 19 place-field shuffles.
         assert len(seen) == 3 + 19
-        share = np.asarray(joint.joint("A"))
+        assert all(isinstance(posterior, _Share) for posterior in seen)
+        share = _Share.of(joint, "A")
         for posterior in (seen[0], seen[1], seen[-1]):
-            np.testing.assert_array_equal(posterior, share)
-        for posterior in seen:
-            assert np.all(posterior[UNDERFLOWED_ROWS] == 0.0)
+            np.testing.assert_array_equal(posterior.conditional, share.conditional)
+            np.testing.assert_array_equal(
+                posterior.log_probability, share.log_probability
+            )
+        for posterior in seen[2:-1]:
+            np.testing.assert_allclose(posterior.conditional.sum(axis=1), 1.0)
+            assert not np.array_equal(posterior.log_probability, share.log_probability)
+        assert not result.segments.trajectory_time_bins[UNDERFLOWED_ROWS].any()
+
+    @pytest.mark.parametrize(
+        "null", ["column_cycle", "time_bin_permutation", "time_bin_circular"]
+    )
+    def test_nulls_that_move_rows_shuffle_the_share(
+        self, share_with_underflowed_rows, monkeypatch, null
+    ):
+        """Rows move with their template probability; a column cycle keeps it."""
+        from neurospatial.replay._inputs import _Share
+
+        env, _maps, counts, times, joint = share_with_underflowed_rows
+        seen = []
+        segment = replay_segments_module.replay_segments
+
+        def recording_segments(env, posterior, times, **options):
+            seen.append(posterior)
+            return segment(env, posterior, times, **options)
+
+        monkeypatch.setattr(
+            replay_segments_module, "replay_segments", recording_segments
+        )
+        method = dataclasses.replace(IGATA_2021, nulls=(null,), n_shuffles=5)
+        detect_replay(
+            env, joint, times, replay_method=method, spike_counts=counts, template="A"
+        )
+        share = _Share.of(joint, "A")
+        shuffles = seen[2:-1]
+        assert len(shuffles) == 5
+        for shuffled in shuffles:
+            assert isinstance(shuffled, _Share)
+            if null == "column_cycle":
+                np.testing.assert_array_equal(
+                    shuffled.log_probability, share.log_probability
+                )
+                assert not np.array_equal(shuffled.conditional, share.conditional)
+            else:
+                order = np.argsort(shuffled.log_probability, kind="stable")
+                np.testing.assert_array_equal(
+                    shuffled.log_probability[order],
+                    np.sort(share.log_probability, kind="stable"),
+                )
+                rows = [
+                    int(np.flatnonzero(share.log_probability == value)[0])
+                    for value in shuffled.log_probability
+                ]
+                np.testing.assert_array_equal(
+                    shuffled.conditional, share.conditional[rows]
+                )
 
     def test_event_properties_read_positions_given_the_template(
         self, share_with_underflowed_rows
@@ -479,29 +596,29 @@ def test_tested_quantities_read_positions_given_the_template(
     assert result.tested_values["mean_spread"] == pytest.approx(expected)
 
 
-class TestShareRowsBesideTheConditional:
+class TestBadConditionalRows:
     @pytest.mark.parametrize(
         ("bad", "match"),
         [
-            (1.2, "1 sum to more than 1"),
+            (1.2, "1 do not sum to 1"),
             (np.nan, "1 contain NaN or Inf"),
             (-0.1, "1 have negative entries"),
         ],
     )
-    def test_a_bad_share_row_is_refused(self, track, bad, match):
+    def test_a_bad_row_given_the_template_is_refused(self, track, bad, match):
+        from neurospatial.replay._inputs import _Share
+
         env, _rates = track
         given = np.eye(env.n_bins)[:4]
-        share = 0.5 * given
-        share[1, 1] = bad
+        given[1, 1] = bad
         with pytest.raises(ValueError, match=match):
             _trajectory_metrics(
                 env,
-                share,
+                _Share(given, np.log(np.full(4, 0.5))),
                 DT * np.arange(4),
                 spike_counts=None,
                 metric=None,
                 operation="trajectory_metrics()",
-                given=given,
             )
 
 
@@ -528,8 +645,8 @@ DECODING_NULLS = (
 )
 
 
-class TestSharesInReplaySignificance:
-    """replay_significance given one template's share and template=."""
+class TestJointDecodesInReplaySignificance:
+    """replay_significance given a joint decode and template=."""
 
     @pytest.mark.parametrize("empty_time_bins", ["keep", "zero"])
     def test_shuffles_that_decode_again_are_given_the_template(
@@ -552,7 +669,7 @@ class TestSharesInReplaySignificance:
 
         replay_significance(
             env,
-            np.asarray(joint.joint("out")),
+            joint,
             times,
             score=recording,
             nulls=DECODING_NULLS,
@@ -580,7 +697,7 @@ class TestSharesInReplaySignificance:
         options = {"row_normalization": "per_time_bin"}
         result = replay_significance(
             env,
-            np.asarray(joint.joint("in")),
+            joint,
             times,
             score=weighted_correlation,
             score_options=options,
@@ -598,68 +715,44 @@ class TestSharesInReplaySignificance:
         expected = weighted_correlation(env, given, times, **options)
         assert result.observed.score == pytest.approx(expected.score)
 
-    def test_dividing_a_share_without_mass_in_a_spiking_bin_warns(
-        self, joint_with_a_vanishing_template
+    @pytest.mark.parametrize(
+        "options",
+        [{"row_normalization": "per_time_bin"}, {"row_normalization": "none"}],
+    )
+    def test_the_observed_score_does_not_depend_on_the_nulls(
+        self, vanishing_template_with_a_silent_bin, options
     ):
-        env, maps, counts, times, joint = joint_with_a_vanishing_template
-        share = np.asarray(joint.joint("in"))
+        env, maps, counts, times, joint = vanishing_template_with_a_silent_bin
         common = {
             "score": weighted_correlation,
-            "score_options": {"row_normalization": "per_time_bin"},
-            "nulls": ("column_cycle",),
-            "encoding_models": maps,
+            "score_options": options,
+            "spike_counts": counts,
             "template": "in",
+            "empty_time_bins": "zero",
             "n_shuffles": 10,
             "rng": 0,
         }
-        with pytest.warns(
-            UserWarning, match="2 of 10 time bins with spikes have no mass"
-        ):
-            replay_significance(env, share, times, spike_counts=counts, **common)
-        with pytest.warns(UserWarning, match=r"\(spike_counts not given\)"):
-            replay_significance(env, share, times, **common)
+        on_rows = replay_significance(env, joint, times, nulls="column_cycle", **common)
+        decoding = replay_significance(
+            env,
+            joint,
+            times,
+            nulls="spike_train_circular",
+            encoding_models=maps,
+            dt=DT,
+            **common,
+        )
+        assert on_rows.observed.score == decoding.observed.score
 
-    def test_a_share_without_mass_only_where_there_are_no_spikes_does_not_warn(
-        self, joint_sweep
-    ):
-        env, maps, counts, times, joint = joint_sweep
-        counts = counts.copy()
-        counts[7] = 0
-        share = np.array(joint.joint("out"))
-        share[7] = 0.0
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            replay_significance(
-                env,
-                share,
-                times,
-                score=weighted_correlation,
-                score_options={"row_normalization": "per_time_bin"},
-                nulls=("column_cycle",),
-                spike_counts=counts,
-                encoding_models=maps,
-                template="out",
-                n_shuffles=10,
-                rng=0,
-            )
-
-    def test_decoding_the_conditional_again_does_not_warn(
+    def test_a_bare_share_or_template_without_a_joint_decode_is_refused(
         self, joint_with_a_vanishing_template
     ):
-        env, maps, counts, times, joint = joint_with_a_vanishing_template
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
+        env, _maps, _counts, times, joint = joint_with_a_vanishing_template
+        with pytest.raises(ValueError, match="pass result itself with template=name"):
+            replay_significance(env, joint.joint("out"), times, n_shuffles=10)
+        with pytest.raises(ValueError, match="not a JointDecodingResult"):
             replay_significance(
-                env,
-                np.asarray(joint.joint("in")),
-                times,
-                score=weighted_correlation,
-                score_options={"row_normalization": "per_time_bin"},
-                nulls=("spike_train_circular",),
-                spike_counts=counts,
-                encoding_models=maps,
-                dt=DT,
-                template="in",
-                n_shuffles=10,
-                rng=0,
+                env, joint.conditional["out"].posterior, times, template="out"
             )
+        with pytest.raises(ValueError, match="needs template= one of"):
+            replay_significance(env, joint, times, n_shuffles=10)

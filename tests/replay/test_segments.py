@@ -10,6 +10,7 @@ import pytest
 from environment_helpers import renumbered, strips_1d
 
 from neurospatial import Environment
+from neurospatial.decoding import DecodingResult, JointDecodingResult
 from neurospatial.replay import (
     ReplaySegmentsResult,
     replay_segments,
@@ -65,6 +66,28 @@ def _sweep(env, bins):
 
 def _segments(result):
     return result.segments.tolist()
+
+
+def _joint(env, conditional, log_probability):
+    """A joint decode whose template "A" has ``conditional`` and log probabilities.
+
+    Template "B" holds the rest of each time bin's probability, uniform
+    over the bins.
+    """
+    log_probability = np.broadcast_to(
+        np.asarray(log_probability, dtype=float), len(conditional)
+    )
+    uniform = np.full_like(conditional, 1.0 / env.n_bins, dtype=float)
+    return JointDecodingResult(
+        template_names=("A", "B"),
+        log_template_probability=np.column_stack(
+            [log_probability, np.log1p(-np.exp(log_probability))]
+        ),
+        conditional={
+            "A": DecodingResult(posterior=conditional, env=env),
+            "B": DecodingResult(posterior=uniform, env=env),
+        },
+    )
 
 
 class TestJumpRules:
@@ -220,33 +243,44 @@ class TestTimeBinMasks:
         assert _segments(at) == [[0, 2], [3, 5]]
         assert _segments(below) == [[0, 5]]
 
-    def test_joint_share_uses_the_mass_as_given(self, track):
-        # One template's share of a joint decode: half of each row.
-        share = 0.5 * _sweep(track, [1, 2, 3, 4])
-        full = replay_segments(track, share * 2, _times(4), max_jump=20.0)
+    def test_a_joint_decode_reads_peaks_from_the_share(self, track):
+        # Template "A" holds half of each time bin's probability.
+        sweep = _sweep(track, [1, 2, 3, 4])
+        joint = _joint(track, sweep, np.log(0.5))
+        full = replay_segments(track, sweep, _times(4), max_jump=20.0)
         kept = replay_segments(
-            track, share, _times(4), max_jump=20.0, min_peak_probability=0.4
+            track,
+            joint,
+            _times(4),
+            max_jump=20.0,
+            min_peak_probability=0.4,
+            template="A",
         )
         rejected = replay_segments(
-            track, share, _times(4), max_jump=20.0, min_peak_probability=0.5
+            track,
+            joint,
+            _times(4),
+            max_jump=20.0,
+            min_peak_probability=0.5,
+            template="A",
         )
         assert _segments(kept) == _segments(full) == [[0, 4]]
         np.testing.assert_allclose(kept.dispersions, full.dispersions)
         assert rejected.n_segments == 0
 
-    def test_a_share_row_without_mass_is_an_invalid_time_bin(self, track):
-        """A row where the template's probability underflowed splits a segment.
+    def test_a_time_bin_another_template_explains_keeps_its_position(self, track):
+        """Where "A"'s probability underflows to 0 in its share, as one or two
+        spikes of a cell silent on "A" make it, the time bin keeps its
+        position given "A" and fails any peak threshold.
 
-        It is cut exactly as ``valid_time_bins=False`` cuts the same row
-        with mass, also when merging and gap-bridging could join across it.
         The sweep passes the track's middle, where a row read as uniform
-        would sit (mean 50 cm), so such a row would not split it.
+        would sit (mean 50 cm), so a lost position would not split it.
         """
-        share = 0.5 * _sweep(track, [2, 3, 4, 5, 6, 7])
-        massless = share.copy()
-        massless[3] = 0.0
-        invalid = np.ones(6, dtype=bool)
-        invalid[3] = False
+        sweep = _sweep(track, [2, 3, 4, 5, 6, 7])
+        log_probability = np.full(6, np.log(0.5))
+        log_probability[3] = -800.0  # exp(-800) is 0 in float64
+        joint = _joint(track, sweep, log_probability)
+        assert joint.joint("A")[3].sum() == 0.0
         for options in (
             {},
             {"jump_rule": "drop_earlier"},
@@ -254,30 +288,29 @@ class TestTimeBinMasks:
             {"merge_max_time_gap": 0.05, "merge_max_distance": 20.0},
             {"method": "expected"},
         ):
-            cut = replay_segments(track, massless, _times(6), max_jump=20.0, **options)
-            masked = replay_segments(
-                track,
-                share,
-                _times(6),
-                max_jump=20.0,
-                valid_time_bins=invalid,
-                **options,
+            on_template = replay_segments(
+                track, joint, _times(6), max_jump=20.0, template="A", **options
             )
-            assert _segments(cut) == _segments(masked)
-            np.testing.assert_array_equal(
-                cut.trajectory_time_bins, masked.trajectory_time_bins
-            )
-            np.testing.assert_allclose(cut.path_lengths, masked.path_lengths)
-            assert not cut.trajectory_time_bins[3]
-        plain = replay_segments(track, massless, _times(6), max_jump=20.0)
-        assert _segments(plain) == [[0, 3], [4, 6]]
+            alone = replay_segments(track, sweep, _times(6), max_jump=20.0, **options)
+            assert _segments(on_template) == _segments(alone) == [[0, 6]]
+            np.testing.assert_array_equal(on_template.path_lengths, alone.path_lengths)
+        peaked = replay_segments(
+            track,
+            joint,
+            _times(6),
+            max_jump=20.0,
+            min_peak_probability=1e-300,
+            template="A",
+        )
+        assert _segments(peaked) == [[0, 3], [4, 6]]
+        assert not peaked.trajectory_time_bins[3]
 
-    def test_a_share_row_with_little_mass_keeps_its_position(self, track):
-        share = 0.5 * _sweep(track, [1, 2, 3, 4, 5, 6])
-        share[3] *= 1e-300
-        result = replay_segments(track, share, _times(6), max_jump=20.0)
-        assert _segments(result) == [[0, 6]]
-        assert result.trajectory_time_bins.all()
+    def test_a_bare_share_is_refused(self, track):
+        joint = _joint(track, _sweep(track, [1, 2, 3]), np.log(0.5))
+        with pytest.raises(ValueError, match="pass result itself with template=name"):
+            replay_segments(track, joint.joint("A"), _times(3), max_jump=20.0)
+        with pytest.raises(ValueError, match="needs template= one of"):
+            replay_segments(track, joint, _times(3), max_jump=20.0)
 
 
 class TestMerge:
@@ -473,9 +506,10 @@ class TestMalloryByHand:
     def test_longest_smooth_segment(self, track):
         """``filter_candidate_events.m`` on one template's share, by hand.
 
-        Rows hold 0.8 of each time bin's mass (the other template has the
-        rest). Chance over both templates is 1 / 20, so bins need a peak
-        above 5 / 20 = 0.25; the jump threshold is 40% of the 100 cm track.
+        The template holds 0.8 of each time bin's probability (the other
+        template has the rest). Chance over both templates is 1 / 20, so
+        bins need a peak above 5 / 20 = 0.25; the jump threshold is 40% of
+        the 100 cm track.
 
         - Row 3 is flat (peak 0.08): rejected.
         - Rows 7 -> 8 jump 60 cm: split, no bin lost.
@@ -484,13 +518,15 @@ class TestMalloryByHand:
         - Rows 0-7 last 35 ms (kept); rows 8-10 last 10 ms (< 30 ms, dropped).
         """
         bins = [1, 2, 3, 3, 5, 6, 7, 8, 2, 3, 4]
-        share = 0.8 * _sweep(track, bins)
-        share[3] = 0.8 / track.n_bins
+        conditional = _sweep(track, bins)
+        conditional[3] = 1.0 / track.n_bins
+        share = _joint(track, conditional, np.log(0.8))
         track_length = 100.0
         result = replay_segments(
             track,
             share,
             _times(11, dt=0.005),
+            template="A",
             max_jump=0.4 * track_length,
             method="map",
             min_peak_probability=5 / (2 * track.n_bins),
@@ -511,6 +547,7 @@ class TestMalloryByHand:
             track,
             share,
             _times(11, dt=0.005),
+            template="A",
             max_jump=0.4 * track_length,
             min_peak_probability=5 / (2 * track.n_bins),
             merge_max_time_gap=0.05,
@@ -642,7 +679,7 @@ class TestRefusals:
             replay_segments(track, np.eye(4), _times(4), max_jump=20.0)
 
     def test_rows_that_are_not_probabilities(self, track):
-        with pytest.raises(ValueError, match="sum to more than 1"):
+        with pytest.raises(ValueError, match="do not sum to 1"):
             replay_segments(track, 2 * _sweep(track, [1, 2]), _times(2), max_jump=20.0)
 
     def test_times_out_of_order(self, track):

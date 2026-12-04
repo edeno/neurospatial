@@ -384,6 +384,6 @@ class TestResult:
         with pytest.raises(ValueError, match="sum to 1"):
             JointDecodingResult(
                 template_names=result.template_names,
-                template_probability=np.full((3, 2), 0.6),
+                log_template_probability=np.log(np.full((3, 2), 0.6)),
                 conditional=result.conditional,
             )

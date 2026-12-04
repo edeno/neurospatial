@@ -17,47 +17,42 @@
   in practice. Decoded positions change wherever rate maps go below 1e-10 Hz.
   `min_rate=1e-10` restores the old floor in `log_poisson_likelihood`.
 
-### Replay: one template of a joint decode is scored on its exact conditional posterior
+### Replay: one template of a joint decode is read from the joint decode itself
 
-- `detect_replay` and `replay_significance` score a template of a joint
-  decode on the posterior given that template, which `decode_jointly`
-  computes in log space. They used to divide the template's share,
-  `result.joint(name)`, by its row sums. Where the template's probability in
-  a time bin underflowed to 0, the share row had no mass, and scores that
-  need rows summing to 1, such as `fit_linear_trajectory`, refused the event.
-  Shuffles that decode again are scored the same way. `replay_significance`
-  given a share and no null that decodes again still divides it.
-- A criterion on a trajectory quantity (`n_time_bins`, `map_path_length`, ...)
-  of a joint decode's share reads positions from the same conditional
-  posterior, and peak probabilities from the share. A time bin where the
-  template's probability underflowed to 0 no longer makes it refuse the event
-  (Tirole et al. 2022's tracks).
-- A template whose share has no mass in any time bin, as when its
-  probability underflows to 0 throughout, has no weighted correlation: the
-  event gets no verdict and such a shuffle is left out, as one whose decoded
-  position does not vary. `weighted_correlation` itself still refuses a
-  posterior with no mass.
-- Segmenting a share with a time bin where the template's probability
-  underflowed to 0 no longer raises. With the new rate floor, one or two spikes
-  of a cell whose rate is 0 on a template do this, and `detect_replay` refused
-  the event with every segmenting preset (`CAREY_2019`, `IGATA_2021`,
-  `MALLORY_2025`, `PFEIFFER_FOSTER_2013`, `PFEIFFER_FOSTER_2015`,
-  `WIDLOSKI_FOSTER_2022`, `WIDLOSKI_FOSTER_2025`). `replay_segments` treats a
-  posterior row without mass as an invalid time bin, as `valid_time_bins=False`
-  does: it has no position on that template and splits segments. A row with any
-  mass keeps its position. The same rule holds in the event and in its shuffles.
-- The segment-detection test of `IGATA_2021` decodes its shuffles of a share as
-  shares. They were decoded as the posterior given the template, while the event
-  itself was segmented on the share, so the peak-probability threshold, relative
-  to chance over both templates' bins, was easier to pass in the shuffles.
-- `event_properties(..., template=)` reads positions and spread from the
-  posterior given the template and peak probabilities from the share, as
-  `detect_replay` does, instead of refusing a share with an underflowed time bin.
-  A method's tested trajectory quantities do the same when no null decodes again.
-- `replay_significance` given a share and `template=` but no null that decodes
-  again warns when a share row has no mass in a time bin with spikes (or in any
-  time bin, without `spike_counts`): dividing the share by its row sums leaves
-  that row empty, as in a time bin without spikes.
+- `JointDecodingResult` stores `log_template_probability`, the log
+  probability of each template in each time bin, as `decode_jointly` computes
+  it; `template_probability` is its exponential. A template's share,
+  `result.joint(name)`, underflows to exactly 0 in time bins where another
+  template explains the spikes far better (with the new rate floor, one or two
+  spikes of a cell whose rate is 0 on a template do this). The conditional
+  posterior and the log probability keep both parts exact.
+- `trajectory_metrics`, `replay_segments` and `replay_significance` take the
+  joint decode with `template=`, as `detect_replay` and `event_properties` do.
+  Positions, jumps, spread and segments are read from the posterior given the
+  template; peak probabilities, `well_decoded_fraction()` and
+  `min_peak_probability` from the template's share. A time bin where the share
+  underflowed keeps its position on the template; its peak probability is 0,
+  so it fails any peak threshold (`IGATA_2021`, `MALLORY_2025`). The other
+  segmenting presets (`CAREY_2019`, `PFEIFFER_FOSTER_2013`,
+  `PFEIFFER_FOSTER_2015`, `WIDLOSKI_FOSTER_2022`, `WIDLOSKI_FOSTER_2025`)
+  segment such a time bin by its position, as a time bin whose share is small
+  but not 0.
+- Scores that need rows summing to 1 read the posterior given the template, in
+  the event and in every shuffle. The weighted correlation with
+  `row_normalization="none"` (`TIROLE_2022`) weighs each time bin by the
+  template's probability, as the share does, scaled so that the most probable
+  time bin has probability 1: the correlation does not change, and a share that
+  underflows to 0 in every time bin still has weights. Such an event or shuffle
+  now has a weighted correlation; before, it had none (no verdict, or a shuffle
+  left out of the null). The segment-detection test of `IGATA_2021` reads its
+  shuffles decoded again as shares, as it reads the event.
+- `replay_significance`'s observed score no longer depends on which nulls run:
+  it is always read from the joint decode, and decoding again must reproduce it.
+- A bare share is refused: `trajectory_metrics`, `replay_segments`,
+  `replay_significance` and `detect_replay` refuse a posterior row whose mass
+  does not sum to 1, and `template=` with a posterior that is not a joint
+  decode, and say to pass the joint decode with `template=`.
+  `weighted_correlation` itself still takes rows that sum to less than 1.
 
 ### Datasets: `olafsdottir_2016` gives awake replay at the corners (Ólafsdóttir et al. 2017)
 
