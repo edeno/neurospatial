@@ -273,6 +273,47 @@ def test_a_zero_filled_rest_file_keeps_its_spikes_before_and_warns(day, tmp_path
     assert np.sum(marks >= 120.0) == 20
 
 
+def _with_set_line(day, tmp_path, stem: str, old: str, new: str):
+    """A copy of the day folder whose ``stem.set`` has ``old`` replaced by ``new``."""
+    import shutil
+
+    _, entry, folder, *_ = day
+    copy = tmp_path / folder.name
+    shutil.copytree(folder, copy)
+    path = copy / f"{stem}.set"
+    text = path.read_text(encoding="latin-1")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="latin-1")
+    return entry, copy
+
+
+@pytest.mark.parametrize(
+    ("new", "shown"),
+    [("", "None"), ("lightBearing_1 north\n", "'north'")],
+    ids=["missing", "not a number"],
+)
+def test_a_track_set_without_a_light_bearing_is_refused(day, tmp_path, new, shown):
+    """Missing is not 0 degrees: the bearing is the light's angle from the head."""
+    entry, copy = _with_set_line(day, tmp_path, TRACK, "lightBearing_1 0\n", new)
+    with pytest.raises(
+        ValueError, match=rf"{TRACK}\.set: lightBearing_1 is {shown}, not an angle"
+    ):
+        olafsdottir_2016.load_session(entry, copy)
+
+
+def test_an_egf_of_an_unsaved_eeg_slot_is_refused(day, tmp_path):
+    """An .egf whose .set slot is not saved holds an unknown channel: refused, not skipped."""
+    entry, copy = _with_set_line(
+        day, tmp_path, REST, "saveEEG_ch_1 1", "saveEEG_ch_1 0"
+    )
+    with pytest.raises(
+        ValueError,
+        match=rf"{REST}\.egf: {REST}\.set does not save EEG slot 1 on a channel "
+        r"\(saveEEG_ch_1 '0', EEG_ch_1 '33'\)",
+    ):
+        olafsdottir_2016.load_session(entry, copy)
+
+
 def test_epochs_place_the_rest_by_its_start_time(day):
     rec = day[0]
     np.testing.assert_array_equal(rec.epochs["track"], [[0.0, 60.0]])
