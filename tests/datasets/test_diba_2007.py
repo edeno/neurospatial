@@ -285,8 +285,7 @@ def test_a_position_file_of_another_session_is_refused(tmp_path, nelpy_and_dill)
 
 
 @pytest.mark.realdata
-def test_default_session():
-    rec = load("diba_2007")
+def test_default_session(rec):
     assert rec.session == diba_2007.POSITION_SESSION
     assert rec.verified
     assert len(rec.units) == 87
@@ -337,13 +336,12 @@ def test_every_session_loads_on_its_own_lfp_clock():
 
 
 @pytest.mark.realdata
-def test_position_file_spikes_are_hc3_spikes():
+def test_position_file_spikes_are_hc3_spikes(rec):
     """The conversion's evidence: Diba's sorting's spikes are hc-3's detected spikes."""
     from neurospatial.datasets._fetch import cache_root
     from neurospatial.datasets._neuroscope import read_res_clu
     from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
 
-    load("diba_2007")
     folder = cache_root() / "diba_2007" / diba_2007.POSITION_SESSION
     root = inert_fields(
         read_dill_pickle(
@@ -377,8 +375,7 @@ def test_position_file_spikes_are_hc3_spikes():
 
 
 @pytest.mark.realdata
-def test_lfp_fetches_one_channel_in_microvolts():
-    rec = load("diba_2007")
+def test_lfp_fetches_one_channel_in_microvolts(rec):
     samples, times = rec.lfp.fetch(("ch72",))
     assert samples.shape == (len(times), 1)
     assert times[-1] == pytest.approx(
@@ -389,8 +386,22 @@ def test_lfp_fetches_one_channel_in_microvolts():
 
 
 @pytest.fixture(scope="module")
-def replay():
-    """The worked result's pipeline on hc-3's units and on Diba's sorting (about 30 s)."""
+def rec():
+    """The default session, loaded once for the module's real-data tests."""
+    return load("diba_2007")
+
+
+@pytest.fixture(scope="module")
+def both_rules(rec):
+    """The pipeline on hc-3's units under both assignments, in one pass."""
+    import diba_2007_replay as pipeline
+
+    return pipeline.run_both(rec)
+
+
+@pytest.fixture(scope="module")
+def replay(rec, both_rules):
+    """The worked result's pipeline on hc-3's units and on Diba's sorting."""
     import dataclasses
 
     import diba_2007_replay as pipeline
@@ -399,8 +410,7 @@ def replay():
     from neurospatial.datasets._fetch import cache_root
     from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
 
-    rec = load("diba_2007")
-    hc3 = pipeline.run(rec)
+    hc3 = both_rules["paper"]
     path = cache_root() / "diba_2007" / diba_2007.POSITION_SESSION / "fig1.nel"
     root = inert_fields(
         read_dill_pickle(path, diba_2007.NELPY_CLASSES, diba_2007.STAND_INS)
@@ -419,11 +429,9 @@ def replay():
 
 
 @pytest.fixture(scope="module")
-def first_run():
-    """The pipeline with the assignment fixed before the run (about 10 s)."""
-    import diba_2007_replay as pipeline
-
-    return pipeline.run(load("diba_2007"), significant_first=True)
+def first_run(both_rules):
+    """The pipeline with the assignment fixed before the run."""
+    return both_rules["significant_first"]
 
 
 def _counts(pipeline, events, segment):

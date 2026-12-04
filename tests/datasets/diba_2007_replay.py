@@ -141,12 +141,14 @@ def detect(rec, inputs):
     return found
 
 
-def judge(rec, segment, inputs, windows, rng, *, significant_first=False):
+def judge(rec, segment, inputs, windows, rng):
     """Each window's verdict on its own template, then one per detected event.
 
-    ``significant_first=True`` is the assignment the worked result's criterion
-    fixed before the run: among the group's windows that are significant
-    first. It is kept only to reproduce that first result.
+    Returns the events under both assignments, from the same verdicts:
+    ``"paper"``, the paper's rule, and ``"significant_first"``, the
+    assignment the worked result's criterion fixed before the run (among the
+    group's windows, the significant ones first), kept only to reproduce
+    that first result.
     """
     judged = {}
     for direction in DIRECTIONS:
@@ -180,50 +182,45 @@ def judge(rec, segment, inputs, windows, rng, *, significant_first=False):
         score = abs(result.score) if np.isfinite(result.score) else -1.0
         return active, score
 
-    events = []
-    for group in groups:
-        detected = [k for k in group if judged[k][0].is_replay]
-        chosen = max((significant_first and detected) or group, key=strength)
+    def event(chosen):
         result, active = judged[chosen]
         direction, start, stop = chosen
         low = intervals_contain(inputs["areas"]["low"], start, stop)
-        end = "low" if low else "high"
-        events.append(
-            Event(
-                segment=segment,
-                start=float(start),
-                stop=float(stop),
-                end=end,
-                template=direction,
-                rho=float(result.score),
-                p_value=float(result.p_value),
-                significant=bool(result.is_replay),
-                n_active=active,
-            )
+        return Event(
+            segment=segment,
+            start=float(start),
+            stop=float(stop),
+            end="low" if low else "high",
+            template=direction,
+            rho=float(result.score),
+            p_value=float(result.p_value),
+            significant=bool(result.is_replay),
+            n_active=active,
         )
+
+    events = {"paper": [], "significant_first": []}
+    for group in groups:
+        detected = [k for k in group if judged[k][0].is_replay]
+        events["paper"].append(event(max(group, key=strength)))
+        events["significant_first"].append(event(max(detected or group, key=strength)))
     return events
 
 
-def run(rec, segments=("long_track", "short_track"), *, significant_first=False):
-    """Every judged event of the session's segments, seed ``SEED``.
+def run(rec, segments=("long_track", "short_track")):
+    """Every judged event of the session's segments, seed ``SEED``, the paper's rule."""
+    return run_both(rec, segments)["paper"]
 
-    ``significant_first`` as :func:`judge` takes it.
-    """
+
+def run_both(rec, segments=("long_track", "short_track")):
+    """Every judged event under both of :func:`judge`'s assignments, in one pass."""
     rng = np.random.default_rng(SEED)
-    events = []
+    events = {"paper": [], "significant_first": []}
     for segment in segments:
         inputs = segment_inputs(rec, segment)
-        windows = detect(rec, inputs)
-        events.extend(
-            judge(
-                rec,
-                segment,
-                inputs,
-                windows,
-                rng,
-                significant_first=significant_first,
-            )
-        )
+        for rule, found in judge(
+            rec, segment, inputs, detect(rec, inputs), rng
+        ).items():
+            events[rule].extend(found)
     return events
 
 
