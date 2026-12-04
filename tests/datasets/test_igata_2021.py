@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import pickle
 from pathlib import Path
 
@@ -202,6 +203,24 @@ def test_refuses_a_pickle_that_imports_anything_else(session, tmp_path):
             target.writestr(member, data)
     with pytest.raises(pickle.UnpicklingError, match=r"refusing evil\.npz"):
         _read_spikes(path)
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        b"\x80\x02c_codecs\nencode\nN}V__defaults__\nVutf8\n\x85s\x86b.",
+        b"\x80\x02c__builtin__\nbytes\n}Vx\nK\x01sb.",
+    ],
+    ids=["encode defaults", "bytes dict"],
+)
+def test_a_pickle_cannot_change_the_python_2_helpers(session, stream):
+    """BUILD on an allow-listed helper is refused; later files still read."""
+    from neurospatial.datasets.igata_2021 import _Python2SpikeUnpickler
+
+    with pytest.raises(pickle.UnpicklingError, match="refusing to set"):
+        _Python2SpikeUnpickler(io.BytesIO(stream), encoding="latin1").load()
+    trains = _read_spikes(session / f"{SESSION}_trial001.npz")
+    assert [train.tolist() for train in trains] == [[10.5, 20.0], [100.0]]
 
 
 def test_stitches_files_onto_one_clock(session):

@@ -68,6 +68,7 @@ def test_acquisition_without_a_rate_is_refused(tmp_path):
 
 
 def test_res_clu_pairs_each_spike_with_its_cluster(tmp_path):
+    """Count 4 on the first line: ids 0 to 3, the highest included."""
     write_session(tmp_path, "s", shanks={1: ([5, 9, 30], [2, 0, 3], 4)})
     samples, clusters = read_res_clu(tmp_path / "s.res.1", tmp_path / "s.clu.1")
     assert samples.tolist() == [5, 9, 30]
@@ -76,7 +77,13 @@ def test_res_clu_pairs_each_spike_with_its_cluster(tmp_path):
 
 @pytest.mark.parametrize(
     ("clusters", "n_clusters", "message"),
-    [([2, 0], 4, "has 2 spikes"), ([2, 0, 5], 4, "declares 4 clusters")],
+    [
+        ([2, 0], 4, "has 2 spikes"),
+        ([2, 0, 5], 4, "declares 4 clusters"),
+        # 4 clusters are ids 0 to 3, so id 4 is one past the last
+        ([2, 0, 4], 4, "declares 4 clusters but uses 0 to 4"),
+        ([2, -1, 3], 4, "declares 4 clusters but uses -1 to 3"),
+    ],
 )
 def test_res_clu_that_disagree_are_refused(tmp_path, clusters, n_clusters, message):
     write_session(tmp_path, "s", shanks={1: ([5, 9, 30], clusters, n_clusters)})

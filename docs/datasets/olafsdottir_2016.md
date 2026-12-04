@@ -43,7 +43,7 @@ outbound = compute_spatial_rates(
 )
 
 # Every detected spike on tetrode 10 during the rest, with its peak on each wire.
-times, amplitudes = rec.marks.select("T10", rec.epochs["rest"])
+times, amplitudes = rec.marks.select("T10", epochs=rec.epochs["rest"])
 
 samples, lfp_times = rec.lfp.fetch(("T9.1",))  # a CA1 wire, 4.8 kHz, microvolts
 ```
@@ -91,7 +91,7 @@ Neo's `axonarawio.py` (BSD-3).
 | units: clusters 1 and up of each trial's Tint `.cut`, joined by id across the day's trials | inferred | cluster 0 is Tint's unassigned spikes; each trial was cut on its own, and the paper decoded rest spikes with track rate maps. 48 of 56 clusters sorted in both trials have a rest waveform nearest the same id on the track |
 | marks: each wire's largest stored sample x `1000 ADC_fullscale_mv / (gain 128)`, microvolts | stated | the format's 8-bit samples; the gain of each wire in the trial's `.set`, as ephysiopy scales tetrode waveforms |
 | positions: the big LED's pixels x 100 / `pixels_per_metre`, cm; 1023 is NaN | stated | the `.pos` header (300); 1023 is the format's mark for a spot not found |
-| times: frame k (from 1) at k / 50 s | stated | Axona's document: "the Xth sample in the file was taken at time X/50 seconds", the frame counter "should be ignored" |
+| times: frame k (from 1) at k / 50 s | stated | the Barry lab's reader (PythonSpkAnalysis at d51c15a, `postprocess_pos_data`: `times = np.arange(1, n_pos + 1) / sample_rate`). Axona's document says the frame counter "should be ignored" and "the Xth sample in the file was taken at time X/50 seconds", which does not say whether X counts from 0 or 1. ephysiopy divides the frame counter, which starts at 0, by 50 Hz: its frames are 20 ms earlier |
 | environment: a Z of three straight pieces fitted to the track's running samples, 2 cm bins | inferred | no file places the track in the camera's frame. The runways are total-least-squares lines through samples moving along them, the corners their tips nearer the diagonal |
 | LFP: stored little-endian int16 x `1000 ADC_fullscale_mv / (gain 32768)`, microvolts, 4.8 kHz | stated | the gain of the EEG slot's recording channel in the trial's `.set`, as the Barry lab's reader converts |
 | LFP times: sample k (from 1) of a trial at its start + k / 4800 s | inferred | the format document's rule for positions; it gives none for `.egf` |

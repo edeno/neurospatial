@@ -1,4 +1,4 @@
-"""SpikeMarks: its construction contract, interval selection and waveform reads."""
+"""SpikeMarks: its construction contract, epoch selection and waveform reads."""
 
 from __future__ import annotations
 
@@ -89,17 +89,17 @@ def test_every_problem_is_listed_at_once():
 
 
 @pytest.mark.parametrize(
-    "intervals",
+    "epochs",
     [
         np.array([[0.0, 3.0], [6.0, 9.0]]),
         np.array([[6.0, 9.0], [0.0, 3.0]]),  # unsorted rows
         np.array([[0.0, 3.0], [2.0, 2.5], [6.0, 9.0]]),  # a row inside another
     ],
 )
-def test_select_keeps_the_spikes_of_the_intervals_in_any_row_order(intervals):
+def test_select_keeps_the_spikes_of_the_epochs_in_any_row_order(epochs):
     """Rows in any order, or nested, select the spikes of their union."""
     marks = SpikeMarks(**_fields())
-    times, amplitudes = marks.select("T1", intervals)
+    times, amplitudes = marks.select("T1", epochs=epochs)
     np.testing.assert_array_equal(times, [0.5, 1.0, 2.0, 7.0, 8.0])
     np.testing.assert_array_equal(amplitudes, marks.amplitudes[0][[0, 1, 2, 4, 5]])
 
@@ -107,17 +107,17 @@ def test_select_keeps_the_spikes_of_the_intervals_in_any_row_order(intervals):
 def test_select_with_overlapping_rows_keeps_every_spike_of_their_union():
     """[[0, 9], [2, 3]]: the second row lies inside the first; nothing is dropped."""
     marks = SpikeMarks(**_fields())
-    times, _ = marks.select("T1", [[0.0, 9.0], [2.0, 3.0]])
+    times, _ = marks.select("T1", epochs=[[0.0, 9.0], [2.0, 3.0]])
     np.testing.assert_array_equal(times, _TIMES)
 
 
 def test_select_windows_are_half_open():
     marks = SpikeMarks(**_fields())
-    times, _ = marks.select("T1", [[1.0, 4.0]])
+    times, _ = marks.select("T1", epochs=[[1.0, 4.0]])
     np.testing.assert_array_equal(times, [1.0, 2.0])
 
 
-def test_select_without_intervals_keeps_every_spike():
+def test_select_without_epochs_keeps_every_spike():
     marks = SpikeMarks(**_fields())
     times, amplitudes = marks.select("T1")
     np.testing.assert_array_equal(times, _TIMES)
@@ -127,7 +127,7 @@ def test_select_without_intervals_keeps_every_spike():
 def test_select_refuses_an_inverted_row():
     marks = SpikeMarks(**_fields())
     with pytest.raises(ValueError, match="Invalid time window"):
-        marks.select("T1", [[3.0, 1.0]])
+        marks.select("T1", epochs=[[3.0, 1.0]])
 
 
 def test_select_of_an_unknown_electrode_is_refused():

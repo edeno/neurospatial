@@ -319,9 +319,9 @@ you ask for, so ask for all you need in one call.
 `olafsdottir_2016` also keeps every spike that crossed the detection threshold,
 sorted or not. `rec.marks` holds, per tetrode, each spike's time, its largest
 sample on each wire in microvolts and the authors' cluster (-1 where the trial
-was not sorted): `rec.marks.select("T10", rec.epochs["rest"])` gives the times
-and amplitudes a clusterless decoder takes, and `rec.marks.waveforms("T10")`
-reads the full waveforms from the cached files.
+was not sorted): `rec.marks.select("T10", epochs=rec.epochs["rest"])` gives the
+times and amplitudes a clusterless decoder takes, and
+`rec.marks.waveforms("T10")` reads the full waveforms from the cached files.
 
 ## Move to pynapple or NWB
 

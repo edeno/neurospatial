@@ -5,12 +5,11 @@ spike time per line in samples of the wideband clock; ``<base>.clu.<shank>``,
 the number of clusters on its first line, then one cluster per spike of the
 ``.res`` file (cluster 0 is artefact, 1 unsortable spikes); ``<base>.xml``,
 the acquisition parameters (wideband and LFP rates, channel count, voltage
-range and amplification); ``<base>.eeg``, the LFP, little-endian int16
-samples interleaved over every channel; and, where the session was tracked,
-``<base>.whl``, one video frame per line. Each function reads one file, or
-for :func:`read_res_clu` the ``.res`` and ``.clu`` pair of one shank, and
-returns what it stores: choosing units, scales or rules for missing samples
-is the loader's.
+range and amplification); and ``<base>.eeg``, the LFP, little-endian int16
+samples interleaved over every channel. Each function reads one file, or for
+:func:`read_res_clu` the ``.res`` and ``.clu`` pair of one shank, and returns
+what it stores: choosing units, scales or rules for missing samples is the
+loader's.
 """
 
 from __future__ import annotations

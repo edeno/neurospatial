@@ -173,8 +173,7 @@
   direction. The docs page says which of the paper's sessions each day may be,
   and that all of the paper's replay is from the rest, none from the track.
 - Readers for Axona dacqUSB files (tetrode spike files, `.pos`, `.eeg`/`.egf`,
-  `.set`) and Tint `.cut` and KlustaKwik `.clu` files, from Axona's
-  file-format document.
+  `.set`) and Tint `.cut` files, from Axona's file-format document.
 - `Recording.marks` (`SpikeMarks`): for a dataset that keeps every detected
   spike's waveform, each electrode's spike times, peak amplitude on each
   channel in microvolts, and the authors' cluster, the inputs of a clusterless
@@ -186,15 +185,23 @@
   how many verdicts that changes on real events.
 - **Fix:** `rec.marks.select(electrode, intervals)` dropped spikes when the
   interval rows were unsorted or overlapping (`[[6, 9], [0, 3]]`,
-  `[[0, 9], [2, 3]]`). It now reads intervals as every `epochs=` argument
-  does (`in_epochs`: rows sorted and merged, half-open, bad rows refused).
+  `[[0, 9], [2, 3]]`). It now reads them as every `epochs=` argument does
+  (`in_epochs`: rows sorted and merged, half-open, bad rows refused).
   `rec.marks.waveforms` raises `InputError` when the reader's shape is wrong.
+- The windows `rec.marks.select` keeps are passed as `epochs=`, keyword-only,
+  as in every analysis that restricts data to some windows:
+  `rec.marks.select("T10", epochs=rec.epochs["rest"])`. The argument was
+  `intervals`, which elsewhere in the API means per-trial intervals.
 - Axona data files must be exactly their header, stated data and `data_end`
   long; a file with bytes after its end, or a zero-filled end followed by
   more bytes, is refused naming both sizes instead of loading. All 482
-  cached Axona data files meet the rule. `.cut` and `.clu` errors now name
-  a malformed `Exact_cut_for:` line, a non-integer count, an empty file and
-  negative ids.
+  cached Axona data files meet the rule. `.cut` errors now name a malformed
+  `Exact_cut_for:` line and a non-integer count.
+- `.pos` frame times (frame k, counted from 1, at k / 50 s) now cite the
+  Barry lab's own reader, which times them that way. The dacqUSB sentence
+  cited before ("the Xth sample in the file was taken at time X/50 seconds")
+  does not say whether frames count from 0 or 1; ephysiopy divides the frame
+  counter, which starts at 0, by the rate, putting every frame 20 ms earlier.
 - An `.egf` file whose `.set` slot is not saved is refused instead of
   skipped, and a track `.set` without `lightBearing_1` is refused instead of
   read as 0 degrees. Every registered day states both.
@@ -269,10 +276,12 @@
   the archive's size only when a member is missing. A row can state its own
   checked facts (`stated`), for a session tracked by other means than the
   rest of its dataset.
-- Readers for NeuroSuite `.xml`, `.res`/`.clu`, `.eeg` and `.whl` files, and
+- Readers for NeuroSuite `.xml`, `.res`/`.clu` and `.eeg` files, and
   inert stand-ins for the functions, types and deques a `dill` pickle holds,
   so nelpy objects with HMMs and tuning curves can be read without running
-  them.
+  them. A pickle may call the functions the readers allow but not change
+  them: one that tries (a `BUILD` on `numpy.dtype` that set its defaults
+  made every later read in the process fail) is refused.
 - Worked result, not met: on the one session with positions, `ripple_detection`'s
   `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 40 of 45 significant
   reverse events after the run (88.9%, paper 85%) but 16 of 27 forward events
@@ -291,8 +300,8 @@
   missing (`brain_region` None, with a watch-out) instead of shifting every
   later shank's region; no session of Diba's rats has a blank interior
   shank. A cell-table `cellType` other than `p`, `i` or `n` is refused
-  instead of becoming a missing label. An empty `.whl` or `.clu` file is
-  reported as empty.
+  instead of becoming a missing label. An empty `.clu` file is reported as
+  empty.
 
 ### Datasets: Shin et al. (2019), W-maze learning with CA1 and prefrontal cortex
 

@@ -1461,8 +1461,8 @@ def _tracking_watch_outs(
     if repeats:
         notes.append(
             f"The .pos frame counter repeats {repeats} times on the track: the "
-            "dacqUSB document says to ignore it and time frame k at k / 50 s, as "
-            "here."
+            "dacqUSB document says to ignore it, and frame k is timed at k / 50 "
+            "s, as the Barry lab's reader does."
         )
     if np.any(np.isfinite(headings)):
         offset, spread = heading_vs_movement(
@@ -1821,8 +1821,12 @@ def load_session(
             Conversion(
                 "times: frame k (from 1) at k / 50 s, not the frame counter",
                 "stated",
-                "the dacqUSB document: 'the Xth sample in the file was taken at "
-                "time X/50 seconds', the counter 'should be ignored'",
+                "the Barry lab's reader (PythonSpkAnalysis d51c15a, "
+                "postprocess_pos_data: times = np.arange(1, n_pos + 1) / "
+                "sample_rate); the dacqUSB document says the counter 'should be "
+                "ignored' and 'the Xth sample in the file was taken at time X/50 "
+                "seconds', which does not say whether X counts from 0. "
+                "ephysiopy's counter / 50 s puts frames 20 ms earlier",
             ),
             placement,
         ),
