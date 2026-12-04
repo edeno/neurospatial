@@ -361,6 +361,25 @@ class TestSparseCounts:
         assert_allclose(sparse_ll, reference, rtol=0, atol=1e-10)
 
 
+class TestFloat32RateFloor:
+    """Float32 rates are floored at float32's smallest normal number."""
+
+    def test_a_zero_float32_rate_is_floored_at_float32_tiny(self) -> None:
+        import math
+
+        dt = 0.02
+        rates = np.array([[0.0, 1e-30]], dtype=np.float32)
+        ll = log_poisson_likelihood(np.array([[1]]), rates, dt=dt)
+        assert np.isfinite(ll).all()
+        # One spike: log(expected count) - expected count, computed in float64
+        # by hand. float64's floor would give log(2.2e-308 * dt), about -712.
+        floor = float(np.finfo(np.float32).tiny)
+        assert ll[0, 0] == pytest.approx(math.log(floor * dt) - floor * dt, rel=1e-6)
+        # 1e-30 Hz is a normal float32 rate and is decoded as given.
+        rate = float(np.float32(1e-30))
+        assert ll[0, 1] == pytest.approx(math.log(rate * dt) - rate * dt, rel=1e-6)
+
+
 class TestInvalidRates:
     """Rates must be finite and non-negative: NaN means missing, not a rate."""
 
