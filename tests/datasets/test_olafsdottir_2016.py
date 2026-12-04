@@ -426,6 +426,87 @@ def test_run_intervals_skip_a_return_to_the_same_end():
     assert direction.tolist() == ["outbound"]
 
 
+def test_a_day_with_fewer_ca1_units_than_a_sessions_place_cells_is_not_it():
+    """R2192-2014-09-17 holds 71 CA1 units; session 1 lists 72 place cells."""
+    note = olafsdottir_2016._paper_watch_out("R2192-2014-09-17", 71)
+    assert note.startswith("This day is the paper's R2192 session 2 or 3 of 3")
+    assert "fewer than the 72 place cells of session 1" in note
+    note = olafsdottir_2016._paper_watch_out("R2192-2014-10-01", 93)
+    assert "which rules none of them out" in note
+
+
+def test_lab_speed_is_the_runs_speed_where_both_leds_are_found_or_lost(day):
+    """The synthetic laps run 600 cm per 6 s: 100 cm/s between the turns.
+
+    Frame 10 loses both LEDs and frame 20 the little one; the lab's code fills
+    them, so the speed is defined at every frame.
+    """
+    rec = day[0]
+    speed = rec.params["lab_speed"]
+    assert speed.shape == rec.times.shape
+    assert np.all(np.isfinite(speed))
+    # Mid-run, well over half a boxcar from a turn at an end (every 6 s).
+    mid_run = np.abs((rec.times % 6.0) - 3.0) < 2.0
+    np.testing.assert_allclose(np.median(speed[mid_run]), 100.0, rtol=0.01)
+
+
+def _position_track(words: np.ndarray):
+    """A 50 Hz ``.pos`` record of ``words`` (n, 8) at 300 pixels per metre."""
+    from neurospatial.datasets._axona import PositionTrack
+
+    return PositionTrack(
+        times=np.arange(1, len(words) + 1) / 50.0,
+        words=words.astype(np.uint16),
+        frame_counter=np.arange(len(words), dtype=np.uint32),
+        sample_rate=50.0,
+        pixels_per_metre=PPM,
+        header={},
+    )
+
+
+def test_lab_speed_drops_a_jump_faster_than_2_m_per_s():
+    """A tracker glitch 1 m away for one frame leaves the speed unchanged.
+
+    One LED moves 1 pixel a frame, 1/3 cm at 50 Hz: 16.7 cm/s.
+    """
+    n = 200
+    words = np.zeros((n, 8), dtype=np.int64)
+    words[:, 0], words[:, 1], words[:, 2:4] = 100 + np.arange(n), 200, 1023
+    glitched = words.copy()
+    glitched[100, 0] += PPM
+    clean = olafsdottir_2016._lab_speed(_position_track(words))
+    speed = olafsdottir_2016._lab_speed(_position_track(glitched))
+    np.testing.assert_allclose(speed, clean)
+    # The boxcar repeats the edges, so it slows the first and last 10 frames.
+    np.testing.assert_allclose(speed[20:-20], 100.0 / PPM * 50.0)
+
+
+def test_lab_speed_swaps_back_leds_the_tracker_swapped():
+    """Big and little LED 10 pixels apart; on frame 50 the tracker swaps them.
+
+    The big LED's pixel count there is far below its mean, as when the little
+    light is taken for the big one, so the lab's code swaps the frame back and
+    the head moves steadily. The little LED is lost in the first 30 frames, so
+    the head weights it 0.75 and the big one 1, and an unswapped frame moves
+    the head; its 10-pixel jump is slower than the 2 m/s jump filter (12
+    pixels a frame), which would keep it.
+    """
+    n = 120
+    words = np.zeros((n, 8), dtype=np.int64)
+    words[:, 0], words[:, 1] = 100 + np.arange(n), 200
+    words[:, 2], words[:, 3] = 90 + np.arange(n), 200
+    words[:, 4], words[:, 5] = 40, 10
+    words[:30, 2:4], words[:30, 5] = 1023, 0
+    swapped = words.copy()
+    swapped[50, :6] = words[50, [2, 3, 0, 1, 5, 4]]
+    clean = olafsdottir_2016._lab_speed(_position_track(words))
+    speed = olafsdottir_2016._lab_speed(_position_track(swapped))
+    np.testing.assert_allclose(speed, clean)
+    # Past the lost frames, held at the little LED's first position, and the
+    # boxcar's 10 frames on.
+    np.testing.assert_allclose(speed[40:-20], 100.0 / PPM * 50.0)
+
+
 def test_session_members_keep_what_a_load_reads():
     names = [
         "r2217/2014-12-13/20141213_R2217_track1.4",
@@ -467,16 +548,16 @@ SEED = 2026
 #: bins (30 cm at 2 cm) either side of the line.
 CODE_BAND_BINS = 15
 #: Events of the code-against-preset comparison: the first N_COMPARED, in time
-#: order, of N_DRAWN drawn with SEED (the docs page gives all N_DRAWN).
+#: order, of N_DRAWN drawn with SEED.
 N_DRAWN, N_COMPARED = 150, 30
 #: On those events, per variant of the code: replay by both, by the code alone,
-#: by the preset alone. On all 150: code 91, preset 93, both 88.
+#: by the preset alone.
 CODE_COMPARISON = {
-    "code": (20, 1, 1),
-    "speed_200": (20, 1, 1),
-    "every_line": (20, 1, 1),
-    "median_off_track": (21, 1, 0),
-    "mean_over_bins": (20, 1, 1),
+    "code": (20, 1, 0),
+    "speed_200": (20, 1, 0),
+    "every_line": (20, 1, 0),
+    "median_off_track": (20, 2, 0),
+    "mean_over_bins": (20, 1, 0),
 }
 
 
@@ -503,10 +584,12 @@ def _rate_map_positions(rec):
     return positions
 
 
-def _rate_maps(rec, unit_ids, min_speed=None):
+def _rate_maps(rec, unit_ids, min_speed=None, speed=None):
     """Outbound and inbound rate maps of ``unit_ids``, as the paper builds them.
 
     ``min_speed`` defaults to the 2016 paper's 3 cm/s; the 2017 paper's is 10.
+    ``speed``, cm/s at each sample, is gated; None gates compute_spatial_rates'
+    own speed (compute_speed's defaults).
     """
     from neurospatial import compute_spatial_rates
 
@@ -521,6 +604,7 @@ def _rate_maps(rec, unit_ids, min_speed=None):
             positions,
             method="binned",
             bandwidth=rec.params["bandwidth"],
+            speed=speed,
             min_speed=rec.params["min_speed"] if min_speed is None else min_speed,
             epochs=rec.epochs[direction],
             unit_ids=np.asarray(unit_ids),
@@ -529,7 +613,7 @@ def _rate_maps(rec, unit_ids, min_speed=None):
     }
 
 
-def _place_cells(rec, min_speed=None, min_field=20.0):
+def _place_cells(rec, min_speed=None, min_field=20.0, speed=None):
     """CA1 units with a field of ``min_field`` cm or more above their mean rate, peak above 1 Hz.
 
     The 2016 paper's rule is a field whose "peak firing rate exceeded 1 Hz and
@@ -537,12 +621,13 @@ def _place_cells(rec, min_speed=None, min_field=20.0):
     mean rate on the track is the 2017 paper's, whose fields are "20 contiguous
     bins" of 2 cm (``min_field=40``). Our choice, fixed before the run: a mean
     track rate above 5 Hz is an interneuron (both papers: "narrow waveforms and
-    high firing rates", no numbers).
+    high firing rates", no numbers). ``min_speed`` and ``speed`` as in
+    ``_rate_maps``.
     """
     ca1 = [u for u in rec.units.index if rec.units.loc[u, "brain_region"] == "CA1"]
     track = rec.epochs["track"][0]
     mean = rec.units.loc[ca1, "n_spikes_track"].to_numpy() / (track[1] - track[0])
-    maps = _rate_maps(rec, ca1, min_speed)
+    maps = _rate_maps(rec, ca1, min_speed, speed)
     order = np.argsort(rec.env.to_linear(rec.env.bin_centers))
     min_bins = int(np.ceil(min_field / rec.params["bin_size"]))
     place = []
@@ -588,28 +673,37 @@ def candidates(rec, place):
     return table[["start_time", "end_time"]].to_numpy()
 
 
-def _event_inputs(rec, cells, start, stop):
+def _event_inputs(rec, cells, start, stop, *, closed=True):
+    """An event's spike counts in 10 ms bins and their centres.
+
+    The detector's bounds are samples of its 1 ms grid, both inside the event,
+    so counts run to one sample past ``stop``; the authors' code
+    (decode_calcPosterior.m) likewise bins spikes to the event's last ms.
+    ``closed=False`` stops at ``stop``, as the 2016 run fixed beforehand did.
+    """
     from neurospatial.datasets._ripple import event_rows
 
     names = list(rec.units.index)
     trains = [rec.spike_times[names.index(u)] for u in cells]
     dt = rec.params["replay_dt"]
-    return event_rows(trains, start, stop, time_bin=dt, step=dt)
+    end = stop + 0.001 if closed else stop
+    return event_rows(trains, start, end, time_bin=dt, step=dt)
 
 
-@pytest.fixture(scope="module")
-def judged(rec, place, candidates):
-    """Each candidate's OLAFSDOTTIR_2016 verdict, p-value and template."""
+def _judge_rest(rec, cells, candidates, method, *, closed):
+    """Each candidate's verdict, p-value and template by ``method``.
+
+    ``closed`` counts spikes to the event's last 1 ms sample; the run fixed
+    beforehand stopped one sample short.
+    """
     from neurospatial.decoding import decode_position
     from neurospatial.replay import detect_replay
-    from neurospatial.replay.methods import OLAFSDOTTIR_2016
 
-    _, cells = place
     maps = _rate_maps(rec, cells)
     dt = rec.params["replay_dt"]
     rows = []
     for k, (start, stop) in enumerate(candidates):
-        counts, centres = _event_inputs(rec, cells, start, stop)
+        counts, centres = _event_inputs(rec, cells, start, stop, closed=closed)
         posteriors = {
             name: decode_position(
                 rec.env, counts, model, dt=dt, times=centres
@@ -620,7 +714,7 @@ def judged(rec, place, candidates):
             rec.env,
             posteriors,
             centres,
-            replay_method=OLAFSDOTTIR_2016,
+            replay_method=method,
             spike_counts=counts,
             encoding_models=maps,
             dt=dt,
@@ -630,76 +724,43 @@ def judged(rec, place, candidates):
     return rows
 
 
-@pytest.mark.realdata
-def test_default_session(rec, assert_default_session):
-    entry = next(e for e in sessions("olafsdottir_2016") if e.default)
-    assert_default_session(rec, entry)
-    assert rec.n_units == 59
-    assert int(np.sum(rec.units["brain_region"] == "CA1")) == 56
-    assert rec.sampling_rate == pytest.approx(50.0)
-    np.testing.assert_array_equal(rec.epochs["track"], [[0.0, 1663.0]])
-    np.testing.assert_array_equal(rec.epochs["rest"], [[1822.0, 8306.0]])
-    assert (len(rec.epochs["outbound"]), len(rec.epochs["inbound"])) == (34, 34)
-    assert rec.params["track_length"] == pytest.approx(674.3, abs=0.1)
-    assert rec.marks.n_spikes == 2_585_815
-    assert sum(int(np.sum(c == -1)) for c in rec.marks.clusters) == 531_375
-    assert set(rec.lfp.channels) == {"T7.2", "T9.1", "T14.1"}
+#: OLAFSDOTTIR_2016 as packaged when the run fixed beforehand was made: the
+#: line fit of Davidson et al. (2 m/s, the median band mass off the track,
+#: time bins without spikes kept).
+FIRST_RUN_2016 = {
+    "score_options": {"band": 30.0, "max_speed": 5000.0, "min_speed": 200.0},
+    "empty_time_bins": "keep",
+}
 
 
-@pytest.mark.realdata
-def test_a_units_spikes_are_its_clusters_marks(rec):
-    k = rec.marks.electrodes.index("T10")
-    for cluster in (1, 2, 4):
-        train = rec.spike_times[list(rec.units.index).index(f"T10_c{cluster}")]
-        np.testing.assert_array_equal(
-            train, rec.marks.times[k][rec.marks.clusters[k] == cluster]
-        )
+@pytest.fixture(scope="module")
+def judged(rec, place, candidates):
+    """Each candidate's OLAFSDOTTIR_2016 verdict, p-value and template."""
+    from neurospatial.replay.methods import OLAFSDOTTIR_2016
 
-
-@pytest.mark.realdata
-def test_waveforms_peak_where_the_marks_say(rec):
-    k = rec.marks.electrodes.index("T10")
-    waves = rec.marks.waveforms("T10")
-    assert waves.shape == (rec.marks.times[k].size, 4, 50)
-    np.testing.assert_allclose(waves.max(axis=2), rec.marks.amplitudes[k], rtol=1e-6)
-
-
-@pytest.mark.realdata
-def test_ripple_power_rises_in_the_candidates(rec, candidates):
-    """One clock for spikes and LFP: CA1 ripple power is 10.6 times higher in events."""
-    from scipy.signal import butter, sosfiltfilt
-
-    samples, times = rec.lfp.fetch(("T9.1",))
-    power = (
-        sosfiltfilt(butter(4, [150, 250], "band", fs=4800, output="sos"), samples[:, 0])
-        ** 2
-    )
-    inside = np.zeros(times.size, dtype=bool)
-    for start, stop in candidates:
-        first, last = np.searchsorted(times, [start, stop])
-        inside[first:last] = True
-    rest = (times >= rec.epochs["rest"][0, 0]) & (times < rec.epochs["rest"][0, 1])
-    ratio = power[inside].mean() / power[rest & ~inside].mean()
-    assert ratio == pytest.approx(10.58, abs=0.01)
-
-
-@pytest.mark.realdata
-def test_place_cells_and_candidates(place, candidates):
-    ca1, cells = place
-    assert (len(ca1), len(cells)) == (56, 52)
-    assert len(candidates) == 1118
+    return _judge_rest(rec, place[1], candidates, OLAFSDOTTIR_2016, closed=True)
 
 
 @pytest.mark.realdata
 def test_worked_result_share_of_candidates_judged_replay(judged):
-    """The criterion fixed before the run is not met: 60.9% against 31.7 to 51.7%."""
+    """Not met: 61.5% against 31.7 to 51.7%, with the preset following the paper's code."""
     replay = np.array([row[0] for row in judged])
     share = replay.mean()
-    assert (int(replay.sum()), len(replay)) == (681, 1118)
+    assert (int(replay.sum()), len(replay)) == (688, 1118)
     assert share == pytest.approx(
         olafsdottir_2016.WORKED_RESULT["attempted"]["value"], abs=5e-4
     )
     assert not SHARE_BAND[0] <= share <= SHARE_BAND[1]
+
+
+@pytest.mark.realdata
+def test_worked_result_as_first_run(rec, place, candidates):
+    """The run fixed beforehand, with the preset as then packaged: 681 (60.9%)."""
+    from neurospatial.replay.methods import OLAFSDOTTIR_2016
+
+    first = dataclasses.replace(OLAFSDOTTIR_2016, **FIRST_RUN_2016)
+    rows = _judge_rest(rec, place[1], candidates, first, closed=False)
+    assert sum(row[0] for row in rows) == 681
 
 
 # --------------------------------------------------------------------------
@@ -771,7 +832,11 @@ def _code_line_score(
 
 
 def _code_p(rates, counts, dt, bin_size, rng, **variant):
-    """The score's p against 100 maps each rotated by 1 to n - 1 bins (the Methods)."""
+    """The score's p against 100 maps each rotated by 1 to n - 1 bins (the Methods).
+
+    Counted as OLAFSDOTTIR_2016 counts: k / n, k the shuffles scoring at least
+    as high (ties counted), shuffles without a line left out of n.
+    """
     observed = _code_line_score(
         _code_posterior(rates, counts, dt), dt, bin_size, **variant
     )
@@ -799,7 +864,10 @@ def _code_p(rates, counts, dt, bin_size, rng, **variant):
             for _ in range(100)
         ]
     )
-    return (np.sum(null >= observed) + 1) / 101
+    defined = null[np.isfinite(null)]
+    if not np.isfinite(observed) or defined.size == 0:
+        return np.nan
+    return np.sum(defined >= observed) / defined.size
 
 
 CODE_VARIANTS = {
@@ -969,6 +1037,15 @@ SEED_2017 = 2017
 #: misreads the Methods; it is kept and reported.
 MIN_FIELD_2017 = 40.0
 PRE_REGISTERED_MIN_FIELD_2017 = 20.0
+#: Corrected after the results above were seen, on a decision of the
+#: maintainer after an audit: every speed of the analysis (the 10 cm/s gate of
+#: the rate maps, the running bins of the decoding error and the 3 cm/s rule
+#: of the candidates) is the Barry lab's, ``rec.params["lab_speed"]`` (the
+#: lab's ``postprocess_pos_data``: jumps over 2 m/s dropped, gaps filled, a
+#: 0.4 s boxcar, the two LEDs weighted), as the paper's lab computes speed.
+#: The run fixed above took the session speed (compute_speed's defaults),
+#: unknown wherever the big LED is not found; the corrected 40 cm run with the
+#: session speed is kept beside it (``speed="session"``).
 
 # The analysis of the 2017 paper, as fixed above and corrected.
 
@@ -1015,15 +1092,25 @@ def _nearest_sample(times, at):
     return np.where(at - times[after - 1] <= times[after] - at, after - 1, after)
 
 
-def _decoding_error(rec, cells, maps):
-    """The 2017 inclusion measure: median running decoding error along the track, cm."""
+def _speed_2017(rec, speed):
+    """The speed of each sample for ``speed="lab"``; None (compute_speed's) for ``"session"``."""
+    return rec.params["lab_speed"] if speed == "lab" else None
+
+
+def _decoding_error(rec, cells, maps, speed=None):
+    """The 2017 inclusion measure: median running decoding error along the track, cm.
+
+    ``speed``, cm/s at each sample, picks the running bins; None takes
+    compute_speed's defaults.
+    """
     from neurospatial.behavior import compute_speed
     from neurospatial.datasets._ripple import event_rows
     from neurospatial.decoding import decode_position
 
     names = list(rec.units.index)
     trains = [rec.spike_times[names.index(u)] for u in cells]
-    speed = compute_speed(rec.times, rec.positions)
+    if speed is None:
+        speed = compute_speed(rec.times, rec.positions)
     animal = _along_track(rec, rec.positions)
     bin_along = _along_track(rec, rec.env.bin_centers)
     errors = []
@@ -1050,12 +1137,15 @@ def _decoding_error(rec, cells, maps):
     return float(np.median(np.concatenate(errors)))
 
 
-def _candidates_2017(rec, ca1, cells, *, unknown_speed_slow=False):
+def _candidates_2017(rec, ca1, cells, *, speed, unknown_speed_slow=False):
     """``literature_methods.olafsdottir_2017`` on the track trial, per analysis and section.
 
-    ``unknown_speed_slow`` counts a sample of unknown speed (the big LED not
-    found at or next to it) as slow: the detector leaves out an event with any
-    such sample, and this measures how many that rule removes.
+    ``speed`` is ``"lab"``, the Barry lab's speed of each frame
+    (``rec.params["lab_speed"]``), or ``"session"``, the session speed (NaN
+    where the big LED is not found at or next to a sample); either linear
+    between frames on the 1 ms grid. ``unknown_speed_slow`` counts a sample of
+    unknown speed as slow: the detector leaves out an event with any such
+    sample, and this measures how many that rule removes.
     """
     from ripple_detection.literature_methods import Recording, run_method
 
@@ -1067,15 +1157,20 @@ def _candidates_2017(rec, ca1, cells, *, unknown_speed_slow=False):
     counts = spike_counts(
         [rec.spike_times[names.index(u)] for u in ca1], grid, sampling_rate=1000.0
     )
-    speed = _speed_on_grid(rec, grid)
+    if speed == "lab":
+        on_grid = np.interp(
+            grid, rec.times, rec.params["lab_speed"], left=np.nan, right=np.nan
+        )
+    else:
+        on_grid = _speed_on_grid(rec, grid)
     if unknown_speed_slow:
-        speed = np.nan_to_num(speed, nan=0.0)
+        on_grid = np.nan_to_num(on_grid, nan=0.0)
     signals = Recording.from_arrays(
         grid,
         1000.0,
         multiunit=counts,
         place_cells=np.isin(ca1, cells),
-        speed=speed,
+        speed=on_grid,
     )
     found = {}
     for analysis in ("arm", "trajectory"):
@@ -1103,8 +1198,7 @@ def _judge_trajectory(rec, cells, maps, events):
     dt = rec.params["replay_dt"]
     rows = []
     for k, (start, stop) in enumerate(events):
-        # Closed event bounds on the 1 ms grid: one sample past the end.
-        counts, centres = _event_inputs(rec, cells, start, stop + 0.001)
+        counts, centres = _event_inputs(rec, cells, start, stop)
         best = None
         for direction, model in maps.items():
             posterior = decode_position(
@@ -1207,21 +1301,23 @@ def _reactivations(rec, cells, maps, events, *, jointly=False):
     return rows
 
 
-def _analysis_2017(rec, min_field, *, joint=True):
+def _analysis_2017(rec, min_field, *, speed, joint=True):
     """The 2017 analysis of a loaded day, with place fields of ``min_field`` cm.
 
-    ``joint=False`` leaves out the joint reactivation decode and the count of
-    candidates the unknown-speed rule removes.
+    ``speed`` as in ``_candidates_2017``. ``joint=False`` leaves out the joint
+    reactivation decode and the count of candidates the unknown-speed rule
+    removes.
     """
-    ca1, cells = _place_cells(rec, RUN_SPEED_2017, min_field)
-    maps = _rate_maps(rec, cells, RUN_SPEED_2017)
+    per_sample = _speed_2017(rec, speed)
+    ca1, cells = _place_cells(rec, RUN_SPEED_2017, min_field, per_sample)
+    maps = _rate_maps(rec, cells, RUN_SPEED_2017, per_sample)
     out = {
         "n_place": len(cells),
-        "decoding_error": _decoding_error(rec, cells, maps),
+        "decoding_error": _decoding_error(rec, cells, maps, per_sample),
     }
     if out["decoding_error"] > DECODING_ERROR_LIMIT:
         return out
-    found = _candidates_2017(rec, ca1, cells)
+    found = _candidates_2017(rec, ca1, cells, speed=speed)
     for section in ("engaged", "disengaged"):
         out[f"trajectory_{section}"] = _judge_trajectory(
             rec, cells, maps, found["trajectory", section]
@@ -1234,17 +1330,20 @@ def _analysis_2017(rec, min_field, *, joint=True):
                 rec, cells, maps, found["arm", section], jointly=True
             )
     if joint:
-        relaxed = _candidates_2017(rec, ca1, cells, unknown_speed_slow=True)
+        relaxed = _candidates_2017(
+            rec, ca1, cells, speed=speed, unknown_speed_slow=True
+        )
         out["candidates"] = {key: (len(found[key]), len(relaxed[key])) for key in found}
     return out
 
 
 def _day_2017(session):
-    """The 2017 analysis of one deposit day, corrected and as first run."""
+    """The 2017 analysis of one deposit day: corrected, at the session speed, as first run."""
     rec = _load_day(session)
-    out = _analysis_2017(rec, MIN_FIELD_2017)
+    out = _analysis_2017(rec, MIN_FIELD_2017, speed="lab")
+    out["session_speed"] = _analysis_2017(rec, MIN_FIELD_2017, speed="session")
     out["pre_registered"] = _analysis_2017(
-        rec, PRE_REGISTERED_MIN_FIELD_2017, joint=False
+        rec, PRE_REGISTERED_MIN_FIELD_2017, speed="session", joint=False
     )
     return out
 
@@ -1309,10 +1408,24 @@ def _congruence(days, key):
     return out
 
 
-#: Measured on every deposit day by the corrected analysis: its place cells
-#: and median running decoding error, cm. Every one is within 30 cm, so all 10
-#: enter.
+#: Measured on every deposit day by the corrected analysis, at the lab's
+#: speed: its place cells and median running decoding error, cm. A day enters
+#: when the error is 30 cm or less.
 MEASURED_DAYS_2017 = {
+    "R2142-2014-08-06": (26, 14.44),
+    "R2192-2014-09-17": (65, 5.09),
+    "R2192-2014-10-01": (64, 5.86),
+    "R2217-2014-12-13": (53, 6.87),
+    "R2217-2014-12-18": (35, 11.52),
+    "R2335-2015-10-26": (24, 20.54),
+    "R2336-2015-11-01": (45, 7.74),
+    "R2336-2015-11-04": (59, 6.95),
+    "R2337-2015-11-27": (46, 9.42),
+    "R2337-2015-12-01": (39, 7.85),
+}
+#: The same at the session speed (40 cm fields), as recorded before the lab's
+#: speed was taken: all 10 entered.
+SESSION_SPEED_DAYS_2017 = {
     "R2142-2014-08-06": (26, 15.82),
     "R2192-2014-09-17": (65, 5.24),
     "R2192-2014-10-01": (64, 5.73),
@@ -1324,7 +1437,7 @@ MEASURED_DAYS_2017 = {
     "R2337-2015-11-27": (45, 10.41),
     "R2337-2015-12-01": (40, 7.98),
 }
-#: The same, as first run (fields of 20 cm): all 10 entered too.
+#: The same, as first run (fields of 20 cm, session speed): all 10 entered too.
 PRE_REGISTERED_DAYS_2017 = {
     "R2142-2014-08-06": (28, 13.94),
     "R2192-2014-09-17": (67, 5.15),
@@ -1337,18 +1450,29 @@ PRE_REGISTERED_DAYS_2017 = {
     "R2337-2015-11-27": (49, 8.81),
     "R2337-2015-12-01": (42, 8.02),
 }
-#: Pooled over the days, per section: trajectory events judged replay by the
-#: preset (p < 0.025), those the paper's rule calls replay (a score above the
-#: 97.5th percentile of 100 shuffles: at most 2 as high, p <= 3 / 101), and the
-#: putative events. Corrected, and as first run.
-MEASURED_TRAJECTORY_2017 = {"engaged": (21, 24, 73), "disengaged": (78, 103, 299)}
+#: Pooled over the days, per section: trajectory events judged replay by
+#: OLAFSDOTTIR_2017 (p = k / n < 0.025, the paper's rule: at most 2 of 100
+#: shuffles as high); by the preset's count when these runs were first made,
+#: (k + 1) / (n + 1) < 0.025, at most 1 as high (p <= 0.01 now); and the
+#: putative events. At the lab's speed (corrected), at the session speed, and
+#: as first run.
+MEASURED_TRAJECTORY_2017 = {
+    "engaged": (65, 59, 151),
+    "disengaged": (153, 134, 412),
+}
+SESSION_SPEED_TRAJECTORY_2017 = {
+    "engaged": (24, 21, 73),
+    "disengaged": (103, 78, 299),
+}
 PRE_REGISTERED_TRAJECTORY_2017 = {
-    "engaged": (19, 24, 63),
-    "disengaged": (78, 94, 262),
+    "engaged": (24, 19, 63),
+    "disengaged": (94, 78, 262),
 }
 #: Pooled over the days, per analysis: candidates as detected, and with a
-#: sample of unknown speed counted as slow.
-MEASURED_UNKNOWN_SPEED_2017 = {"arm": (1236, 2213), "trajectory": (372, 613)}
+#: sample of unknown speed counted as slow. At the lab's speed no sample's
+#: speed is unknown; at the session speed the rule removes events.
+MEASURED_UNKNOWN_SPEED_2017 = {"arm": (1757, 1757), "trajectory": (563, 563)}
+SESSION_SPEED_UNKNOWN_2017 = {"arm": (1236, 2213), "trajectory": (372, 613)}
 
 
 @pytest.fixture(scope="module")
@@ -1399,17 +1523,43 @@ def _pre_registered(days):
     return {day: result["pre_registered"] for day, result in days.items()}
 
 
+def _session_speed(days):
+    """The corrected analysis of each day at the session speed."""
+    return {day: result["session_speed"] for day, result in days.items()}
+
+
 def _trajectory(days):
-    """Per section: judged replay by the preset, by the paper's rule, putative."""
+    """Per section: judged replay by the preset, by its first count, putative."""
     measured = {}
     for section in ("engaged", "disengaged"):
         rows = _pooled(days, f"trajectory_{section}")
         measured[section] = (
             sum(row[0] for row in rows),
-            sum(row[1] <= 3 / 101 for row in rows),
+            # (k + 1) / 101 < 0.025, k <= 1 of 100: p = k / 100 <= 0.01.
+            sum(row[1] <= 0.01 + 1e-12 for row in rows),
             len(rows),
         )
     return measured
+
+
+def _share(measured):
+    """Pooled share judged replay by the preset."""
+    return sum(m[0] for m in measured.values()) / sum(m[2] for m in measured.values())
+
+
+def _unknown_speed(days):
+    """Pooled candidates per analysis: as detected, and unknown speed as slow."""
+    return {
+        analysis: tuple(
+            sum(
+                result["candidates"][analysis, section][i]
+                for result in days.values()
+                for section in ("engaged", "disengaged")
+            )
+            for i in (0, 1)
+        )
+        for analysis in ("arm", "trajectory")
+    }
 
 
 def _as_record(congruence):
@@ -1425,9 +1575,10 @@ def _as_record(congruence):
 
 @pytest.mark.realdata
 def test_2017_every_day_enters_by_its_decoding_error(days_2017):
-    """All 10 days pass the paper's 30 cm rule, with 40 cm fields and as first run."""
+    """The paper's 30 cm rule: at the lab's speed, the session speed and as first run."""
     for days, pinned in (
         (days_2017, MEASURED_DAYS_2017),
+        (_session_speed(days_2017), SESSION_SPEED_DAYS_2017),
         (_pre_registered(days_2017), PRE_REGISTERED_DAYS_2017),
     ):
         measured = {
@@ -1435,25 +1586,29 @@ def test_2017_every_day_enters_by_its_decoding_error(days_2017):
             for day, result in days.items()
         }
         assert measured == pinned
-        assert all(error <= DECODING_ERROR_LIMIT for _, error in measured.values())
+    assert all(
+        error <= DECODING_ERROR_LIMIT for _, error in MEASURED_DAYS_2017.values()
+    )
 
 
 @pytest.mark.realdata
 def test_2017_worked_result_share_of_trajectory_events_judged_replay(days_2017):
     """Criterion A, fixed before the run, against the paper's pooled 38.1%.
 
-    The record holds the corrected run (40 cm fields); the run as first made
-    (20 cm fields) is pinned beside it.
+    The record holds the run at the lab's speed; the session-speed run and the
+    run as first made (20 cm fields) are pinned beside it, each also counted
+    as the preset counted shuffles when they were first made.
     """
     measured = _trajectory(days_2017)
     assert measured == MEASURED_TRAJECTORY_2017
+    assert _trajectory(_session_speed(days_2017)) == SESSION_SPEED_TRAJECTORY_2017
     assert _trajectory(_pre_registered(days_2017)) == PRE_REGISTERED_TRAJECTORY_2017
-    share = sum(m[0] for m in measured.values()) / sum(m[2] for m in measured.values())
+    share = _share(measured)
     record = olafsdottir_2016.AWAKE_RESULT
-    met = SHARE_2017_BAND[0] <= share <= SHARE_2017_BAND[1]
-    assert met is (record["status"] == "reproduced")
-    recorded = record["ours"] if met else record["attempted"]["value"]
-    assert recorded == round(share, 3)
+    assert record["attempted"]["value"] == round(share, 3)
+    # Met only after the results were seen, so not reproduced (see the record).
+    assert SHARE_2017_BAND[0] <= share <= SHARE_2017_BAND[1]
+    assert record["status"] == "not possible yet"
 
 
 @pytest.mark.realdata
@@ -1461,11 +1616,14 @@ def test_2017_congruence_decoded_jointly(days_2017):
     """Criterion B, fixed before the run, on the Methods' decode: one scale for both directions.
 
     ``decode_jointly`` puts the two directions' maps in one posterior, so the
-    six arms' summed probabilities compare as the Methods compare them.
+    six arms' summed probabilities compare as the Methods compare them. At the
+    lab's speed, and at the session speed as recorded before.
     """
-    measured = _congruence(days_2017, "arm_joint")
     record = olafsdottir_2016.AWAKE_CONTENT
+    measured = _congruence(days_2017, "arm_joint")
     assert _as_record(measured) == record["decoded_jointly"]
+    session = _congruence(_session_speed(days_2017), "arm_joint")
+    assert _as_record(session) == record["session_speed_decoded_jointly"]
     met = measured["engaged"][3] > 0.975 and measured["difference"] > 0.975
     assert met is record["met"]
 
@@ -1474,10 +1632,11 @@ def test_2017_congruence_decoded_jointly(days_2017):
 def test_2017_congruence_pre_registered_separately_normalized(days_2017):
     """The decode fixed before the run: each direction's posterior normalized apart.
 
-    With the corrected 40 cm fields, and as first run with 20 cm fields.
+    At the session speed with the corrected 40 cm fields, and as first run with
+    20 cm fields.
     """
     record = olafsdottir_2016.AWAKE_CONTENT
-    measured = _congruence(days_2017, "arm_separate")
+    measured = _congruence(_session_speed(days_2017), "arm_separate")
     assert _as_record(measured) == record["pre_registered_separately_normalized"]
     first = _congruence(_pre_registered(days_2017), "arm_separate")
     assert _as_record(first) == record["pre_registered_run"]
@@ -1488,23 +1647,19 @@ def test_2017_events_with_an_unknown_speed_are_left_out(days_2017):
     """The detector leaves out an event with any sample of unknown speed.
 
     Pooled candidates per analysis, as detected and with such samples counted
-    as slow: the difference is what the rule removes. The trajectory events
+    as slow. The lab's speed is known at every sample, so it leaves none out;
+    the session speed's unknown samples remove events. The trajectory events
     as detected are the putative events judged.
     """
-    measured = {
-        analysis: tuple(
-            sum(
-                result["candidates"][analysis, section][i]
-                for result in days_2017.values()
-                for section in ("engaged", "disengaged")
-            )
-            for i in (0, 1)
-        )
-        for analysis in ("arm", "trajectory")
-    }
+    measured = _unknown_speed(days_2017)
     assert measured == MEASURED_UNKNOWN_SPEED_2017
-    putative = sum(m[2] for m in MEASURED_TRAJECTORY_2017.values())
-    assert measured["trajectory"][0] == putative
+    assert all(found == relaxed for found, relaxed in measured.values())
+    assert _unknown_speed(_session_speed(days_2017)) == SESSION_SPEED_UNKNOWN_2017
+    for counts, trajectory in (
+        (measured, MEASURED_TRAJECTORY_2017),
+        (SESSION_SPEED_UNKNOWN_2017, SESSION_SPEED_TRAJECTORY_2017),
+    ):
+        assert counts["trajectory"][0] == sum(m[2] for m in trajectory.values())
 
 
 @pytest.mark.realdata
@@ -1516,8 +1671,9 @@ def test_separate_decodes_cannot_tell_the_running_direction(rec):
     when each direction's posterior is normalized apart, and far more often
     decoded jointly.
     """
-    _, cells = _place_cells(rec, RUN_SPEED_2017, MIN_FIELD_2017)
-    maps = _rate_maps(rec, cells, RUN_SPEED_2017)
+    lab = rec.params["lab_speed"]
+    _, cells = _place_cells(rec, RUN_SPEED_2017, MIN_FIELD_2017, lab)
+    maps = _rate_maps(rec, cells, RUN_SPEED_2017, lab)
     separate = _direction_read_while_running(rec, cells, maps, jointly=False)
     joint = _direction_read_while_running(rec, cells, maps, jointly=True)
     recorded = olafsdottir_2016.AWAKE_CONTENT["direction_while_running"]

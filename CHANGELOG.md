@@ -125,6 +125,38 @@
   `OLAFSDOTTIR_2016` and `SHIN_2019` keep the method differences and name the
   dataset whose worked result and docs page give the measured agreement.
 
+### Replay and datasets: Ólafsdóttir et al. as their code ran it
+
+- `detect_trajectory_radon` (and its `score_options` in a `ReplayMethod`)
+  takes `off_track="zero"`, nothing where a line leaves the track;
+  `min_on_track`, the smallest share of the time bins a line must lie on the
+  track to be searched; and `zero_rows="zero"`, time bins without spikes
+  scored 0 and kept in the mean. These are the choices of Ólafsdóttir et al.'s
+  (2016) Supplementary Software, `lineTraj_decode.m`.
+- `OLAFSDOTTIR_2016` now runs that code's line search: speeds from 1 m/s
+  (the Methods say 2), zeros beyond the track (it gave Davidson et al.'s
+  median), lines on the track for under a third of the time bins dropped, and
+  time bins without spikes set to 0 (it kept them), with the file and line of
+  each in its notes. Its verdicts change: on `olafsdottir_2016`'s default day
+  688 of 1,118 rest candidates (61.5%) are replay, where the preset as first
+  packaged called 681 (60.9%); both are recorded and pinned, and the worked
+  result stays not met. A port of the code gives the preset's verdict on 29 of 30
+  events and calls the other replay. The rest route now counts spikes to each
+  event's last ms, as the code does.
+- `olafsdottir_2016`: `params["lab_speed"]`, the speed of each track frame as
+  the Barry lab's own code computes it (`postprocess_pos_data`: jumps over
+  2 m/s dropped, gaps filled, a 0.4 s boxcar, both LEDs weighted); it matches
+  that code bit for bit on all 10 days and is defined where the big LED is
+  lost. The 2017 analysis takes it for every speed rule (the maps' 10 cm/s,
+  the decoding error's running bins, the events' 3 cm/s). The lab's code
+  weights the little LED by how often it was found and fills its gaps
+  linearly, which can bias the head position; the analysis follows the code.
+- `olafsdottir_2016` watch-outs give each day's fitted length against the
+  stated one: `R2142-2014-08-06`'s header gives 390 pixels per metre, not 300,
+  so its Z is 0.81 times the stated length and every cm threshold spans 1.3 to
+  1.4 times as much of the apparatus. `R2192-2014-09-17`'s 71 CA1 units rule
+  out the paper's session 1 (72 place cells), as the docs said.
+
 ### Datasets: `olafsdottir_2016` gives awake replay at the corners (Ólafsdóttir et al. 2017)
 
 - `rec.epochs["corner_stops"]`, `["engaged"]` and `["disengaged"]`: each stay
@@ -134,26 +166,30 @@
   `olafsdottir_2016.corner_stops` and `engagement_sections` build them.
 - A second worked result, `olafsdottir_2016.AWAKE_RESULT`, with its criterion
   fixed before the run: `literature_methods.olafsdottir_2017` candidates on the
-  track and `OLAFSDOTTIR_2017` judgments, pooled over the deposit's days. With
-  the 2017 paper's place fields of 20 contiguous 2 cm bins (40 cm) it is not
-  met: 99 of 372 putative trajectory events (26.6%) on the 10 days are replay,
-  against the paper's 38.1% (band 28.1% to 48.1%); the paper's
-  97.5th-percentile rule, one shuffle looser than the preset's p < 0.025, calls
-  127 (34.1%). The field length was corrected after the first run, which took
-  the 2016 paper's 20 cm and met the criterion (97 of 325, 29.8%); both runs
-  are pinned.
+  track and `OLAFSDOTTIR_2017` judgments, pooled over the deposit's days,
+  against the paper's 38.1% (band 28.1% to 48.1%). Not possible yet: four
+  readings, each made after the ones before were seen, are recorded and pinned
+  in order. The run fixed beforehand (20 cm fields, session speed, (k + 1) /
+  (n + 1)) gave 97 of 325 (29.8%), met; 40 cm fields, 99 of 372 (26.6%); the
+  paper's count k / n, 127 of 372 (34.1%), met; and the Barry lab's speed for
+  every speed rule, 218 of 563 (38.7%), met (engaged 43.0%, disengaged
+  37.1%). A criterion met only after post-hoc changes is not counted as
+  reproduced.
 - `olafsdottir_2016.AWAKE_CONTENT`: the paper's main finding, engaged
   reactivations more congruent with the running direction than chance and than
-  disengaged ones, is not met. Decoded as the Methods do, both directions on
-  one scale (`decode_jointly`), 60.4% of engaged events are congruent (the
-  paper 62.26%, chance 48.9%), but so are 60.0% of disengaged ones. The decode
-  fixed before the run normalized each direction apart, which misreads the
-  Methods; it is kept as `pre_registered_separately_normalized` (40.7%
-  engaged) and names the running direction in 52.1% of running bins, against
-  77.2% decoded jointly.
+  disengaged ones. Decoded as the Methods do, both directions on one scale
+  (`decode_jointly`), at the lab's speed, 62.1% of engaged events are
+  congruent (the paper 62.26%, chance 47.4%) and 56.8% of disengaged ones,
+  engaged above disengaged in 97.8% of resamples: met, by the same late
+  reading, so not counted as reproduced. At the session speed it was 60.4%
+  and 60.0% (55.3%), not met. The decode fixed before the run normalized each
+  direction apart, which misreads the Methods; it is kept as
+  `pre_registered_separately_normalized` (40.7% engaged) and names the
+  running direction in 52.9% of running bins, against 76.7% decoded jointly.
 - `ripple_detection` leaves out an event with any sample of unknown speed (the
-  big LED not found): on the 10 days that removes 241 of the 613 trajectory
-  candidates that are otherwise slow enough. The corner-stop watch-out now
+  big LED not found): at the session speed that removes 241 of the 613
+  trajectory candidates that are otherwise slow enough; the lab's speed is
+  known at every frame. The corner-stop watch-out now
   gives the share of samples with no speed (19.0% on the default day) and the
   slow share among the others (13.1%), where it counted samples with no speed
   as not slow (10.6%).
