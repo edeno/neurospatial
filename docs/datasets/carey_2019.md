@@ -326,12 +326,16 @@ count there is only the tail of the 2 ms spike density, a median of 1e-87 (left)
 3e-67 (right). `DecodeZ.m` raises the rate to the count, and `0 ^ 1e-87` is 0, so
 that bin is ruled out. In the Poisson likelihood a
 count that small adds almost nothing, and neurospatial decodes it that way. On this
-session the sequence step agrees too: `replay_segments` and `DecSeqDetectZ.m` find
-the same sequences of 50 ms or more on the same MAP.
+session the sequence step agrees too. On neurospatial's MAP, `replay_segments` finds
+171 left and 295 right sequences and `DecSeqDetectZ.m` 109 and 194, but every one
+that differs is under 50 ms: both find the same 100 left and 182 right sequences of
+50 ms or more.
 
 `decode_position` used to raise every rate below 1e-10 Hz to 1e-10 Hz. That changed
 39% of the left tuning curves' cell-bin rates on this session and 35% of the right,
-since a Gaussian-smoothed field falls far below 1e-10 Hz away from its peak. With that floor, the last row was 3,307 sequences,
+since a Gaussian-smoothed field falls far below 1e-10 Hz away from its peak, and it
+moved the MAP bin in 1,736 of 31,439 decoded rows (5.5%) left and 2,314 of 45,495
+(5.1%) right. With that floor, the last row was 3,307 sequences,
 1,699 identical and 63% overlapped. Now the floor only replaces exact zeros, so the
 decoder uses the rates it is given.
 
