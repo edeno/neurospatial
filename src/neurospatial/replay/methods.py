@@ -316,36 +316,47 @@ def _shuffle_p_floor(
 
 # How a method's p-value counts its shuffles, and compares with alpha.
 _P_COUNTS = ("(k+1)/(n+1)", "k/n")
+_P_TIES = ("count", "exclude")
 _P_COMPARISONS = ("<", "<=")
 
 
-def _check_p_rule(p_count: Any, p_comparison: Any, prefix: str) -> None:
-    """Refuse an unknown ``p_count`` or ``p_comparison``."""
+def _check_p_rule(p_count: Any, p_ties: Any, p_comparison: Any, prefix: str) -> None:
+    """Refuse an unknown ``p_count``, ``p_ties`` or ``p_comparison``."""
     validate_choice(p_count, _P_COUNTS, name="p_count", owner=prefix)
+    validate_choice(p_ties, _P_TIES, name="p_ties", owner=prefix)
     validate_choice(p_comparison, _P_COMPARISONS, name="p_comparison", owner=prefix)
 
 
-def _counted_p_value(test: ShuffleTestResult, p_count: str) -> float:
-    """One null's p-value with its shuffles counted as ``p_count`` says.
+def _counted_p_value(test: ShuffleTestResult, p_count: str, p_ties: str) -> float:
+    """One null's p-value with its shuffles counted as ``p_count`` and ``p_ties`` say.
 
-    ``"(k+1)/(n+1)"`` is the test's own p-value; ``"k/n"`` is the share of
-    its defined shuffles at least as extreme as the event, in the test's
+    With the defaults it is the test's own p-value, ``(k + 1) / (n + 1)``
+    with ``k`` the shuffles at least as extreme as the event. ``"k/n"`` is
+    the share of the defined shuffles instead, and ``p_ties="exclude"``
+    leaves shuffles that tie the event out of ``k``; both are in the test's
     direction (twice the smaller tail, capped at 1, for a two-sided test).
     """
-    if p_count == "(k+1)/(n+1)":
+    if p_count == "(k+1)/(n+1)" and p_ties == "count":
         return float(test.p_value)
     null = test.null_scores[~np.isnan(test.null_scores)]
     return float(
-        _shuffle_p_values(test.observed_score, null, test.alternative, plus_one=False)
+        _shuffle_p_values(
+            test.observed_score,
+            null,
+            test.alternative,
+            plus_one=p_count == "(k+1)/(n+1)",
+            count_ties=p_ties == "count",
+        )
     )
 
 
 def _method_p_value(method: ReplayMethod, result: ReplaySignificanceResult) -> float:
     """The largest p-value over ``result``'s nulls, counted as ``method`` counts."""
-    if method.p_count == "(k+1)/(n+1)":
+    if method.p_count == "(k+1)/(n+1)" and method.p_ties == "count":
         return float(result.p_value)
     return max(
-        _counted_p_value(test, method.p_count) for test in result.shuffles.values()
+        _counted_p_value(test, method.p_count, method.p_ties)
+        for test in result.shuffles.values()
     )
 
 
@@ -610,6 +621,17 @@ class ReplayMethod:
         A preset uses its paper's count where the paper or its code states
         it, and says in its notes; ``"(k+1)/(n+1)"`` otherwise. Unused
         without nulls.
+    p_ties : {"count", "exclude"}
+        Whether a shuffle that ties the event counts in ``k``: ``"count"``
+        (``k`` is the shuffles at least as extreme, so a tie counts against
+        the event) or ``"exclude"`` (only shuffles strictly more extreme, as
+        papers that count the shuffles 'greater than' the event do; a
+        score within round-off of the event's is a tie). ``n`` counts the
+        ties either way. Ties happen when shuffles can repeat the event,
+        such as a time-bin permutation of a short event scored by its most
+        likely positions. With ``"exclude"`` an event that every shuffle
+        ties has ``k = 0`` and passes, as it does in those papers' rule.
+        Unused without nulls.
     p_comparison : {"<", "<="}
         How the p-value is compared with ``alpha``: ``p < alpha``, or ``p <=
         alpha`` for a paper that keeps an event at the threshold. Equality
@@ -626,8 +648,8 @@ class ReplayMethod:
         Foster 2025: the event's posterior is sharper and steps less than
         its shuffles'). Each quantity's p-value counts the ``n`` shuffles of
         a null, ``k`` of them at least as extreme as the event, as
-        ``p_count`` says, and is the largest over the nulls; the event's
-        ``p_value`` is the largest over the quantities and the score's
+        ``p_count`` and ``p_ties`` say, and is the largest over the nulls;
+        the event's ``p_value`` is the largest over the quantities and the score's
         test, so every test must reject. Every test draws the same shuffles
         from one seed. The quantities are computed on the rows the score
         would use: the tested segment's rows (``segmentation.rows``), less
@@ -730,6 +752,7 @@ class ReplayMethod:
     n_shuffles: int = 1000
     alpha: float = 0.05
     p_count: Literal["(k+1)/(n+1)", "k/n"] = "(k+1)/(n+1)"
+    p_ties: Literal["count", "exclude"] = "count"
     p_comparison: Literal["<", "<="] = "<"
     alternative: Literal["greater", "less", "two-sided"] = "greater"
     use_absolute: bool | None = None
@@ -801,7 +824,9 @@ class ReplayMethod:
         validate_integer_at_least(
             self.n_shuffles, 1, name="n_shuffles", owner=f"ReplayMethod {self.name!r}"
         )
-        _check_p_rule(self.p_count, self.p_comparison, f"ReplayMethod {self.name!r}")
+        _check_p_rule(
+            self.p_count, self.p_ties, self.p_comparison, f"ReplayMethod {self.name!r}"
+        )
         if not (self.nulls or self.criteria or self.segmentation is not None):
             raise ValueError(
                 _format_error(
@@ -1329,6 +1354,10 @@ class RankOrderMethod:
         ``k`` of them at least as extreme as the event (twice the smaller
         tail for a two-sided test), as for :class:`ReplayMethod`. Used only
         by the ``"cell_order"`` test.
+    p_ties : {"count", "exclude"}
+        Whether a permutation whose correlation ties the event's counts in
+        ``k``, as for :class:`ReplayMethod`. Used only by the
+        ``"cell_order"`` test.
     p_comparison : {"<", "<="}
         How the p-value is compared with ``alpha``, as for
         :class:`ReplayMethod`. Not used by ``"pooled_ssi"``, which compares
@@ -1368,6 +1397,7 @@ class RankOrderMethod:
     n_shuffles: int = 1000
     alpha: float = 0.05
     p_count: Literal["(k+1)/(n+1)", "k/n"] = "(k+1)/(n+1)"
+    p_ties: Literal["count", "exclude"] = "count"
     p_comparison: Literal["<", "<="] = "<"
     min_epoch_events: int | None = None
     template_choice: Literal["most_active"] | None = None
@@ -1392,7 +1422,7 @@ class RankOrderMethod:
             )
         self._check_test(prefix)
         validate_alpha(self.alpha, owner=prefix)
-        _check_p_rule(self.p_count, self.p_comparison, prefix)
+        _check_p_rule(self.p_count, self.p_ties, self.p_comparison, prefix)
         self._check_counts(prefix)
 
     def _check_test(self, prefix: str) -> None:
@@ -1541,7 +1571,7 @@ class ReplayDetectionResult(ResultMixin):
     p_value : float
         The largest p-value over the method's nulls (NaN without shuffles),
         and over its tested quantities (NaN when one is undefined), each
-        counted as the method's ``p_count`` says.
+        counted as the method's ``p_count`` and ``p_ties`` say.
     criteria : Mapping[str, bool]
         Whether each criterion holds, keyed by its label.
     values : Mapping[str, float]
@@ -3514,7 +3544,7 @@ def _rank_order_verdict(
                 event.pairs, score, method.n_shuffles, method.alternative, rng
             )
             n_shuffles_used = test.n_shuffles_used
-            p_value = _counted_p_value(test, method.p_count)
+            p_value = _counted_p_value(test, method.p_count, method.p_ties)
             z_scores["cell_order"] = test.z_score
     return ReplayDetectionResult(
         method=method.name,
@@ -4351,6 +4381,7 @@ KARLSSON_FRANK_2009 = ReplayMethod(
     n_shuffles=10_000,
     alpha=0.05,
     p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(ReplayCriterion("n_active_cells", ">=", 5),),
     decoding={"time_bin": 0.015, "position_bin": 2.0, "prior": "uniform"},
@@ -4364,8 +4395,9 @@ KARLSSON_FRANK_2009 = ReplayMethod(
         "p = k / n < 0.05, as the paper counts: 'The P value for the event "
         "was the proportion of the shuffled R2 values that was greater than "
         "the R2 value of the actual event, and an event with P < 0.05 was "
-        "considered to be unlikely to occur by chance' (Online Methods)."
-        "k here counts shuffles at least as high; the paper counts only higher ones, which differs only when a shuffle ties the event.",
+        "considered to be unlikely to occur by chance' (Online Methods). "
+        "Ties do not count (p_ties='exclude'): only shuffles with a "
+        "'greater' R² are in k.",
         "Carr et al. (2012; Carr, M. F., Karlsson, M. P., & Frank, L. M., "
         "Transient slow gamma synchrony underlies hippocampal memory replay, "
         "Neuron, 75(4), 700-713) used this method unchanged (15 ms bins, "
@@ -4390,6 +4422,7 @@ WU_2017 = ReplayMethod(
     n_shuffles=1000,
     alpha=0.05,
     p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(ReplayCriterion("n_active_cells", ">=", 4),),
     decoding={"time_bin": 0.02, "time_step": 0.01},
@@ -4404,7 +4437,8 @@ WU_2017 = ReplayMethod(
         "p = k / n < 0.05, as the paper counts: 'The P-value was the "
         "proportion of shuffles with R2 values greater than the actual R2 "
         "value. A candidate event was considered a replay if P < 0.05' "
-        "(Methods). k here counts shuffles at least as high; the paper counts only higher ones, which differs only when a shuffle ties the event.",
+        "(Methods). Ties do not count (p_ties='exclude'), as 'greater "
+        "than' says.",
         "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
         "null loses the correlation of overlapping rows, and a 5% test "
         "rejected 11.5% of simulated events with no sequence, against 5.2% on "
@@ -4513,7 +4547,8 @@ TIROLE_2022 = ReplayMethod(
         "passes. Run this method on each half with alpha=0.025 to follow it.",
         "p = k / n < 0.05, as the Bendor-lab code counts: "
         "replay_significance.m line 35, length(find(shuffles_scores >= "
-        "event_score)) / length(shuffles_scores), and "
+        "event_score)) / length(shuffles_scores), ties counted "
+        "(p_ties='count'), and "
         "number_of_significant_replays.m line 88, max over the three "
         "shuffles < p_value_threshold (Elife_Tirole_Huelin_Gorriz_2022 @ "
         "44ecf427). The paper's 'greater than the 95th percentile' is this "
@@ -4886,7 +4921,9 @@ IGATA_2021 = ReplayMethod(
         "trajectory events from the 1,000 surrogate synchronous events', "
         "and 'Trajectory events were defined from the trajectory sequences "
         "where p < 0.05'. With 1,000 surrogates it gives the same verdict as "
-        "(k + 1) / (n + 1).",
+        "(k + 1) / (n + 1). The score is 1 or 0, so a surrogate that also "
+        "holds a trajectory ties the event and counts (p_ties='count'), as "
+        "'the probability of detecting trajectory events' from them says.",
         "The score is 1 if an event holds a sequence and 0 if not, so p is "
         "only the share of surrogates that hold one. That share depends on "
         "spike count and event length, not on the event: it rises with "
@@ -4998,6 +5035,7 @@ WIDLOSKI_FOSTER_2025 = dataclasses.replace(
     nulls=("unit_identity",),
     n_shuffles=100,
     alpha=0.05,
+    p_ties="exclude",
     p_comparison="<=",
     tested_quantities={"mean_spread": "less", "mean_mean_jump": "less"},
     decoding={
@@ -5023,13 +5061,14 @@ WIDLOSKI_FOSTER_2025 = dataclasses.replace(
         "posterior spread over every time bin of the merged segment, and its "
         "mean center-of-mass jump over consecutive time bins, are compared "
         "with the shuffles'. The segmentation is not run on the shuffles.",
-        "Each p-value is (k + 1) / 101, k the shuffles at least as small as "
-        "the event, and both must be at most 0.05, as the code decides "
+        "Each p-value is (k + 1) / 101, k the shuffles strictly smaller than "
+        "the event (p_ties='exclude'), and both must be at most 0.05, as the "
+        "code decides "
         "(Zenodo 15199609, load_replayEvents_cellIDshuffle_sameEvents.m lines "
         "78-79: (1 + nansum(shuf < obs)) / (1 + numShuffles); "
         "plot_replayEvents_rippleStats_allSessions.m line 927: "
-        "replays_pvalue <= 0.05). The code counts strictly smaller shuffles, "
-        "and the paper states 'the fraction of shuffle events less than the "
+        "replays_pvalue <= 0.05). The paper states 'the fraction of shuffle "
+        "events less than the "
         "actual value' and p < 0.05; with 100 shuffles all these readings "
         "allow at most 4 smaller shuffles.",
         "The code leaves out zero jumps, between overlapping windows with "
@@ -5152,6 +5191,7 @@ WIKENHEISER_REDISH_2013 = ReplayMethod(
     n_shuffles=10_000,
     alpha=0.05,
     p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(
         ReplayCriterion("n_active_cells", ">=", 3),
@@ -5183,7 +5223,8 @@ WIKENHEISER_REDISH_2013 = ReplayMethod(
         "sequences' and kept 'sequences unlikely to have arisen by chance (p "
         "< 0.05)'; Karlsson & Frank's p is the share of shuffles with a "
         "larger R² (see KARLSSON_FRANK_2009). With 10,000 shuffles, k / n and "
-        "(k + 1) / (n + 1) give the same verdict at 0.05. k here counts shuffles at least as high; the paper counts only higher ones, which differs only when a shuffle ties the event.",
+        "(k + 1) / (n + 1) give the same verdict at 0.05. Ties do not count "
+        "(p_ties='exclude'), as in Karlsson & Frank's 'greater than'.",
     ),
 )
 
@@ -5375,7 +5416,9 @@ JADHAV_2016 = dataclasses.replace(
         "(2009), whose method the paper cites ('Only events with p < 0.05 "
         "criterion were considered as significant events'): p = k / n, "
         "inherited from KARLSSON_FRANK_2009. With 500 shuffles it gives the "
-        "same verdict at 0.05 as (k + 1) / (n + 1). k here counts shuffles at least as high; the paper counts only higher ones, which differs only when a shuffle ties the event.",
+        "same verdict at 0.05 as (k + 1) / (n + 1). Ties do not count "
+        "(p_ties='exclude', inherited): the lineage code counts sum(Res < "
+        "srvalues), shuffles strictly above.",
         "Candidate events are SWRs (150-250 Hz, 3 SD, speed below 4 cm/s, "
         "SWRs within 1 s of another discarded); event selection is not "
         "applied here.",
@@ -5418,7 +5461,8 @@ TANG_2017 = dataclasses.replace(
         "& Frank (2009), which it cites, and the lineage code "
         "(JadhavLab/PrefrontalRipples): p = k / n, inherited from "
         "KARLSSON_FRANK_2009. With 10,000 shuffles it gives the same verdict "
-        "at 0.05 as (k + 1) / (n + 1). k here counts shuffles at least as high; the paper counts only higher ones, which differs only when a shuffle ties the event.",
+        "at 0.05 as (k + 1) / (n + 1). Ties do not count (p_ties='exclude', "
+        "inherited), as in Karlsson & Frank's 'greater than'.",
         "Candidate events are SWRs (150-250 Hz, mean + 3 SD on at least one "
         "tetrode, speed below 4 cm/s) in which at least 5 place cells fired; "
         "event selection is not applied here.",
@@ -5636,7 +5680,9 @@ SHIN_2019 = dataclasses.replace(
         "length(srvalues); line 289: if minP < 0.05). p = k / n < 0.05, "
         "inherited from KARLSSON_FRANK_2009; with 1,500 shuffles both k / n "
         "< 0.05 and (k + 1) / (n + 1) < 0.05 hold exactly when k <= 74, so "
-        "the count changes no verdict, only the reported p-value. k here counts shuffles at least as high; the paper counts only higher ones, which differs only when a shuffle ties the event.",
+        "the count changes no verdict, only the reported p-value. Ties do not "
+        "count (p_ties='exclude', inherited): Res < srvalues counts shuffles "
+        "strictly above.",
         "How often that script's line fit agrees with this recipe on Shin et "
         "al.'s own data is in the shin_2019 dataset's docs page.",
     ),
@@ -5656,6 +5702,7 @@ BHATTARAI_2020 = ReplayMethod(
     n_shuffles=1000,
     alpha=0.05,
     p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(ReplayCriterion("n_active_cells", ">=", 5),),
     units="cm",
@@ -5676,10 +5723,10 @@ BHATTARAI_2020 = ReplayMethod(
         "1,000 times; p = k / 1,000 < 0.05, as the SI counts: 'The "
         "proportion of shuffles with R2 values greater than the actual R2 "
         "value was considered to be the P-value for the candidate event. An "
-        "event was considered as a significant replay if P < 0.05'. k here "
-        "counts shuffles at least as high, the paper's only higher ones. "
-        "Shifts repeat, so with fewer than 20 time bins p < 0.05 needs no shift "
-        "to score as high as the event. An event with no order then passes "
+        "event was considered as a significant replay if P < 0.05'. Ties do "
+        "not count (p_ties='exclude'): only shuffles with a greater R² are "
+        "in k. Shifts repeat, so with fewer than 20 time bins p < 0.05 needs "
+        "no shift to score higher than the event. An event with no order then passes "
         "about one time in n if its time bins are independent, and up to about "
         "twice that when neighbouring bins share spikes.",
         "Time bins without spikes: not stated. They are dropped with their "
@@ -6050,6 +6097,7 @@ CHANG_2025 = ReplayMethod(
     n_shuffles=1000,
     alpha=0.05,
     p_count="k/n",
+    p_ties="exclude",
     alternative="two-sided",
     use_absolute=False,
     empty_time_bins="zero",
@@ -6075,8 +6123,8 @@ CHANG_2025 = ReplayMethod(
         "replayHSEseq_decoding_CA1_slidingwin_linfittingR2.m lines 359-361: "
         "sum(rvalues < srvalues) / length(srvalues), or > for a negative r; "
         "line 370: pvalue_r < 0.025), here doubled for the two-sided test "
-        "(2 k / n < 0.05 is k / n < 0.025 in the smaller tail). k here counts "
-        "shuffles at least as extreme, the code's only beyond.",
+        "(2 k / n < 0.05 is k / n < 0.025 in the smaller tail). Ties do not "
+        "count (p_ties='exclude'), as the code's strict < and > say.",
         "'If more than one trajectory type were significant, the trajectory "
         "with the lowest p-value was considered as the replayed trajectory': "
         "template_choice='smallest_p', not corrected for the two "
@@ -6243,7 +6291,12 @@ MABOUDI_2018 = ReplayMethod(
         "UncoveringTemporalStructureHippocampus Figure5.ipynb, threshold_bayes "
         "= 99 and scores_bayes_percentile >= threshold_bayes), so #greater + "
         "#ties / 2 <= 50 of 5000: p_count='k/n' with p_comparison='<=', k <= "
-        "50. Here ties count in full, not half.",
+        "50. Ties cannot count half here: they count in full (p_ties='count'), "
+        "the nearer rule that never calls replay an event the code rejects; "
+        "p_ties='exclude' would call replay events the code does not. The "
+        "paper's text ('the number of shuffled events with replay scores "
+        "higher than the raw data') reads as excluding ties; the code is "
+        "followed.",
         "To reproduce the code as run: dataclasses.replace(MABOUDI_2018, "
         "empty_time_bins='drop', score_options={'band': 3.5 * bin_size, "
         "'off_track': 'bin_median', 'n_lines': 35000}). Dropping the time "
@@ -6342,7 +6395,9 @@ DIBA_BUZSAKI_2007 = RankOrderMethod(
         "as extreme in the event's tail, k / n <= 0.05, which is the doubled "
         "two-sided p = 2 k / n <= 0.1 (p_count='k/n', p_comparison='<='). "
         "'Than 95 percent' could also mean more than 475, which allows 24; "
-        "the paper does not say, and its code is not public.",
+        "the paper does not say, and its code is not public. A shuffle as "
+        "correlated as the event is not exceeded by it, so ties count "
+        "against the event (p_ties='count').",
         "Templates are each trajectory's cells with a stable, single place "
         "field peaking at 5 Hz or more; the peak rule is applied, stability "
         "and single fields are left to the rate maps passed.",
