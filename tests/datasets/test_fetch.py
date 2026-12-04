@@ -876,6 +876,27 @@ def test_crcns_tar_members_extracts_only_the_pinned_members(
         )
 
 
+def test_crcns_tar_members_stop_reading_once_every_member_is_written(portal, tmp_path):
+    """The pinned member comes first; the 2 MB member after it is never read."""
+
+    class Response(_PortalResponse):
+        def close(self) -> None:
+            self.read_to = self.tell()
+            super().close()
+
+    later = np.random.default_rng(0).bytes(2_000_000)  # does not compress
+    members = {"s/s.res.1": b"20\n", "s/s.eeg": later}
+    body = _tar_gz(members)
+    portal.reply = Response(body, "application/octet-stream")
+    pins = {"s/s.res.1": hashlib.sha256(members["s/s.res.1"]).hexdigest()}
+    paths = _fetch.fetch_crcns_tar_members(
+        "hc-3/top/s.tar.gz", pins, subdir="crcns", cache=tmp_path
+    )
+    assert paths["s/s.res.1"].read_bytes() == b"20\n"
+    assert len(body) > 2_000_000
+    assert portal.reply.read_to < 100_000
+
+
 def test_crcns_url_names_the_portal_file():
     url = _fetch.crcns_url("hc-3/top/s.tar.gz")
     assert url.startswith(_fetch.CRCNS_PORTAL)
