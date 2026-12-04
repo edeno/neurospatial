@@ -43,7 +43,7 @@ outbound = compute_spatial_rates(
 )
 
 # Every detected spike on tetrode 10 during the rest, with its peak on each wire.
-times, amplitudes = rec.marks.select("T10", rec.epochs["rest"])
+times, amplitudes = rec.marks.select("T10", epochs=rec.epochs["rest"])
 
 samples, lfp_times = rec.lfp.fetch(("T9.1",))  # a CA1 wire, 4.8 kHz, microvolts
 ```

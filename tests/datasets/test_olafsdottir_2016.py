@@ -336,7 +336,7 @@ def test_marks_hold_every_spike_with_its_peaks_in_microvolts(day):
 
 def test_marks_select_keeps_the_spikes_of_the_intervals(day):
     rec = day[0]
-    times, amplitudes = rec.marks.select("T9", rec.epochs["rest"])
+    times, amplitudes = rec.marks.select("T9", epochs=rec.epochs["rest"])
     assert times.size == 40
     assert amplitudes.shape == (40, 4)
     assert times.min() >= 120.0

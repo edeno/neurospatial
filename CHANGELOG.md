@@ -171,9 +171,13 @@
   how many verdicts that changes on real events.
 - **Fix:** `rec.marks.select(electrode, intervals)` dropped spikes when the
   interval rows were unsorted or overlapping (`[[6, 9], [0, 3]]`,
-  `[[0, 9], [2, 3]]`). It now reads intervals as every `epochs=` argument
-  does (`in_epochs`: rows sorted and merged, half-open, bad rows refused).
+  `[[0, 9], [2, 3]]`). It now reads them as every `epochs=` argument does
+  (`in_epochs`: rows sorted and merged, half-open, bad rows refused).
   `rec.marks.waveforms` raises `InputError` when the reader's shape is wrong.
+- The windows `rec.marks.select` keeps are passed as `epochs=`, keyword-only,
+  as in every analysis that restricts data to some windows:
+  `rec.marks.select("T10", epochs=rec.epochs["rest"])`. The argument was
+  `intervals`, which elsewhere in the API means per-trial intervals.
 - Axona data files must be exactly their header, stated data and `data_end`
   long; a file with bytes after its end, or a zero-filled end followed by
   more bytes, is refused naming both sizes instead of loading. All 482

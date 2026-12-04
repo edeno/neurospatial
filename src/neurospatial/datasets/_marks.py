@@ -82,6 +82,39 @@ class SpikeMarks:
         its amplitudes not of shape ``(n_spikes, n_channels)`` or its clusters
         not of shape ``(n_spikes,)``; ``regions`` naming an electrode not in
         ``electrodes``; an empty ``unit``; or ``basis`` not a Conversion.
+
+    Examples
+    --------
+    A recording's marks come from its loader, and an analysis selects one
+    electrode's spikes in some epochs, such as
+    ``rec.marks.select("T10", epochs=rec.epochs["rest"])``. Built by hand,
+    with two channels:
+
+    >>> import numpy as np
+    >>> from neurospatial.datasets import Conversion, SpikeMarks
+    >>> marks = SpikeMarks(
+    ...     electrodes=("T1",),
+    ...     times=(np.array([0.5, 1.0, 2.0, 7.0]),),
+    ...     amplitudes=(
+    ...         np.array([[80, 40], [95, 30], [60, 70], [50, 90]], np.float32),
+    ...     ),
+    ...     clusters=(np.array([1, 1, 2, -1]),),
+    ...     unit="uV",
+    ...     basis=Conversion("marks: each channel's waveform peak", "stated"),
+    ...     reader=lambda folder, electrode: np.zeros((4, 2, 32), np.float32),
+    ...     folder=".",
+    ... )
+    >>> marks.n_spikes
+    4
+    >>> times, amplitudes = marks.select("T1", epochs=[[0.0, 1.5], [6.0, 8.0]])
+    >>> times
+    array([0.5, 1. , 7. ])
+    >>> amplitudes
+    array([[80., 40.],
+           [95., 30.],
+           [50., 90.]], dtype=float32)
+    >>> marks.waveforms("T1").shape  # (n_spikes, n_channels, n_samples)
+    (4, 2, 32)
     """
 
     electrodes: tuple[str, ...]
@@ -161,14 +194,14 @@ class SpikeMarks:
         return self.electrodes.index(electrode)
 
     def select(
-        self, electrode: str, intervals: Any = None
+        self, electrode: str, *, epochs: Any = None
     ) -> tuple[NDArray[np.float64], NDArray[np.float32]]:
-        """One electrode's spike times and amplitudes, within ``intervals``.
+        """One electrode's spike times and amplitudes, within ``epochs``.
 
         Parameters
         ----------
         electrode : str
-        intervals : (start, stop), array-like of shape (n, 2), Intervals, \
+        epochs : (start, stop), array-like of shape (n, 2), Intervals, \
 IntervalSet, or None, optional
             Half-open ``[start, stop)`` windows in seconds, read as every
             analysis's ``epochs=`` (:func:`~neurospatial.behavior.in_epochs`):
@@ -185,16 +218,16 @@ IntervalSet, or None, optional
         InputError
             If ``electrode`` is not one of ``electrodes``.
         ValueError
-            If ``intervals`` has a row with a non-finite bound or ``stop <=
+            If ``epochs`` has a row with a non-finite bound or ``stop <=
             start``, or another shape than ``(n, 2)``.
         """
         from neurospatial.behavior import in_epochs
 
         k = self._index(electrode)
         times, amplitudes = self.times[k], self.amplitudes[k]
-        if intervals is None:
+        if epochs is None:
             return times, amplitudes
-        kept = in_epochs(times, intervals)
+        kept = in_epochs(times, epochs)
         return times[kept], amplitudes[kept]
 
     def waveforms(self, electrode: str) -> NDArray[np.float32]:
