@@ -298,6 +298,19 @@ def test_lfp_source_reads_columns_and_windows(synthetic, entry):
     np.testing.assert_array_equal(window[:, 0], voltage[inside, 7])
 
 
+def test_lfp_file_carries_the_sessions_stream_only_reason(synthetic, entry):
+    """The LFP is in the session's whole NWB file, so it is marked stream-only.
+
+    LFPSource.fetch then streams it unless it is cached (tested in test_lfp).
+    """
+    from neurospatial.datasets import shin_2019
+
+    path, *_ = synthetic
+    rec = shin_2019.load_session(entry, path)
+    (file,) = rec.lfp.files
+    assert file.stream_only == entry.stream_only != ""
+
+
 def test_byte_ranges_are_retried_and_reassembled(monkeypatch):
     """Rows read by ranged requests: a reset is retried, columns are picked."""
     from neurospatial.datasets import shin_2019

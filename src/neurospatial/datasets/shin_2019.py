@@ -1124,6 +1124,7 @@ def _lfp_source(
                 sha256=entry.sha256,
                 size_bytes=entry.size_bytes,
                 asset_id=entry.asset_id,
+                stream_only=entry.stream_only,
             ),
         ),
         sampling_rate=LFP_RATE,

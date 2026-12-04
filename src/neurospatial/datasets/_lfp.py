@@ -83,12 +83,17 @@ class LFPFile:
         The channels this file holds, so a request for one channel fetches
         only the files it needs. Empty when every file is needed for any
         channel (one file per trial).
+    stream_only : str, default ""
+        Why the file is read by byte range rather than downloaded, for a
+        DANDI file too large to keep (a session's whole NWB file); empty for
+        a file that is downloaded. :meth:`LFPSource.fetch` streams such a
+        file whatever its ``stream`` says, unless it is already in the cache.
 
     Raises
     ------
     InputError
-        If the location or checksum is inconsistent; the message names each
-        problem.
+        If the location or checksum is inconsistent, or a stream-only file
+        is not a DANDI asset; the message names each problem.
     """
 
     path: str
@@ -98,12 +103,18 @@ class LFPFile:
     asset_id: str | None = None
     member: str | None = None
     channels: tuple[str, ...] = ()
+    stream_only: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "channels", tuple(self.channels))
         problems = []
         if (self.url is None) == (self.asset_id is None):
             problems.append("give exactly one of url and asset_id")
+        if self.stream_only and self.asset_id is None:
+            problems.append(
+                "a stream-only file needs an asset_id: only DANDI files are "
+                "read by byte range"
+            )
         if self.member is not None and self.url is None:
             problems.append("a zip member needs the zip's url")
         if self.member is not None and Path(self.member).name != Path(self.path).name:
@@ -281,7 +292,10 @@ class LFPSource:
         stream : bool, default False
             Read DANDI files by HTTP byte range instead of downloading them,
             after checking that the archive still publishes the pinned
-            SHA-256. Nothing is cached.
+            SHA-256. Nothing is cached. A file too large to download (its
+            ``stream_only`` set, as for each ``shin_2019`` session's NWB
+            file) is streamed whatever this says, unless it is already in
+            the cache.
 
         Returns
         -------
@@ -340,13 +354,17 @@ class LFPSource:
                 )
             )
         files = self._files_of(chosen)
-        sources: tuple[str | Path, ...]
-        if stream:
-            sources = tuple(self._stream_url(file) for file in files)
-        else:
-            sources = self._download(
-                files, Path(cache) if cache is not None else self.cache
+        root = Path(cache) if cache is not None else self.cache
+        streamed = [stream or self._too_large(file, root) for file in files]
+        downloaded = iter(
+            self._download(
+                tuple(f for f, s in zip(files, streamed, strict=True) if not s), root
             )
+        )
+        sources = tuple(
+            self._stream_url(file) if s else next(downloaded)
+            for file, s in zip(files, streamed, strict=True)
+        )
         samples, times = self.reader(sources, chosen)
         return self._checked(samples, times, len(chosen))
 
@@ -357,6 +375,15 @@ class LFPSource:
             file
             for file in self.files
             if not file.channels or wanted & set(file.channels)
+        )
+
+    def _too_large(self, file: LFPFile, cache: Path | None) -> bool:
+        """Whether ``file`` is stream-only and not already in the cache."""
+        from neurospatial.datasets._fetch import cache_root
+
+        return (
+            bool(file.stream_only)
+            and not (cache_root(cache) / self.dataset / file.path).exists()
         )
 
     def _stream_url(self, file: LFPFile) -> str:
