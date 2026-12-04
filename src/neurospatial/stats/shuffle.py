@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._constants import ABSOLUTE_TOLERANCE, RELATIVE_TOLERANCE
 from neurospatial._exceptions import _format_error
 from neurospatial._intervals import _resolve_intervals
 from neurospatial._pynapple import reads_pynapple_samples
@@ -744,7 +745,12 @@ def shuffle_pvalue(
 
 
 def _shuffle_p_values(
-    observed: Any, null: Any, alternative: str, *, plus_one: bool = True
+    observed: Any,
+    null: Any,
+    alternative: str,
+    *,
+    plus_one: bool = True,
+    count_ties: bool = True,
 ) -> Any:
     """Monte Carlo p-values over the defined null scores, elementwise.
 
@@ -759,6 +765,11 @@ def _shuffle_p_values(
         Direction of the test.
     plus_one : bool, default=True
         ``(k + 1) / (n + 1)``, or ``k / n`` when False.
+    count_ties : bool, default=True
+        Whether ``k`` counts null scores equal to the observed score (at
+        least as extreme). When False it counts only strictly more extreme
+        ones, a null score within round-off of the observed one being a tie;
+        ``n`` still counts the ties.
 
     Returns
     -------
@@ -769,9 +780,14 @@ def _shuffle_p_values(
     observed = np.asarray(observed, dtype=np.float64)
     null = np.asarray(null, dtype=np.float64)
     n = np.sum(~np.isnan(null), axis=0)
+    if count_ties:
+        k_greater, k_less = null >= observed, null <= observed
+    else:
+        tie = ABSOLUTE_TOLERANCE + RELATIVE_TOLERANCE * np.abs(observed)
+        k_greater, k_less = null > observed + tie, null < observed - tie
     p = _tail_p_values(
-        np.sum(null >= observed, axis=0),
-        np.sum(null <= observed, axis=0),
+        np.sum(k_greater, axis=0),
+        np.sum(k_less, axis=0),
         n,
         alternative,
         plus_one=plus_one,
