@@ -73,8 +73,9 @@
   template explains the spikes far better (with the new rate floor, one or two
   spikes of a cell whose rate is 0 on a template do this). The conditional
   posterior and the log probability keep both parts exact.
-- `trajectory_metrics`, `replay_segments` and `replay_significance` take the
-  joint decode with `template=`, as `detect_replay` and `event_properties` do.
+- `trajectory_metrics` and `replay_segments` gain `template=` and take the joint
+  decode with it, as `replay_significance`, `detect_replay` and
+  `event_properties` already did.
   Positions, jumps, spread and segments are read from the posterior given the
   template; peak probabilities, `well_decoded_fraction()` and
   `min_peak_probability` from the template's share. Segmentation treats a time
