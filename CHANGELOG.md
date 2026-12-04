@@ -23,28 +23,46 @@
 
 ### Replay: a method counts shuffles as its paper did
 
-- `ReplayMethod` and `RankOrderMethod` take `p_count` and `p_comparison`.
-  `p_count="k/n"` makes each null's p-value the share of shuffles at least as
-  extreme as the event, as many papers and their code computed it; the default,
-  `"(k+1)/(n+1)"`, counts the event as one draw from the null, as before.
+- `ReplayMethod` and `RankOrderMethod` take `p_count`, `p_ties` and
+  `p_comparison`. `p_count="k/n"` makes each null's p-value the share of
+  shuffles at least as extreme as the event, as many papers and their code
+  computed it; the default, `"(k+1)/(n+1)"`, counts the event as one draw from
+  the null, as before. `p_ties="exclude"` counts only shuffles strictly more
+  extreme than the event, as papers that count the shuffles "greater than" the
+  event do (a score within round-off of the event's is a tie, and `n` still
+  counts it); the default, `"count"`, counts ties against the event, as before.
   `p_comparison="<="` keeps an event whose p-value equals `alpha`; the default
   is `"<"`, as before. Verdicts, `apply_alpha`, `matched_alpha` and
-  `compare_replay_methods` compare as the method says.
-- Presets whose paper or code states the count now use it, with the quote or
-  file and line in their notes: `p_count="k/n"` for `KARLSSON_FRANK_2009` (and
-  `JADHAV_2016`, `TANG_2017`, `SHIN_2019`), `WU_2017`,
-  `WIKENHEISER_REDISH_2013`, `TIROLE_2022`, `IGATA_2021`, `OLAFSDOTTIR_2017` (and
-  `OLAFSDOTTIR_2016`), `BHATTARAI_2020`, `CHANG_2025` and `LIU_2023`;
-  `p_count="k/n"` with `p_comparison="<="` for `DIBA_BUZSAKI_2007` and
-  `MABOUDI_2018`; `p_comparison="<="` for `WIDLOSKI_FOSTER_2025`. Their p-values
-  change, mostly from 1 / (n + 1) to 0 for an event no shuffle reaches. Verdicts
-  change only where alpha × n is not a whole number or the paper keeps an event
-  at alpha: `OLAFSDOTTIR_2017` (100 shuffles at 0.025) now allows 2 shuffles as
-  high, not 1; `DIBA_BUZSAKI_2007` allows 25 of 500 in the event's tail, not 24;
-  `MABOUDI_2018` allows 50 of 5,000, not 49. Where the sources do not settle the
-  count (a percentile without its definition, or no formula), the notes say so
-  and the preset keeps `(k+1)/(n+1)`. Several of these papers count only
-  shuffles strictly above the event; here a tie counts against it, as before.
+  `compare_replay_methods` follow the method's rule.
+- Presets whose paper or code states the rule now use it, with the quote or
+  file and line in their notes:
+  - `p_count="k/n"`, `p_ties="exclude"`: `KARLSSON_FRANK_2009` (and
+    `JADHAV_2016`, `TANG_2017`, `SHIN_2019`), `WU_2017`,
+    `WIKENHEISER_REDISH_2013`, `BHATTARAI_2020`, `CHANG_2025`.
+  - `p_count="k/n"`, ties counted: `TIROLE_2022`, `IGATA_2021`, `LIU_2023`,
+    `OLAFSDOTTIR_2017` (and `OLAFSDOTTIR_2016`; the papers do not state ties).
+  - `p_count="k/n"`, `p_comparison="<="`, ties counted: `DIBA_BUZSAKI_2007`;
+    `MABOUDI_2018`, whose code counts ties half, which cannot be expressed, so
+    ties count in full, the nearer rule that never calls replay an event the
+    code rejects.
+  - `p_ties="exclude"`, `p_comparison="<="`: `WIDLOSKI_FOSTER_2025`.
+
+  Their p-values change, mostly from 1 / (n + 1) to 0 for an event no shuffle
+  reaches. Verdicts change where alpha × n is not a whole number, where the
+  paper keeps an event at alpha, or where shuffles tie the event:
+  `OLAFSDOTTIR_2017` (100 shuffles at 0.025) now allows 2 shuffles as high, not
+  1; `DIBA_BUZSAKI_2007` allows 25 of 500 in the event's tail, not 24;
+  `MABOUDI_2018` allows 50 of 5,000, not 49; and under `p_ties="exclude"` a
+  shuffle that ties the event no longer counts against it, such as a time-bin
+  permutation that reverses a short straight line. Where the sources do not
+  settle the rule (a percentile without its definition, or no formula), the
+  notes say so and the preset keeps the defaults.
+- `bhattarai_2020`: with ties excluded, the 534 bursts without the SWR
+  requirement give 148 replays, not 147 (27.7%, against the permuted-cell
+  null's 95th percentile of 19.9%, now pinned; the 20.1% recorded before is not
+  what the test computes, under either count). The attempt (11 of 37, 27.3%)
+  and `igata_2021`'s pinned counts do not move. The all-sets and planted-event
+  numbers were measured with ties counted and are not re-run.
 
 ### Replay: one template of a joint decode is read from the joint decode itself
 

@@ -9,11 +9,15 @@ import pandas as pd
 import pytest
 
 from neurospatial import Environment
+from neurospatial.decoding import DecodingResult
 from neurospatial.replay import (
     ReplayMethod,
     apply_alpha,
+    compare_replay_methods,
     detect_rank_order_replay,
     detect_replay,
+    fit_linear_trajectory,
+    matched_alpha,
     weighted_correlation,
 )
 from neurospatial.replay.methods import DIBA_BUZSAKI_2007
@@ -194,8 +198,81 @@ def test_apply_alpha_compares_as_the_method_does():
     [
         (lambda: _method(p_count="k / n"), "p_count"),
         (lambda: _method(p_comparison=">"), "p_comparison"),
+        (lambda: _method(p_ties="strict"), "p_ties"),
     ],
 )
 def test_unknown_rules_are_refused(build, match):
     with pytest.raises(ValueError, match=match):
         build()
+
+
+@pytest.fixture(scope="module")
+def tied():
+    """A 4-bin straight line: its reversal and itself tie it under permutation."""
+    env = Environment.linear_track(
+        endpoints=[[0.0, 0.0], [100.0, 0.0]], bin_size=5.0, units="cm"
+    )
+    return env, np.eye(env.n_bins)[[2, 5, 8, 11]], DT * np.arange(4)
+
+
+def _line_method(**changes):
+    fields = {
+        "name": "line",
+        "reference": "test",
+        "score": fit_linear_trajectory,
+        "score_options": {"method": "map"},
+        "nulls": ("time_bin_permutation",),
+        "n_shuffles": 99,
+    }
+    return ReplayMethod(**{**fields, **changes})
+
+
+@pytest.mark.parametrize("p_count", ["(k+1)/(n+1)", "k/n"])
+@pytest.mark.parametrize("p_ties", ["count", "exclude"])
+def test_tied_shuffles_count_against_the_event_only_when_counted(
+    tied, spy, p_count, p_ties
+):
+    """R² = 1 for the line, its reversal and itself; no shuffle beats it.
+
+    Counted by hand from the null scores: the shuffles at least as high are
+    the ties, so excluding them leaves k = 0.
+    """
+    env, posterior, times = tied
+    method = _line_method(p_count=p_count, p_ties=p_ties)
+    result = detect_replay(env, posterior, times, replay_method=method, rng=0)
+    (test,) = spy[-1].shuffles.values()
+    ties = int(np.sum(test.null_scores == test.observed_score))
+    assert ties > 5  # 99 permutations of 4 bins: about 2 in 24 tie
+    assert np.sum(test.null_scores > test.observed_score) == 0
+    k = ties if p_ties == "count" else 0
+    n = test.null_scores.size
+    expected = (k + 1) / (n + 1) if p_count == "(k+1)/(n+1)" else k / n
+    assert result.p_value == pytest.approx(expected, rel=1e-12)
+    assert result.is_replay is (p_ties == "exclude")
+
+
+def test_tables_keep_the_tie_rule_through_alpha(tied):
+    """compare_replay_methods p-values follow the tie rule; apply_alpha and
+    matched_alpha then threshold them as the method compares."""
+    env, posterior, times = tied
+    methods = [
+        _line_method(name=name, p_ties=ties)
+        for name, ties in (("counted", "count"), ("excluded", "exclude"))
+    ]
+    events = [DecodingResult(posterior=posterior, env=env, times=times)] * 4
+    table = compare_replay_methods(env, events, replay_methods=methods, rng=0)
+    rows = table.set_index("method")
+    assert (rows.loc["excluded", "p_value"] == 0.01).all()
+    assert (rows.loc["counted", "p_value"] > 0.05).all()
+    assert rows.loc["excluded", "is_replay"].all()
+    assert not rows.loc["counted", "is_replay"].any()
+    redone = apply_alpha(
+        table, alpha={"counted": 0.2, "excluded": 0.01}, replay_methods=methods
+    ).set_index("method")
+    assert redone.loc["counted", "is_replay"].all()
+    assert not redone.loc["excluded", "is_replay"].any()  # p = 0.01 is not < 0.01
+    # The excluded method's matched alpha is its floor, 1 / (n + 1).
+    with pytest.warns(UserWarning, match="smallest p-value"):
+        matched = matched_alpha(table, replay_methods=methods, target=0.5)
+    alphas = matched.set_index("method")["alpha"]
+    assert alphas["excluded"] == 0.01

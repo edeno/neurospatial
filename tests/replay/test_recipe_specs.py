@@ -31,6 +31,7 @@ DEFAULTS: dict[type, dict[str, Any]] = {
         "n_shuffles": 1000,
         "alpha": 0.05,
         "p_count": "(k+1)/(n+1)",
+        "p_ties": "count",
         "p_comparison": "<",
         "alternative": "greater",
         "use_absolute": None,
@@ -54,6 +55,7 @@ DEFAULTS: dict[type, dict[str, Any]] = {
         "n_shuffles": 1000,
         "alpha": 0.05,
         "p_count": "(k+1)/(n+1)",
+        "p_ties": "count",
         "p_comparison": "<",
         "min_epoch_events": None,
         "template_choice": None,
@@ -200,6 +202,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "karlsson_frank_2009": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
@@ -282,6 +285,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "wu_2017": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "map"},
@@ -480,6 +484,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "widloski_foster_2025": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_comparison": "<=",
             "score": None,
             "nulls": ("unit_identity",),
@@ -514,6 +519,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "wikenheiser_redish_2013": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "fit_circular_sequence",
             "nulls": ("time_bin_permutation",),
@@ -545,6 +551,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "jadhav_2016": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
@@ -589,6 +596,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "tang_2017": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
@@ -654,6 +662,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "bhattarai_2020": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "map"},
@@ -675,6 +684,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "shin_2019": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "fit_linear_trajectory",
             "score_options": {"method": "sample", "n_samples_per_time_bin": 10_000},
@@ -780,6 +790,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
     "chang_2025": (
         ReplayMethod,
         {
+            "p_ties": "exclude",
             "p_count": "k/n",
             "score": "weighted_correlation",
             "nulls": ("column_cycle",),
