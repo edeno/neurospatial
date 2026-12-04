@@ -394,12 +394,12 @@
   lab's code do. The dataset's page lists what the files lack (the infrared
   beam times, interneuron labels, the ripple tetrodes) and the SWR counts
   measured without the detector's 15 ms minimum.
-- `SHIN_2019`'s notes give how the line fit of the Jadhav lab's sleep-replay
-  script (its sampling and p-value, run on the same candidates) changes the
-  verdicts: on JS14, 51 events are replay only for the recipe and 21 only
-  for the script. The differences come from its sampling and the random
-  draws; the recipe's +1 in the p-value changes no verdict at 1,500
-  shuffles.
+- The `shin_2019` dataset's page gives how the line fit of the Jadhav lab's
+  sleep-replay script (its sampling and p-value, run on the same candidates)
+  changes the verdicts (`SHIN_2019`'s notes point there): on JS14, 51 events
+  are replay only for the recipe and 21 only for the script. The differences
+  come from its sampling and the random draws; the recipe's +1 in the p-value
+  changes no verdict at 1,500 shuffles.
 - `datasets.load` works under pandas 3.1 with warnings as errors: pandas 3.1
   deprecates the `future.infer_string` option that mat-io's import sets, and
   the guard that restores it no longer raises that deprecation warning. The
