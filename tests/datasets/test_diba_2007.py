@@ -33,14 +33,20 @@ N_CHANNELS = 4
 N_LFP = 2504  # 2 s at 1252 Hz
 
 
-def _metadata_zip(path, *, session=SESSION, topdir=TOPDIR):
-    """hc-3's metadata tables, with rows for one Diba session and one other."""
+def _metadata_zip(
+    path, *, session=SESSION, topdir=TOPDIR, regions="CA3,CA1", first_type="p"
+):
+    """hc-3's metadata tables, with rows for one Diba session and one other.
+
+    ``regions`` are the shanks' cells of the session's electrode-table row,
+    and ``first_type`` the cellType of unit 1.2.
+    """
     tables = {
         "hc3-session.csv": f"1,{topdir},{session},linearOne,10,2.0\n"
         "2,ec013.38,ec013.669,linear,10,798.3\n",
-        "hc3-epos.csv": f'{topdir},gor01,CA3,CA1,"",""\nec013.38,ec013,EC3,EC3,"",""\n',
+        "hc3-epos.csv": f'{topdir},gor01,{regions},"",""\nec013.38,ec013,EC3,EC3,"",""\n',
         # id, topdir, animal, ele, clu, region, 6 counts, 2 rates, type
-        "hc3-cell.csv": f"1,{topdir},gor01,1,2,CA3,0,0,0,0,0,0,1.0,1.0,p\n"
+        "hc3-cell.csv": f"1,{topdir},gor01,1,2,CA3,0,0,0,0,0,0,1.0,1.0,{first_type}\n"
         f"2,{topdir},gor01,2,3,CA1,0,0,0,0,0,0,9.0,9.0,i\n"
         f"3,{topdir},gor01,2,4,CA1,0,0,0,0,0,0,1.0,1.0,n\n"
         "4,ec013.38,ec013,1,2,EC3,0,0,0,0,0,0,1.0,1.0,p\n",
@@ -88,9 +94,11 @@ def _registry(session, eeg_bytes, eeg_sha):
     }
 
 
-@pytest.fixture
-def spikes_only(tmp_path):
-    """A session without positions: two shanks, an LFP of 2 s."""
+def _spikes_only(tmp_path, **metadata):
+    """A session without positions: two shanks, an LFP of 2 s.
+
+    ``metadata`` changes the metadata tables (see ``_metadata_zip``).
+    """
     folder = tmp_path / "diba_2007" / SESSION
     rng = np.random.default_rng(0)
     eeg = rng.integers(-200, 200, size=(N_LFP, N_CHANNELS)).astype("<i2")
@@ -104,12 +112,39 @@ def spikes_only(tmp_path):
             2: ([200, 300, 60000, 61000], [3, 4, 5, 3], 6),
         },
     )
-    _metadata_zip(folder / diba_2007.METADATA_FILE)
+    _metadata_zip(folder / diba_2007.METADATA_FILE, **metadata)
     payload = (folder / f"{SESSION}.eeg").read_bytes()
     registry = _registry(SESSION, len(payload), hashlib.sha256(payload).hexdigest())
     entry = _read(registry, "diba_2007.json")[0]
     rec = run_checks(diba_2007.load_session(entry, folder), stated=entry.stated)
     return rec, eeg
+
+
+@pytest.fixture
+def spikes_only(tmp_path):
+    """A session without positions: two shanks, an LFP of 2 s."""
+    return _spikes_only(tmp_path)
+
+
+def test_a_blank_shank_region_is_missing_and_later_shanks_keep_theirs(tmp_path):
+    """A blank first cell leaves shank 1 without a region; shank 2 stays CA1."""
+    rec, _ = _spikes_only(tmp_path, regions='"",CA1')
+    assert rec.units["brain_region"].tolist() == [None, "CA1", "CA1", "CA1"]
+    assert rec.brain_regions == ("CA1",)
+    assert rec.lfp.channels["ch0"] == "shank 1, no region in hc-3's electrode table"
+    assert rec.lfp.channels["ch2"] == "shank 2, CA1"
+    assert (
+        "hc-3's electrode table gives no region for 1 shank (1): their units' "
+        "brain_region is missing." in rec.watch_outs
+    )
+
+
+def test_an_unknown_cell_type_is_refused(tmp_path):
+    with pytest.raises(
+        ValueError,
+        match=r"gives unit 1\.2 cellType 'x', not one of \['i', 'n', 'p'\]",
+    ):
+        _spikes_only(tmp_path, first_type="x")
 
 
 def test_units_are_clusters_from_two_up_with_hc3_labels(spikes_only):
