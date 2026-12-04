@@ -18,8 +18,9 @@ Null (``--null``): the same analysis with each session's rate maps fitted on
 spikes shifted by ``_own_offsets(rec, draw)``, 20 draws (seed 2026). From it,
 ``null_own_offsets``: the food minus water difference of each draw, its median
 and range, the draws at or below the observed difference, the total over the
-sessions of each draw, and the sessions whose count is above the 95th
-percentile of their own 20 draws.
+sessions of each draw (its range and median, and the draws at or above the
+observed total), and the sessions whose count is above the 95th percentile of
+their own 20 draws.
 
 Run::
 

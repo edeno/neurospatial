@@ -362,6 +362,8 @@ ACROSS_SESSIONS: dict[str, Any] = {
         "draws_at_or_beyond_observed": 18,
         "sequences_total_observed": 3857,
         "sequences_total_range": (2984, 3937),
+        "sequences_total_median": 3393.5,
+        "draws_reaching_observed_total": 1,
         "sessions_above_95th_percentile": 4,
     },
 }
