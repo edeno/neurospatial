@@ -17,6 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial import compute_spatial_rates
+from neurospatial._intervals import intervals_contain, run_sample_bounds
 from neurospatial.datasets._ripple import _speed_on_grid, spike_counts
 from neurospatial.datasets.diba_2007 import END_QUANTILES, MAX_SPEED, PLATFORM
 from neurospatial.replay import detect_rank_order_replay
@@ -62,9 +63,8 @@ class Event:
 
 def _runs(mask: NDArray[np.bool_], times: NDArray[np.float64]) -> NDArray[np.float64]:
     """[first, last] sample times of each run of True, shape (n, 2)."""
-    edges = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
-    starts, stops = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1
-    return np.column_stack([times[starts], times[stops]]).astype(np.float64)
+    starts, stops = run_sample_bounds(mask).T
+    return np.column_stack([times[starts], times[stops - 1]]).astype(np.float64)
 
 
 def segment_inputs(rec, segment):
@@ -186,7 +186,8 @@ def judge(rec, segment, inputs, windows, rng, *, significant_first=False):
         chosen = max((significant_first and detected) or group, key=strength)
         result, active = judged[chosen]
         direction, start, stop = chosen
-        end = "low" if _within(inputs["areas"]["low"], start, stop) else "high"
+        low = intervals_contain(inputs["areas"]["low"], start, stop)
+        end = "low" if low else "high"
         events.append(
             Event(
                 segment=segment,
@@ -201,11 +202,6 @@ def judge(rec, segment, inputs, windows, rng, *, significant_first=False):
             )
         )
     return events
-
-
-def _within(rows, start, stop):
-    """Whether [start, stop] lies inside one inclusive row."""
-    return bool(np.any((rows[:, 0] <= start) & (stop <= rows[:, 1])))
 
 
 def run(rec, segments=("long_track", "short_track"), *, significant_first=False):

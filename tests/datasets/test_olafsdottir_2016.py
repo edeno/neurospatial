@@ -8,6 +8,7 @@ import hashlib
 import numpy as np
 import pytest
 
+from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets import olafsdottir_2016
 from neurospatial.datasets._axona import DATA_END, microvolts_per_unit
 from neurospatial.datasets._catalog import Member, sessions
@@ -535,14 +536,6 @@ def _rate_maps(rec, unit_ids, min_speed=None):
     }
 
 
-def _longest_run(above):
-    best = run = 0
-    for flag in above:
-        run = run + 1 if flag else 0
-        best = max(best, run)
-    return best
-
-
 def _place_cells(rec, min_speed=None, min_field=20.0):
     """CA1 units with a field of ``min_field`` cm or more above their mean rate, peak above 1 Hz.
 
@@ -566,7 +559,10 @@ def _place_cells(rec, min_speed=None, min_field=20.0):
         for result in maps.values():
             rate = np.asarray(result.firing_rates[k])[order]
             above = np.nan_to_num(rate, nan=-np.inf) > mean[k]
-            if np.nanmax(rate) > 1.0 and _longest_run(above) >= min_bins:
+            if (
+                np.nanmax(rate) > 1.0
+                and np.diff(run_sample_bounds(above), axis=1).max(initial=0) >= min_bins
+            ):
                 place.append(unit)
                 break
     return ca1, place

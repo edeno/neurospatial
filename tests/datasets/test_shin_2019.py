@@ -11,6 +11,7 @@ import warnings
 import numpy as np
 import pytest
 
+from neurospatial._intervals import run_sample_bounds, times_in_intervals
 from neurospatial.datasets._checks import run_checks
 
 #: The synthetic W-maze's nodes, cm: arms at x = 30, 70 and 110, wells at y = 100.
@@ -409,14 +410,6 @@ LAB_RESAMPLES = 500
 LAB_SHUFFLES = 1500
 
 
-def _runs(mask):
-    """[first, last] index of each run of True, as a list of pairs."""
-    edges = np.diff(np.r_[0, mask.astype(np.int8), 0])
-    return list(
-        zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1, strict=True)
-    )
-
-
 def _well_visits(rec, speed):
     """The immobility period at the start well of each trial (our reading).
 
@@ -459,8 +452,8 @@ def _well_visits(rec, speed):
         distance = np.linalg.norm(pos[k] - centre, axis=1)
         near = np.flatnonzero(distance <= WELL_RADIUS)
         stays = [
-            near[(near >= lo) & (near <= hi)]
-            for lo, hi in _runs(distance <= STAY_RADIUS)
+            near[(near >= lo) & (near < stop)]
+            for lo, stop in run_sample_bounds(distance <= STAY_RADIUS)
         ]
         if stays := [stay for stay in stays if stay.size]:
             a, d = k[stays[-1][0]], k[stays[-1][-1]]
@@ -473,7 +466,10 @@ def _well_visits(rec, speed):
                     after = np.flatnonzero(speed[d:] > IMMOBILE)
                     end = d + after[0] if after.size else t.size - 1
                 else:
-                    end = begin + _runs(speed[begin : d + 1] > IMMOBILE)[-1][0]
+                    end = (
+                        begin
+                        + run_sample_bounds(speed[begin : d + 1] > IMMOBILE)[-1, 0]
+                    )
                 entry, leave = t[begin], t[end]
         rows.append(
             {
@@ -500,7 +496,7 @@ def _trajectory_envs(rec, cut):
 
     run = np.asarray(rec.epochs["run"])
     samples = rec.positions[
-        shin_2019._within(rec.times, run) & tracked_mask(rec.positions)
+        times_in_intervals(run, rec.times) & tracked_mask(rec.positions)
     ]
     nodes = shin_2019._fit_w_maze(samples)  # the loader's fit, deterministic
     distance = nearest_segment(

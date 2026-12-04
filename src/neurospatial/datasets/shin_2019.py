@@ -86,17 +86,22 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._intervals import times_in_intervals
 from neurospatial.datasets._lfp import LFPFile, LFPSource
+from neurospatial.datasets._params import alternate_within
 from neurospatial.datasets._recording import (
     Conversion,
     Recording,
     tracked_mask,
 )
-from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
+from neurospatial.datasets._tracks import (
+    fit_graph_nodes,
+    nearest_segment,
+    placement_tolerance,
+    track_graph,
+)
 
 if TYPE_CHECKING:
-    import networkx as nx
-
     from neurospatial import Environment
     from neurospatial.datasets._catalog import SessionEntry
 
@@ -430,12 +435,6 @@ TRACK_WIDTH = 7.0
 LFP_RATE = 1500.0
 #: The centre well's number in the trials table.
 CENTRE_WELL = 1
-#: How far a fitted node may be pulled by one sample, cm; samples per fit;
-#: points along each edge; and the seed of the sample subset.
-_FIT_CAP = 10.0
-_FIT_SAMPLES = 6000
-_EDGE_POINTS = 25
-_FIT_SEED = 0
 #: The share of samples the placement tolerance holds.
 _TOLERANCE_QUANTILE = 0.99
 #: Rows read per byte-range request of the LFP, and requests at once.
@@ -587,13 +586,13 @@ def load_session(
         ]
     )
     run, rest = epoch_rows[holds], epoch_rows[~holds]
-    in_run = _within(times, run)
+    in_run = times_in_intervals(run, times)
     env, placement, wells = _declared_w_maze(
         positions[in_run & tracked_mask(positions)], entry.session
     )
     unit_table = _unit_table(units, unit_tetrodes, electrodes, entry.session)
     paths = list(zip(table["start_well"], table["end_well"], strict=True))
-    train = _alternate_within(paths)
+    train = alternate_within(paths)
     animal = subject.removeprefix("JDS-SingleDay-")
     return Recording(
         **entry.identity(path_or_stream),
@@ -701,38 +700,6 @@ def _direct(source: str) -> str:
         if redirect.code in (301, 302, 303, 307, 308) and location:
             return str(location)
         raise
-
-
-def _within(times: NDArray[np.float64], rows: NDArray[np.float64]) -> NDArray[np.bool_]:
-    """Whether each sorted time lies in a [start, stop) row, shape (n_time,)."""
-    starts = np.searchsorted(times, rows[:, 0], side="left")
-    stops = np.searchsorted(times, rows[:, 1], side="left")
-    counts = np.zeros(times.size + 1, dtype=np.int64)
-    np.add.at(counts, starts, 1)
-    np.add.at(counts, stops, -1)
-    inside: NDArray[np.bool_] = np.cumsum(counts[:-1]) > 0
-    return inside
-
-
-def _alternate_within(paths: list[tuple[Any, Any]]) -> NDArray[np.bool_]:
-    """Trials alternating between train and test within each path, in order.
-
-    Parameters
-    ----------
-    paths : list of (start_well, end_well)
-        Each trial's path, in time order.
-
-    Returns
-    -------
-    ndarray of bool, shape (n_trials,)
-        True for the 1st, 3rd, ... trial of each path.
-    """
-    train = np.zeros(len(paths), dtype=bool)
-    seen: dict[tuple[Any, Any], int] = {}
-    for k, path in enumerate(paths):
-        train[k] = seen.get(path, 0) % 2 == 0
-        seen[path] = seen.get(path, 0) + 1
-    return train
 
 
 def _tetrode_numbers(electrodes: Any) -> NDArray[np.int_]:
@@ -848,7 +815,7 @@ def _sleep_box_watch_out(
     env: Environment,
 ) -> str:
     """How many sleep-box samples land in the W-maze's bins."""
-    resting = _within(times, rest) & tracked_mask(positions)
+    resting = times_in_intervals(rest, times) & tracked_mask(positions)
     inside = (
         float(np.mean(env.bin_at(positions[resting]) >= 0)) if resting.any() else 0.0
     )
@@ -947,31 +914,15 @@ def _trial_conversion(
     )
 
 
-def _w_maze_graph(nodes: Mapping[str, NDArray[np.float64]]) -> nx.Graph:
-    """The W-maze graph with node positions and edge lengths."""
-    import networkx as nx
-
-    graph = nx.Graph()
-    for name, position in nodes.items():
-        graph.add_node(name, pos=tuple(float(value) for value in position))
-    for a, b in _EDGES:
-        graph.add_edge(
-            a, b, distance=float(np.linalg.norm(nodes[a] - nodes[b])), edge_id=None
-        )
-    return graph
-
-
 _NAMES = ("well_1", "well_2", "well_3", "base_1", "base_2", "base_3")
 
 
 def _fit_w_maze(samples: NDArray[np.float64]) -> dict[str, NDArray[np.float64]]:
-    """The W-maze's six nodes fitted to tracked samples.
+    """The W-maze's six nodes fitted to tracked samples (``fit_graph_nodes``).
 
-    Two truncated squared terms, as for Huszár et al. 2022's figure eight: the
-    samples' distance to the track, and the distance from points along each
-    edge to the nearest sample. The start puts the arms at the quartiles of
-    the samples' x range, the wells at their 95th percentile of y and the base
-    at their 5th; the centre arm is the middle one.
+    The fit is the one for Huszár et al. 2022's figure eight. The start puts
+    the arms at the quartiles of the samples' x range, the wells at their 95th
+    percentile of y and the base at their 5th; the centre arm is the middle one.
 
     Parameters
     ----------
@@ -984,38 +935,19 @@ def _fit_w_maze(samples: NDArray[np.float64]) -> dict[str, NDArray[np.float64]]:
         ``well_1`` to ``well_3`` (the arms' ends: centre, low x, high x) and
         ``base_1`` to ``base_3`` (the arms' feet).
     """
-    from scipy.optimize import minimize
-    from scipy.spatial import cKDTree
 
-    rng = np.random.default_rng(_FIT_SEED)
-    if len(samples) > _FIT_SAMPLES:
-        samples = samples[rng.choice(len(samples), _FIT_SAMPLES, replace=False)]
-    tree = cKDTree(samples)
-    index = {name: k for k, name in enumerate(_NAMES)}
-    a = np.array([index[first] for first, _ in _EDGES])
-    b = np.array([index[second] for _, second in _EDGES])
-    steps = np.linspace(0.0, 1.0, _EDGE_POINTS)[None, :, None]
+    def start(fitted: NDArray[np.float64]) -> list[NDArray[np.float64]]:
+        x_low, x_high = np.percentile(fitted[:, 0], [2.5, 97.5])
+        y_low, y_high = np.percentile(fitted[:, 1], [5.0, 95.0])
+        arm_x = {1: (x_low + x_high) / 2, 2: x_low, 3: x_high}
+        return [
+            np.array(
+                [[arm_x[k], y_high] for k in (1, 2, 3)]
+                + [[arm_x[k], y_low] for k in (1, 2, 3)]
+            )
+        ]
 
-    def loss(flat: NDArray[np.float64]) -> float:
-        nodes = flat.reshape(-1, 2)
-        to_track = nearest_segment(samples, nodes[a], nodes[b]).distance
-        along = nodes[a][:, None] + steps * (nodes[b] - nodes[a])[:, None]
-        to_samples = tree.query(along.reshape(-1, 2))[0]
-        lengths = np.linalg.norm(nodes[b] - nodes[a], axis=1)
-        weight = np.repeat(lengths / max(lengths.sum(), 1e-12), _EDGE_POINTS)
-        return float(
-            np.mean(np.minimum(to_track, _FIT_CAP) ** 2)
-            + np.sum(weight * np.minimum(to_samples, _FIT_CAP) ** 2) / _EDGE_POINTS
-        )
-
-    x_low, x_high = np.percentile(samples[:, 0], [2.5, 97.5])
-    y_low, y_high = np.percentile(samples[:, 1], [5.0, 95.0])
-    arm_x = {1: (x_low + x_high) / 2, 2: x_low, 3: x_high}
-    start = np.array(
-        [[arm_x[k], y_high] for k in (1, 2, 3)] + [[arm_x[k], y_low] for k in (1, 2, 3)]
-    )
-    fit = minimize(loss, start.ravel(), method="L-BFGS-B")
-    return dict(zip(_NAMES, fit.x.reshape(-1, 2), strict=True))
+    return fit_graph_nodes(samples, _NAMES, _EDGES, start)
 
 
 class _Placement(NamedTuple):
@@ -1047,7 +979,7 @@ def _declared_w_maze(
     from neurospatial.regions import Region
 
     nodes = _fit_w_maze(samples)
-    graph = _w_maze_graph(nodes)
+    graph = track_graph(nodes, _EDGES)
     distance = nearest_segment(
         samples,
         np.array([nodes[a] for a, _ in _EDGES]),

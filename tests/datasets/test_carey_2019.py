@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 from scipy.io import savemat
 
+from neurospatial._intervals import times_in_intervals
 from neurospatial.datasets import carey_2019, load
 from neurospatial.datasets._catalog import sessions
 from neurospatial.datasets._neuralynx import (
@@ -801,7 +802,7 @@ def test_events_land_at_the_behavior_they_name(rec):
     ):
         times, rows = rec.events[name], rec.epochs[epochs]
         assert times.size == len(rows)
-        assert np.all(carey_2019._inside(times, rows[np.argsort(rows[:, 0])]))
+        assert np.all(times_in_intervals(rows[np.argsort(rows[:, 0])], times))
 
 
 @pytest.mark.realdata
@@ -995,7 +996,7 @@ def test_rate_maps_are_speed_gated_and_exclude_rest(rec):
     # Trains firing only at rest, or only while slow in a trial, give empty maps.
     epochs = _trial_epochs(rec, "left")
     pedestal = rec.epochs["rest_left_pedestal"]
-    in_trial = carey_2019._inside(rec.times, epochs)
+    in_trial = times_in_intervals(epochs, rec.times)
     slow = rec.times[in_trial & (np.nan_to_num(rec._speed, nan=99.0) < 3.0)]
     assert slow.size > 100
     maps = compute_spatial_rates(

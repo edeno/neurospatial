@@ -102,6 +102,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._recording import Conversion, Recording
 from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
@@ -372,9 +373,7 @@ def _runs(mask: NDArray[np.bool_], times: NDArray[np.float64]) -> NDArray[np.flo
     lasts one frame; a run at the end of the file ends one median frame after
     its last sample. Shape (n_runs, 2).
     """
-    edges = np.diff(np.r_[0, mask.astype(np.int8), 0])
-    starts = np.flatnonzero(edges == 1)
-    stops = np.flatnonzero(edges == -1)
+    starts, stops = run_sample_bounds(mask).T
     after = np.r_[times, times[-1] + np.median(np.diff(times))]
     return np.column_stack([times[starts], after[stops]])
 
