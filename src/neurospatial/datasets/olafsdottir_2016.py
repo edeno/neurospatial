@@ -1308,12 +1308,11 @@ def _lfp_source(
             f"tetrode {tetrode} wire {channel % 4 + 1} ({_region(rat, tetrode)}), "
             f"recording channel {channel + 1}",
         )
-    held = {label for label, *_ in layout.values()}
     return LFPSource(
         dataset=entry.info.dataset,
         files=tuple(files),
         sampling_rate=LFP_RATE,
-        channels={label: described[label] for label in sorted(held)},
+        channels=dict(sorted(described.items())),
         unit="uV",
         unit_basis=Conversion(
             "LFP: stored little-endian int16 x 1000 ADC_fullscale_mv / (gain 32768), "

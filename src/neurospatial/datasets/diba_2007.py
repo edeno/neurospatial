@@ -463,7 +463,7 @@ def load_session(
         )
         raise ValueError(msg)
     regions = tables.regions[topdir]
-    trains, ids, rows, n_clusters = [], [], [], 0
+    trains, keys, rows = [], [], []
     shanks = sorted(
         int(path.name.rsplit(".", 1)[1]) for path in folder.glob(f"{session}.res.*")
     )
@@ -472,11 +472,10 @@ def load_session(
             folder / f"{session}.res.{shank}", folder / f"{session}.clu.{shank}"
         )
         for cluster in np.unique(clusters[clusters >= 2]).tolist():
-            n_clusters += 1
             trains.append(
                 np.sort(samples[clusters == cluster]) / acquisition.wideband_hz
             )
-            ids.append(f"{shank}.{cluster}")
+            keys.append((shank, cluster))
             label = tables.cell_types.get((topdir, shank, cluster))
             if label and label not in _LABELS:
                 msg = (
@@ -490,19 +489,17 @@ def load_session(
                     "label": _LABELS[label] if label else np.nan,
                 }
             )
+    ids = [f"{shank}.{cluster}" for shank, cluster in keys]
     units = pd.DataFrame(rows, index=pd.Index(ids, name="unit_id"))
     unplaced = sorted(
         {
-            int(uid.split(".")[0])
-            for uid, row in zip(ids, rows, strict=True)
+            shank
+            for (shank, _), row in zip(keys, rows, strict=True)
             if row["brain_region"] is None
         }
     )
     listed = {key for key in tables.cell_types if key[0] == topdir}
-    seen = {
-        (topdir, int(shank), int(cluster))
-        for shank, cluster in (uid.split(".") for uid in ids)
-    }
+    seen = {(topdir, shank, cluster) for shank, cluster in keys}
     absent = sorted(listed - seen)
     unlisted = int(units["label"].isna().sum())
     lfp = _lfp_source(entry, folder, acquisition, regions)
@@ -525,7 +522,7 @@ def load_session(
             "description: '.res.N' holds the time of each detected spike",
         ),
         Conversion(
-            f"units: the {n_clusters} clusters from 2 up on {_count(len(shanks), 'shank')}, "
+            f"units: the {len(keys)} clusters from 2 up on {_count(len(shanks), 'shank')}, "
             "id '<shank>.<cluster>'; brain_region from hc-3's electrode table "
             f"(topdir {topdir}); label from hc-3's cell table cellType "
             "('p' pyramidal, 'i' interneuron, 'n' unidentified)",
