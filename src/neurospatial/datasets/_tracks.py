@@ -17,6 +17,7 @@ __all__ = [
     "fit_graph_nodes",
     "nearest_segment",
     "placement_tolerance",
+    "principal_line",
     "track_graph",
 ]
 
@@ -274,3 +275,26 @@ def end_to_end_runs(
     rows = np.column_stack([times[before[change]], times[after[change]]])
     outbound: NDArray[np.bool_] = zone[before[change]] == 0
     return rows.astype(np.float64).reshape(-1, 2), outbound
+
+
+def principal_line(
+    points: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The total-least-squares line through ``points``.
+
+    Parameters
+    ----------
+    points : ndarray, shape (n_points, 2)
+        Finite points.
+
+    Returns
+    -------
+    centre : ndarray, shape (2,)
+        The points' mean, a point on the line.
+    direction : ndarray, shape (2,)
+        A unit vector along the line: the first right singular vector of the
+        centred points, its sign as the SVD returns it.
+    """
+    centre = points.mean(axis=0)
+    direction = np.linalg.svd(points - centre, full_matrices=False)[2][0]
+    return centre, direction

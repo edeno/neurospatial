@@ -96,6 +96,7 @@ from neurospatial.datasets._tracks import (
     end_to_end_runs,
     nearest_segment,
     placement_tolerance,
+    principal_line,
 )
 
 if TYPE_CHECKING:
@@ -980,11 +981,8 @@ def _track(
     near = np.abs(points[:, 1] - centre[1]) < 4 * np.median(
         np.abs(points[:, 1] - centre[1])
     )
-    _, _, vectors = np.linalg.svd(
-        points[near] - points[near].mean(axis=0), full_matrices=False
-    )
-    axis = vectors[0] * np.sign(vectors[0][0])
-    origin = points[near].mean(axis=0)
+    origin, direction = principal_line(points[near])
+    axis = direction * np.sign(direction[0])
     along = (points - origin) @ axis
     low, high = np.quantile(along, END_QUANTILES)
     start, stop = origin + low * axis, origin + high * axis

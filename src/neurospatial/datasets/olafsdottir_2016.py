@@ -89,6 +89,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._angles import wrap_angle
 from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._axona import (
     UNTRACKED,
@@ -114,6 +115,7 @@ from neurospatial.datasets._tracks import (
     end_to_end_runs,
     nearest_segment,
     placement_tolerance,
+    principal_line,
 )
 
 if TYPE_CHECKING:
@@ -661,7 +663,7 @@ def _headings(
     """
     step = big - little
     angle = np.arctan2(step[:, 1], step[:, 0]) + np.radians(bearing)
-    return np.asarray(np.angle(np.exp(1j * angle)), dtype=np.float64)
+    return wrap_angle(angle)
 
 
 def _light_bearing(trial: _Trial) -> float:
@@ -729,17 +731,9 @@ def _axial_peaks(angle: NDArray[np.float64]) -> tuple[float, float]:
     window = counts + np.roll(counts, 1) + np.roll(counts, -1)
     near = (int(np.argmax(window)) + np.array([-1, 0, 1])) % counts.size
     first = int(near[np.argmax(counts[near])])
-    apart = np.abs(np.angle(np.exp(2j * (centres - centres[first])))) / 2
+    apart = np.abs(wrap_angle(2 * (centres - centres[first]))) / 2
     second = int(np.argmax(np.where(apart >= np.radians(_PEAK_APART), counts, -1)))
     return float(centres[first]), float(centres[second])
-
-
-def _line(
-    points: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """The total-least-squares line through ``points``: a point and a unit direction."""
-    centre = points.mean(axis=0)
-    return centre, np.linalg.svd(points - centre, full_matrices=False)[2][0]
 
 
 def _fit_z(
@@ -773,17 +767,17 @@ def _fit_z(
     arm_angle, diagonal_angle = _axial_peaks(angle)
 
     def near(target: float) -> NDArray[np.bool_]:
-        apart = np.abs(np.angle(np.exp(2j * (angle - target)))) / 2
+        apart = np.abs(wrap_angle(2 * (angle - target))) / 2
         return np.asarray(apart <= np.radians(_ANGLE_TOLERANCE), dtype=bool)
 
     arms, diagonal = points[near(arm_angle)], points[near(diagonal_angle)]
     normal = np.array([-np.sin(arm_angle), np.cos(arm_angle)])
     side = arms @ normal
     split = 0.5 * (np.quantile(side, 0.1) + np.quantile(side, 0.9))
-    centre, direction = _line(diagonal)
+    centre, direction = principal_line(diagonal)
     nodes = []
     for mine in (arms[side < split], arms[side >= split]):
-        point, along_runway = _line(mine)
+        point, along_runway = principal_line(mine)
         along = (mine - point) @ along_runway
         reach = np.quantile(along, [_END_QUANTILE, 1.0 - _END_QUANTILE])
         tips = point + reach[:, None] * along_runway
