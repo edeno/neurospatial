@@ -4585,10 +4585,15 @@ PFEIFFER_FOSTER_2015 = ReplayMethod(
         "segment_start_to_end_distance criterion of 50.0 builds the first "
         "reading; a segment_path_length criterion of 50.0 builds the second.",
         "No per-event shuffle test.",
-        "The papers smooth place fields by smoothing counts and occupancy "
-        "with a 4 cm Gaussian, then dividing; they do not say how unvisited "
-        "bins, speed or the kernel's tails and walls were handled, and "
-        "published no code. Its agreement with Pfeiffer's own replay labels "
+        "Both papers describe place fields only as 'the smoothed (Gaussian "
+        "kernel, standard deviation of 4 cm) histogram of firing activity "
+        "normalized by the time spent per bin', and published no code. Two "
+        "codebases that use Pfeiffer's data, Maboudi et al. 2018 (Pfeiffer "
+        "and Foster are co-authors; through nelpy) and Krause & Drugowitsch "
+        "2022, divide spike counts by occupancy, then smooth the rate with a "
+        "4 cm Gaussian. How unvisited bins and speed were handled is not "
+        "stated. Its agreement "
+        "with Pfeiffer's own replay labels "
         "on the one public session is in the pfeiffer_2013 dataset's "
         "WORKED_RESULT and docs page.",
     ),

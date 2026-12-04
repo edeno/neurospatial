@@ -35,9 +35,11 @@ only to NumPy's array and scalar reconstructors. Neither ``nelpy`` nor
 
 Sources read: Pfeiffer & Foster 2013 (Nature 497:74, main text and Methods),
 Pfeiffer & Foster 2015 (Science 349:180, main text and Supplementary Materials
-and Methods), Maboudi et al. 2018 (eLife 7:e34467), and Krause & Drugowitsch
-2022's code at 45d67dff (``replay_structure/ratday_preprocessing.py``,
-``config.py`` and ``metadata.py``), which loads Pfeiffer's MATLAB files.
+and Methods), Maboudi et al. 2018 (eLife 7:e34467) and its ``Figure6.ipynb``
+at 962b387, nelpy 0.1.2's ``TuningCurve2D`` (the version that notebook
+records), and Krause & Drugowitsch 2022's code at 45d67dff
+(``replay_structure/ratday_preprocessing.py``, ``config.py`` and
+``metadata.py``), which loads Pfeiffer's MATLAB files.
 
 What the loader converts:
 
@@ -201,20 +203,60 @@ JUDGING_CHECK: dict[str, Any] = {
         "the 322 windows, against params['significant']"
     ),
     "pipeline": (
-        "the 203 excitatory units, all of which peak above 1 Hz (the papers' "
-        "place-field rule); compute_spatial_rates on rec.env (2 cm bins) with "
-        "method='gaussian_kde', bandwidth=4 cm and min_speed=5 cm/s over the "
-        "whole session: spike counts and occupancy each smoothed with a 4 cm "
-        "Gaussian, then divided, the papers' 'smoothed (Gaussian kernel, "
-        "standard deviation of 4 cm) histogram of firing activity normalized by "
-        "the time spent per bin', with unvisited bins left out; decode_position "
-        "(Poisson, uniform prior over the supported bins) in 20 ms windows "
-        "advanced 5 ms from each window's start, the last cut at its end; "
-        "detect_replay with each preset"
+        "place fields as in code by Pfeiffer's collaborators on his data "
+        "(Maboudi et al. 2018's Figure6.ipynb, 'Brad smoothed position "
+        "estimates with SD of 4 cm', calling nelpy 0.1.2's "
+        "TuningCurve2D.smooth; Krause & Drugowitsch 2022's "
+        "ratday_preprocessing.py): spike counts divided by occupancy, then "
+        "the rate smoothed with a 4 cm Gaussian. Here compute_spatial_rates "
+        "on rec.env (2 cm bins) with method='binned', no bandwidth and "
+        "min_speed=5 cm/s over the whole session gives the rate; unvisited "
+        "bins are set to 0, as both codes do (Krause's nan_to_num; nelpy "
+        "divides by 1 where the occupancy is 0), and the rate is smoothed with "
+        "Environment.compute_gaussian_kernel(bandwidth=4) weights, each bin's "
+        "renormalized over the arena's bins. Both codes smooth with scipy's "
+        "gaussian_filter, which reflects at their grid's edges; this arena is "
+        "turned 1.9 degrees on its 2 cm lattice, so renormalizing within the "
+        "walls stands in for that reflection (scipy's call itself is the "
+        "rate_truncated_gaussian rows of kernel_sensitivity_2015). Not "
+        "applied: nelpy's 0.01 Hz floor on every bin before smoothing, and "
+        "the Gamma prior Krause adds to the fields he decodes with. Then the "
+        "papers' place-field rule keeps the excitatory units whose field "
+        "peaks above 1 Hz: 202 of the 203 (the other peaks at 0.85 Hz). "
+        "decode_position (Poisson, uniform prior over all 10,000 bins, the "
+        "unvisited ones too, as both codes decode) in 20 ms windows advanced "
+        "5 ms from each window's start, the last cut at its end; "
+        "detect_replay with each preset. compute_spatial_rates cannot build "
+        "these fields itself: method='binned' with a bandwidth smooths the "
+        "rate with the diffusion kernel, as an average over visited bins only"
     ),
-    "n_units": 203,
-    "supported_bins": (6321, 10000),
+    "n_units": (202, 203),
+    "visited_bins": (6321, 10000),
     "presets": {
+        "pfeiffer_foster_2015": {
+            "judged": 74,
+            "both": 65,
+            "ours_only": 9,
+            "his_only": 45,
+            "neither": 203,
+            "agreement": 0.832,
+            "kappa": 0.595,
+        },
+        "pfeiffer_foster_2013": {
+            "judged": 81,
+            "both": 38,
+            "ours_only": 43,
+            "his_only": 72,
+            "neither": 169,
+            "agreement": 0.643,
+            "kappa": 0.152,
+        },
+    },
+    # Recorded before 2026-12-04 as "the papers' order": all 203 units,
+    # compute_spatial_rates(method="gaussian_kde"), spike counts and occupancy
+    # each smoothed with the 4 cm Gaussian, then divided, unvisited bins out of
+    # the prior. The papers do not state that order; their words fit either.
+    "presets_gaussian_kde": {
         "pfeiffer_foster_2015": {
             "judged": 81,
             "both": 70,
@@ -235,21 +277,27 @@ JUDGING_CHECK: dict[str, Any] = {
         },
     },
     "his_only_2015": {
-        "short_of_80_cm": 39,
-        "short_of_11_bins": 1,
-        "mean_distance_median": 53.9,
-        "map_distance_median": 70.7,
-        "map_reaching_80_cm": 17,
-        "peak_posterior_median": 0.044,
-        "peak_posterior_median_both": 0.058,
+        "short_of_80_cm": 43,
+        "short_of_11_bins": 2,
+        "mean_distance_median": 63.3,
+        "map_distance_median": 75.9,
+        "map_reaching_80_cm": 18,
+        "peak_posterior_median": 0.052,
+        "peak_posterior_median_both": 0.069,
     },
-    # PFEIFFER_FOSTER_2015 against his labels with the place fields read five
-    # ways, all 203 units, 5 cm/s and 4 cm: ``binned`` divides and then
-    # smooths the rate (the run fixed beforehand); the others smooth counts
-    # and occupancy, then divide: ``gaussian_kde`` (the pipeline above),
-    # ``diffusion_kde`` (a heat kernel that reflects at the walls), and
-    # scipy's ``gaussian_filter`` truncated at 4 SD, with unvisited bins out
-    # of the prior or decoded too.
+    # PFEIFFER_FOSTER_2015 against his labels with the place fields read nine
+    # ways, all at 5 cm/s and 4 cm. Rate smoothed after dividing: ``binned``
+    # (the run fixed beforehand: the package's diffusion kernel, averaged over
+    # visited bins), ``rate_gaussian`` (the pipeline above) and
+    # ``rate_truncated_gaussian`` (scipy's gaussian_filter with its defaults,
+    # the call in both codes, on the arena's lattice: cut at 4 SD, cells past
+    # the arena's walls 0). Spike counts and occupancy smoothed apart, then
+    # divided: ``gaussian_kde`` (recorded earlier, presets_gaussian_kde),
+    # ``diffusion_kde`` (a heat kernel that reflects at the walls) and scipy's
+    # ``truncated_gaussian``. ``_all_bins`` rows decode the unvisited bins
+    # too; the others leave them out of the prior. The ``rate_`` rows use the
+    # 202 units their fields keep; the others all 203, every one of which
+    # peaks above 1 Hz there.
     "kernel_sensitivity_2015": {
         "binned": {
             "judged": 78,
@@ -259,6 +307,42 @@ JUDGING_CHECK: dict[str, Any] = {
             "neither": 199,
             "agreement": 0.82,
             "kappa": 0.569,
+        },
+        "rate_gaussian": {
+            "judged": 75,
+            "both": 67,
+            "ours_only": 8,
+            "his_only": 43,
+            "neither": 204,
+            "agreement": 0.842,
+            "kappa": 0.619,
+        },
+        "rate_gaussian_all_bins": {
+            "judged": 74,
+            "both": 65,
+            "ours_only": 9,
+            "his_only": 45,
+            "neither": 203,
+            "agreement": 0.832,
+            "kappa": 0.595,
+        },
+        "rate_truncated_gaussian": {
+            "judged": 71,
+            "both": 64,
+            "ours_only": 7,
+            "his_only": 46,
+            "neither": 205,
+            "agreement": 0.835,
+            "kappa": 0.6,
+        },
+        "rate_truncated_gaussian_all_bins": {
+            "judged": 73,
+            "both": 62,
+            "ours_only": 11,
+            "his_only": 48,
+            "neither": 201,
+            "agreement": 0.817,
+            "kappa": 0.557,
         },
         "gaussian_kde": {
             "judged": 81,
@@ -297,27 +381,39 @@ JUDGING_CHECK: dict[str, Any] = {
             "kappa": 0.6,
         },
     },
+    # Differences in kappa between rows of kernel_sensitivity_2015. ``order_``:
+    # the same kernel, unvisited bins out, counts and occupancy smoothed apart
+    # minus the rate smoothed (the Gaussian pair differs also by the one unit
+    # the rate fields drop). ``unvisited_decoded_``: the same rate fields,
+    # unvisited bins decoded minus left out.
+    "kappa_effects_2015": {
+        "order_gaussian": 0.005,
+        "order_diffusion": 0.027,
+        "unvisited_decoded_gaussian": -0.024,
+        "unvisited_decoded_truncated_gaussian": -0.043,
+    },
     "why": (
-        "the 40 windows he labels and PFEIFFER_FOSTER_2015 rejects decode here to "
-        "short paths: 39 fall short of 80 cm (1 of fewer than 11 time bins), "
-        "with a median 53.9 cm between the segment's first and last posterior "
-        "means. Their decoding is also less sharp: the median row puts 0.044 of "
-        "the posterior in its peak bin, against 0.058 in the 70 windows both "
-        "call trajectories. A broad posterior pulls its mean toward the arena's "
-        "centre, but that is not the whole cause: over the same segment the MAP "
-        "runs a median 70.7 cm, and reaches 80 cm in only 17 of the 40. The "
-        "order of smoothing and the kernel's form each move kappa by a few "
-        "hundredths: smoothing the rate instead (the run fixed beforehand) "
-        "gives 82.0% and kappa 0.569; in the papers' order, a reflecting "
-        "diffusion kernel gives "
-        "82.9% and 0.596, scipy's truncated Gaussian 83.5% and 0.607 (82.9% "
-        "and 0.600 with unvisited bins decoded), and the untruncated Gaussian "
-        "84.2% and 0.624 (kernel_sensitivity_2015). Neither paper says how "
-        "unvisited bins or the speed were handled, or how the kernel was "
-        "truncated at its tails and the arena's walls, and no code was "
+        "the 45 windows he labels and PFEIFFER_FOSTER_2015 rejects decode here "
+        "to short paths: 43 fall short of 80 cm (2 of fewer than 11 time "
+        "bins), with a median 63.3 cm between the segment's first and last "
+        "posterior means. Their decoding is also less sharp: the median row "
+        "puts 0.052 of the posterior in its peak bin, against 0.069 in the 65 "
+        "windows both call trajectories. A broad posterior pulls its mean "
+        "toward the arena's centre, but that is not the whole cause: over the "
+        "same segment the MAP runs a median 75.9 cm, and reaches 80 cm in only "
+        "18 of the 43. How the place fields are read moves kappa from 0.557 "
+        "to 0.624 across nine readings (kernel_sensitivity_2015). The order "
+        "of smoothing matters little: with the same kernel, smoothing counts "
+        "and occupancy apart instead of the rate adds 0.005 (Gaussian) or "
+        "0.027 (the package's diffusion kernel). The kernel and the unvisited "
+        "bins matter more: the rate smoothed by the diffusion kernel over "
+        "visited bins gives 0.569 and by a Gaussian with unvisited bins as 0 "
+        "gives 0.619, and decoding the unvisited bins too lowers kappa by "
+        "0.024 to 0.043 (kappa_effects_2015). Neither paper says how "
+        "unvisited bins or the speed were handled, and no code of theirs was "
         "published, so what made his decoded paths longer is not known "
-        "(unsettled). PFEIFFER_FOSTER_2013's lower agreement is expected if the "
-        "labels are 2015's: a different rule on the same windows"
+        "(unsettled). PFEIFFER_FOSTER_2013's lower agreement is expected if "
+        "the labels are 2015's: a different rule on the same windows"
     ),
     "presets_against_the_papers": (
         "both presets state their papers' rules as the Methods give them: "
@@ -365,40 +461,45 @@ WORKED_RESULT: dict[str, Any] = {
     "criterion": None,
     "parameters": None,
     "unmatched": (
-        "how the papers handled unvisited bins, computed speed, and truncated "
-        "the 4 cm Gaussian at its tails and the arena's walls: not stated, no "
-        "code",
+        "how the papers handled unvisited bins and computed speed: not stated, "
+        "and no code of theirs was published; the place fields follow code by "
+        "their collaborators on Pfeiffer's data instead",
         "no LFP, so the 322 windows cannot be re-detected with the 2015 rule",
     ),
     "attempted": {
-        "value": 0.842,
+        "value": 0.832,
         "criterion": (
             "fixed in writing before any window was decoded: "
             "PFEIFFER_FOSTER_2015's verdicts agree with Pfeiffer's labels on at "
             "least 80% of the 322 windows and Cohen's kappa is at least 0.6. "
-            "The run fixed beforehand smoothed the rate after dividing, and gave "
-            "82.0%, kappa 0.569: not met. The papers smooth the spike histogram "
-            "and divide by the time per bin; changed to that order after that "
-            "result was seen, it gives 84.2%, kappa 0.624: met. In the same "
-            "order a diffusion kernel of the same width gives kappa 0.596, not "
-            "met, so whether it is met turns on how the kernel is built, which "
-            "the papers do not state"
+            "Three place-field readings have been recorded, each after the one "
+            "before had been seen. The run fixed beforehand smoothed the rate "
+            "with the package's diffusion kernel (method='binned'): 82.0%, "
+            "kappa 0.569, not met. Next, spike counts and occupancy were each "
+            "smoothed with the 4 cm Gaussian, then divided (method="
+            "'gaussian_kde'), recorded as the papers' order, which the papers "
+            "do not state: 84.2%, kappa 0.624, met. Now, as code by Pfeiffer's "
+            "collaborators on his data does (decided 2026-12-04, after both "
+            "results were seen), the rate is divided first and smoothed with "
+            "the 4 cm Gaussian, unvisited bins decoded: 83.2%, kappa 0.595, "
+            "not met"
         ),
         "parameters": JUDGING_CHECK["pipeline"],
         "differs": (
-            "PFEIFFER_FOSTER_2015 judges 81 trajectories against his 110: 70 of "
-            "them his, 11 not, and 40 of his rejected, 39 of those because their "
+            "PFEIFFER_FOSTER_2015 judges 74 trajectories against his 110: 65 of "
+            "them his, 9 not, and 45 of his rejected, 43 of those because their "
             "decoded path falls short of 80 cm here (JUDGING_CHECK['why'])"
         ),
     },
     "why": (
-        "the criterion is met only after the place fields were changed, once "
-        "the pre-registered run had failed it (kappa 0.569), and only for some "
-        "kernels the papers' words allow: kappa runs from 0.596 to 0.624 "
-        "across them (JUDGING_CHECK['kernel_sensitivity_2015']), either side "
-        "of the 0.6 fixed beforehand. The disagreement left is his labelled "
-        "windows whose decoded path falls short of 80 cm here, and what made "
-        "his paths longer is not stated in either paper"
+        "the criterion is not met with the place fields of Pfeiffer's "
+        "collaborators' code (kappa 0.595), nor by the run fixed beforehand "
+        "(0.569); it is met only by readings tried after results were seen, "
+        "and kappa runs from 0.557 to 0.624 across the readings the papers' "
+        "words and that code allow (JUDGING_CHECK['kernel_sensitivity_2015']), "
+        "either side of the 0.6 fixed beforehand. The disagreement left is his "
+        "labelled windows whose decoded path falls short of 80 cm here, and "
+        "what made his paths longer is not stated in either paper"
     ),
 }
 
