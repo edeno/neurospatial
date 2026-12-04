@@ -804,9 +804,10 @@ def test_judging_agrees_with_the_authors_within_shuffle_noise():
     (``shuffle_noise_agreement``), so shuffles explain most of the gap on our
     side and about a quarter of it on theirs. The rest is the decoding: neurospatial's
     decoder has none of the code's rate floors, which make an unlikely bin less
-    unlikely, so the package calls fewer events replay; its maps leave bins the
-    rat never crossed out; and it zeroes a time bin by its own spikes, not by
-    the spikes inside the event's bounds. After one track is chosen per event,
+    unlikely, so the package calls fewer events replay; and it zeroes a time bin
+    by its own spikes, not by the spikes inside the event's bounds. (The code
+    also sets bins the rat never crossed to 0, but every 10 cm map here has time
+    in every bin.) After one track is chosen per event,
     the code's rule ported, 1,296 of the authors' 1,409 significant events are
     ours (92.0%) and 94.2% of our 1,376 are theirs.
 

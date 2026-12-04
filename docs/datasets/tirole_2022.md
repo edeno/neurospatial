@@ -238,13 +238,15 @@ the code:
   and each rate raised to its spike count too, which makes an unlikely position
   less unlikely; on the default session, decoding with the code's floored maps
   passed in finds 96.6% of its significant pairs, against 93.6% without;
-- the code sets the bins the rat never crossed to 0, where the package leaves
-  them out;
 - the code zeroes a 20 ms time bin when no spike falls in it inside the event's
   bounds, while its last bin can reach past the event's end; the package zeroes
   a time bin by its own spikes.
 
-With those three steps reproduced, the stored weighted correlations come back
+The code also sets the bins the rat never crossed to 0, where the package
+leaves them out, but every track's 10 cm map in these sessions has time in
+every bin, so this adds nothing to the gap.
+
+With those two steps reproduced, the stored weighted correlations come back
 to within 1e-6 for 99.75% of the default session's 806 track-event pairs;
 neurospatial's decoding gives 72.5% of the 804 with a defined score within 0.01 (r = 0.967). `TIROLE_2022` now
 requires 5 time bins, as the code scores an event or a half, where it required

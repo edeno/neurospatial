@@ -261,8 +261,8 @@ WORKED_RESULT: dict[str, Any] = {
         "candidate events from single units only: the multi-unit clusters are "
         "not deposited",
         "no pyramidal-cell filter: the waveforms are not deposited",
-        "neurospatial's decoder, without the code's rate floors and with "
-        "unvisited bins left out (see TIROLE_2022's notes)",
+        "neurospatial's decoder, without the code's rate floors (see "
+        "TIROLE_2022's notes)",
         "our shuffles, not the authors'",
         "the code's re-exposure option for Rat 2 session 1 (four tracks): the "
         "authors' pipelines pass 2 (remapping_pipeline.m) or [1,3;2,4] "

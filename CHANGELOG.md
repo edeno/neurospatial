@@ -72,7 +72,7 @@
   time bin has probability 1: the correlation does not change, and a share that
   underflows to 0 in every time bin still has weights. Such an event or shuffle
   now has a weighted correlation; before, it had none (no verdict, or a shuffle
-  left out of the null). Re-judging `tirole_2022`'s 2,974 RUN candidates (9
+  left out of the null). Re-judging `tirole_2022`'s 3,074 RUN candidates (9
   sessions) changed one score of 21,006 (track, event, part) entries (NaN to
   -0.0005, so one more p-value), and four other p-values by up to 0.011 (shuffles
   now kept, and the same seeded stream drawn differently after them); no verdict
@@ -279,7 +279,7 @@
   own speed and 80.4% with the recording's; `TIROLE_2022` finds 89.9% of their
   significant replays and 95.0% of ours are theirs, against 96.7-98.0% for two
   runs that differ only in shuffles, the rest being neurospatial's decoding
-  (no rate floors, unvisited bins left out). Worked result, reproduced: the
+  (no rate floors). Worked result, reproduced: the
   Figure 3A RUN regression gives B = 0.0538, R² = 0.462 over 225 stable cells
   (paper B = 0.05, R² = 0.41; the authors' code here 0.0502, 0.430). It was
   first B = 0.0537, R² = 0.461, from a port of the code's choice between
@@ -300,6 +300,8 @@
   against the record's and pins its SHA-256.
 - Spikes whose `spike_id` the file's `id_conversion` does not list are
   refused, naming the ids, instead of dropped uncounted. No session has any.
+- The "unvisited bins left out" cause of the gap with the authors' code is
+  dropped: every track's 10 cm map in these sessions has time in every bin.
 
 ### Datasets: Diba & Buzsáki (2007), Diba's rats in CRCNS hc-3
 
