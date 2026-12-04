@@ -186,9 +186,10 @@ def fetch_all(dataset: str, *, cache: Path | None = None) -> list[Path]:
     ``neurospatial.datasets``), and nothing is downloaded when the cache's disk has less free
     space than the sessions not yet cached. Cached files are verified
     against their pinned SHA-256, not downloaded again. A session read from
-    zip members downloads those members only. A dataset with a stream-only
-    session not yet cached is refused: :func:`load` reads such a session by
-    byte range instead.
+    zip members downloads those members only (from a CRCNS ``.tar.gz``, the
+    archive is read from its start until they are written). A dataset with
+    a stream-only session not yet cached is refused: :func:`load` reads
+    such a session by byte range instead.
 
     Parameters
     ----------
@@ -273,7 +274,8 @@ def fetch_session(entry: SessionEntry, *, cache: Path | None = None) -> Path:
     """The session's verified file in the cache, downloaded once.
 
     Files are cached as ``<cache>/<dataset>/<file name>``. A session read
-    from zip members has each member extracted by byte range into
+    from zip members has each member extracted (by byte range from a zip;
+    from a CRCNS ``.tar.gz``, by reading the archive from its start) into
     ``<cache>/<dataset>/<session>/<member name>``, verified against its own
     SHA-256, and that directory, holding only the session's members, is
     returned; a session of several files is cached there the same way. A
@@ -327,8 +329,10 @@ def fetch_session(entry: SessionEntry, *, cache: Path | None = None) -> Path:
 def _missing_bytes(root: Path, entry: SessionEntry) -> int:
     """The bytes fetching the session's files not yet in the cache downloads.
 
-    A missing member of a CRCNS ``.tar.gz`` costs the archive, which is read
-    from its start; members already cached cost nothing.
+    A missing member of a CRCNS ``.tar.gz`` counts the whole archive, an
+    upper bound: the archive is read from its start and the reader stops
+    once the missing members are written. Members already cached cost
+    nothing.
     """
     from neurospatial.datasets._fetch import crcns_path
 

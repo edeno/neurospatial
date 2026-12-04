@@ -397,8 +397,8 @@ def read_dill_pickle(path: Path, classes: Any, stand_ins: Any = ()) -> Any:
     """Read a (gzipped) ``dill`` pickle without running any code it names.
 
     Its imports are listed first from its opcodes (:func:`pickle_imports`)
-    and refused if any lies outside :attr:`DillUnpickler.ALLOWED` and
-    ``classes``; then :class:`DillUnpickler` reads it.
+    and refused if any lies outside :attr:`DillUnpickler.ALLOWED`,
+    ``classes`` and ``stand_ins``; then :class:`DillUnpickler` reads it.
 
     Parameters
     ----------
@@ -420,7 +420,8 @@ def read_dill_pickle(path: Path, classes: Any, stand_ins: Any = ()) -> Any:
     ------
     pickle.UnpicklingError
         If the pickle names a global, a ``dill`` module or attribute, or a
-        dtype outside the allow-list.
+        dtype outside :attr:`DillUnpickler.ALLOWED`, ``classes`` and
+        ``stand_ins``.
     """
     import gzip
 
