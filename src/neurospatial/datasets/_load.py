@@ -329,22 +329,16 @@ def fetch_session(entry: SessionEntry, *, cache: Path | None = None) -> Path:
 def _missing_bytes(root: Path, entry: SessionEntry) -> int:
     """The bytes fetching the session's files not yet in the cache downloads.
 
-    A missing member of a CRCNS ``.tar.gz`` counts the whole archive, an
-    upper bound: the archive is read from its start and the reader stops
-    once the missing members are written. Members already cached cost
-    nothing.
+    Members already cached cost nothing; a missing member of a CRCNS
+    ``.tar.gz`` counts the whole archive (``_fetch.archive_bytes``).
     """
-    from neurospatial.datasets._fetch import crcns_path
+    from neurospatial.datasets._fetch import archive_bytes
 
     if not entry.members:
         return entry.size_bytes
     folder = root / entry.info.dataset / entry.session
     missing = [m for m in entry.members if not (folder / Path(m.path).name).exists()]
-    own = sum(m.size_bytes for m in missing if m.url)
-    archived = [m for m in missing if m.url is None]
-    if archived and entry.url is not None and crcns_path(entry.url) is not None:
-        return own + entry.size_bytes
-    return own + sum(m.size_bytes for m in archived)
+    return archive_bytes(entry.url, entry.size_bytes, missing)
 
 
 def _stream_url(entry: SessionEntry) -> str:

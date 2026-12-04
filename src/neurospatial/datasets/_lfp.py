@@ -355,15 +355,12 @@ class LFPSource:
             )
         files = self._files_of(chosen)
         root = Path(cache) if cache is not None else self.cache
-        streamed = [stream or self._too_large(file, root) for file in files]
-        downloaded = iter(
-            self._download(
-                tuple(f for f, s in zip(files, streamed, strict=True) if not s), root
-            )
-        )
+        streamed = {file for file in files if stream or self._too_large(file, root)}
+        kept = tuple(file for file in files if file not in streamed)
+        downloaded = dict(zip(kept, self._download(kept, root), strict=True))
         sources = tuple(
-            self._stream_url(file) if s else next(downloaded)
-            for file, s in zip(files, streamed, strict=True)
+            self._stream_url(file) if file in streamed else downloaded[file]
+            for file in files
         )
         samples, times = self.reader(sources, chosen)
         return self._checked(samples, times, len(chosen))
