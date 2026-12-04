@@ -31,13 +31,33 @@
   of a joint decode's share reads positions from the same conditional
   posterior, and peak probabilities from the share. A time bin where the
   template's probability underflowed to 0 no longer makes it refuse the event
-  (Tirole et al. 2022's tracks). Segmenting a share with such a time bin is
-  still refused.
+  (Tirole et al. 2022's tracks).
 - A template whose share has no mass in any time bin, as when its
   probability underflows to 0 throughout, has no weighted correlation: the
   event gets no verdict and such a shuffle is left out, as one whose decoded
   position does not vary. `weighted_correlation` itself still refuses a
   posterior with no mass.
+- Segmenting a share with a time bin where the template's probability
+  underflowed to 0 no longer raises. With the new rate floor, one or two spikes
+  of a cell whose rate is 0 on a template do this, and `detect_replay` refused
+  the event with every segmenting preset (`CAREY_2019`, `IGATA_2021`,
+  `MALLORY_2025`, `PFEIFFER_FOSTER_2013`, `PFEIFFER_FOSTER_2015`,
+  `WIDLOSKI_FOSTER_2022`, `WIDLOSKI_FOSTER_2025`). `replay_segments` treats a
+  posterior row without mass as an invalid time bin, as `valid_time_bins=False`
+  does: it has no position on that template and splits segments. A row with any
+  mass keeps its position. The same rule holds in the event and in its shuffles.
+- The segment-detection test of `IGATA_2021` decodes its shuffles of a share as
+  shares. They were decoded as the posterior given the template, while the event
+  itself was segmented on the share, so the peak-probability threshold, relative
+  to chance over both templates' bins, was easier to pass in the shuffles.
+- `event_properties(..., template=)` reads positions and spread from the
+  posterior given the template and peak probabilities from the share, as
+  `detect_replay` does, instead of refusing a share with an underflowed time bin.
+  A method's tested trajectory quantities do the same when no null decodes again.
+- `replay_significance` given a share and `template=` but no null that decodes
+  again warns when a share row has no mass in a time bin with spikes (or in any
+  time bin, without `spike_counts`): dividing the share by its row sums leaves
+  that row empty, as in a time bin without spikes.
 
 ### Datasets: `olafsdottir_2016` gives awake replay at the corners (Ólafsdóttir et al. 2017)
 

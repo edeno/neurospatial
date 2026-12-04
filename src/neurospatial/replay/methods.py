@@ -1266,8 +1266,9 @@ class RankOrderMethod:
         no ``template=``, which template is reported. ``"most_active"``
         takes, among the templates on which the event is a candidate (its
         active template cells meet ``min_active_cells`` and
-        ``min_active_fraction``), the one with the most active cells and
-        then the larger ``|rho|``, whether or not it is significant there
+        ``min_active_fraction``, and its rank correlation is defined), the
+        one with the most active cells and then the larger ``|rho|``,
+        whether or not it is significant there
         (Diba & Buzsáki 2007: "If an event was detected twice ..., it was
         assigned to the trajectory with the greater number of participating
         cells, or else, the template with the stronger correlation");
@@ -1742,8 +1743,10 @@ def detect_replay(
         For a method with a segmentation, False for time bins that cannot
         be on a trajectory, such as bins while the animal runs (Widloski &
         Foster 2022: 5 cm/s or faster); see
-        :func:`~neurospatial.replay.replay_segments`. Methods without a
-        segmentation ignore it, but it must still have one entry per time
+        :func:`~neurospatial.replay.replay_segments`. A time bin where the
+        tested template's share has no mass (its probability underflowed to
+        0) is invalid too, in the event and in its shuffles. Methods without
+        a segmentation ignore it, but it must still have one entry per time
         bin.
     rng : np.random.Generator, int, or None
         Random number generator or seed. With ``template_choice``
@@ -1884,6 +1887,12 @@ class _Event:
     decoded templates (``separate``, on ``template_envs``). ``counts`` has
     one column per cell, or one of counts summed over cells. ``values``
     holds the event's template fraction and spike-count quantities.
+    ``given`` is the posterior given the template,
+    ``joint.conditional[template].posterior``, when ``posterior`` is a
+    joint decode's share (``joint`` and ``template`` set), else None. The
+    joint decode computes it in log space, so a time bin where the
+    template's probability underflows to 0 still has a probability mass,
+    which dividing the share by its row sums could not recover.
     ``env``, ``encoding_models``, ``dt``, ``prior``, ``template`` and
     ``pseudo_event_pool`` are what the nulls draw on.
     """
@@ -1891,6 +1900,7 @@ class _Event:
     env: Environment | Mapping[str, Environment]
     track_env: Environment
     posterior: NDArray[np.float64]
+    given: NDArray[np.float64] | None
     times: NDArray[np.float64]
     counts: NDArray[np.int64] | None
     values: dict[str, float]
@@ -1954,6 +1964,11 @@ def _detection_event(
         env=env,
         track_env=tested.track_env,
         posterior=rows,
+        given=None
+        if tested.joint is None or tested.template is None
+        else np.asarray(
+            tested.joint.conditional[tested.template].posterior, dtype=np.float64
+        ),
         times=np.asarray(times, dtype=np.float64),
         counts=counts,
         values={
@@ -2232,7 +2247,8 @@ class _Measured:
     """An event's score, shuffle tests and tested rows, before its criteria.
 
     ``posterior``, ``times`` and ``counts`` are the tested rows, on
-    ``track_env``; ``values`` the event's quantities that are not computed
+    ``track_env``; ``given`` the tested rows of the event's ``given``, None
+    when it is None; ``values`` the event's quantities that are not computed
     from them (see :func:`_event_quantities`).
     """
 
@@ -2250,7 +2266,7 @@ class _Measured:
     counts: NDArray[np.int64] | None
     values: dict[str, float]
     quantity_test: _QuantityTest | None
-    given: NDArray[np.float64] | None = None
+    given: NDArray[np.float64] | None
 
 
 def _measure_event(
@@ -2312,7 +2328,11 @@ def _measure_event(
     options = _score_options(replay_method, score_seed)
     # A template's share of a joint decode is scored as the posterior given
     # the template, unless the score is built for joint weights.
-    condition = _conditions_share(replay_method, event, options)
+    conditioned = (
+        event.given[rows]
+        if event.given is not None and _conditions_share(replay_method, options)
+        else None
+    )
     if replay_method.score is not None and nulls:
         tested = _tested_score(
             replay_method,
@@ -2322,7 +2342,7 @@ def _measure_event(
             times,
             counts,
             options,
-            condition,
+            conditioned,
             rng,
         )
         if tested.undefined_null_score is not None:
@@ -2351,7 +2371,7 @@ def _measure_event(
         score = _untested_score(
             replay_method,
             track_env,
-            _given_template(event, rows) if condition else posterior,
+            posterior if conditioned is None else conditioned,
             times,
             counts,
             options,
@@ -2400,18 +2420,8 @@ def _measure_event(
         counts=counts,
         values=values,
         quantity_test=quantity_test,
-        given=_tested_given(event, template, rows),
+        given=None if event.given is None else event.given[rows],
     )
-
-
-def _tested_given(
-    event: _Event, template: str | None, rows: NDArray[np.intp]
-) -> NDArray[np.float64] | None:
-    """The tested rows given their template, when they are a joint decode's share."""
-    if template != event.template:  # chosen among templates decoded separately
-        return None
-    given = _given_rows(event)
-    return None if given is None else given[rows]
 
 
 class _TestedScore(NamedTuple):
@@ -2441,10 +2451,14 @@ def _tested_score(
     times: NDArray[np.float64],
     counts: NDArray[np.int64] | None,
     options: dict[str, Any],
-    condition: bool,
+    conditioned: NDArray[np.float64] | None,
     rng: np.random.Generator | int | None,
 ) -> _TestedScore:
-    """Test the event's score against the method's nulls."""
+    """Test the event's score against the method's nulls.
+
+    ``conditioned`` is the tested rows given the template when a joint
+    decode's share is scored that way, else None.
+    """
     from neurospatial.replay.significance import (
         _UndefinedNullError,
         _UndefinedScoreError,
@@ -2464,7 +2478,7 @@ def _tested_score(
             counts=counts,
             rows=rows,
             options=options,
-            condition=condition,
+            conditioned=conditioned,
             rng=rng,
         )
     except _UndefinedScoreError:
@@ -2633,37 +2647,12 @@ def _score_options(replay_method: ReplayMethod, seed: int | None) -> dict[str, A
     return options
 
 
-def _given_template(event: _Event, rows: NDArray[np.intp]) -> NDArray[np.float64]:
-    """The tested rows of a joint decode's share, as the posterior given its template.
-
-    The joint decode computes it in log space, so a time bin where the
-    template's probability underflows to 0 still has a probability mass,
-    which dividing the share by its row sums could not recover.
-    """
-    given = _given_rows(event)
-    assert given is not None
-    return given[rows]
-
-
-def _given_rows(event: _Event) -> NDArray[np.float64] | None:
-    """Every row of the event given its template, if it tests a joint decode's share."""
-    if event.joint is None or event.template is None:
-        return None
-    conditional = event.joint.conditional[event.template].posterior
-    return np.asarray(conditional, dtype=np.float64)
-
-
-def _conditions_share(
-    replay_method: ReplayMethod, event: _Event, options: Mapping[str, Any]
-) -> bool:
+def _conditions_share(replay_method: ReplayMethod, options: Mapping[str, Any]) -> bool:
     """Whether a joint decode's share is scored as the posterior given its template."""
     from neurospatial.replay.significance import _uses_joint_weights
 
-    return (
-        event.joint is not None
-        and event.template is not None
-        and replay_method.score is not None
-        and not _uses_joint_weights(replay_method.score, options)
+    return replay_method.score is not None and not _uses_joint_weights(
+        replay_method.score, options
     )
 
 
@@ -2709,26 +2698,23 @@ def _score_test(
     counts: NDArray[np.int64] | None,
     rows: NDArray[np.intp],
     options: dict[str, Any],
-    condition: bool,
+    conditioned: NDArray[np.float64] | None,
     rng: np.random.Generator | int | None,
 ) -> Any:
     """The score of the tested rows against the method's nulls.
 
     ``posterior`` is a mapping for templates decoded separately, which are
-    tested on their own environments.
+    tested on their own environments. ``conditioned`` is as in
+    :func:`_tested_score`.
     """
     from neurospatial.replay.significance import replay_significance
 
     assert replay_method.score is not None
     zeroes = replay_method.empty_time_bins == "zero"
     separate = isinstance(posterior, dict)
-    if (
-        not isinstance(posterior, dict)
-        and condition
-        and not _decodes_again(replay_method)
-    ):
+    if conditioned is not None and not _decodes_again(replay_method):
         # Nulls that decode again condition the share themselves.
-        posterior = _given_template(event, rows)
+        posterior = conditioned
     env, inputs = _null_inputs(
         replay_method,
         event,
@@ -3236,6 +3222,10 @@ def _quantity_test(
     )
     prior = _prior_rows(event.prior, rows, len(event.posterior))
     posterior, times = event.posterior[rows], event.times[rows]
+    if event.given is not None and not _decodes_again(replay_method):
+        # Positions are read given the template; nulls that decode again
+        # condition the share themselves.
+        posterior = event.given[rows]
     values: dict[str, float] = {}
     p_values: dict[str, float] = {}
     used = []
@@ -4447,6 +4437,11 @@ TIROLE_2022 = ReplayMethod(
         "0.025) at the same counts.",
         "The Bendor-lab code zeroes the original event's empty time bins in "
         "shuffles that move time bins; here each shuffle zeroes its own.",
+        "A shuffle whose share of the template has no mass in any time bin "
+        "(the template's probability underflowed to 0 throughout) has no "
+        "weighted correlation: it is left out of the null as NaN, visible in "
+        "n_shuffles_used, whereas the Bendor-lab code counts it as not "
+        "exceeding the score.",
         "Checked against the Bendor-lab code run in Octave on the paper's data "
         "(neurospatial.datasets tirole_2022; tests/datasets/"
         "test_tirole_2022_replay.py). The code's decoding differs from "

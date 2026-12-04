@@ -234,6 +234,51 @@ class TestTimeBinMasks:
         np.testing.assert_allclose(kept.dispersions, full.dispersions)
         assert rejected.n_segments == 0
 
+    def test_a_share_row_without_mass_is_an_invalid_time_bin(self, track):
+        """A row where the template's probability underflowed splits a segment.
+
+        It is cut exactly as ``valid_time_bins=False`` cuts the same row
+        with mass, also when merging and gap-bridging could join across it.
+        The sweep passes the track's middle, where a row read as uniform
+        would sit (mean 50 cm), so such a row would not split it.
+        """
+        share = 0.5 * _sweep(track, [2, 3, 4, 5, 6, 7])
+        massless = share.copy()
+        massless[3] = 0.0
+        invalid = np.ones(6, dtype=bool)
+        invalid[3] = False
+        for options in (
+            {},
+            {"jump_rule": "drop_earlier"},
+            {"max_gap_bins": 1},
+            {"merge_max_time_gap": 0.05, "merge_max_distance": 20.0},
+            {"method": "expected"},
+        ):
+            cut = replay_segments(track, massless, _times(6), max_jump=20.0, **options)
+            masked = replay_segments(
+                track,
+                share,
+                _times(6),
+                max_jump=20.0,
+                valid_time_bins=invalid,
+                **options,
+            )
+            assert _segments(cut) == _segments(masked)
+            np.testing.assert_array_equal(
+                cut.trajectory_time_bins, masked.trajectory_time_bins
+            )
+            np.testing.assert_allclose(cut.path_lengths, masked.path_lengths)
+            assert not cut.trajectory_time_bins[3]
+        plain = replay_segments(track, massless, _times(6), max_jump=20.0)
+        assert _segments(plain) == [[0, 3], [4, 6]]
+
+    def test_a_share_row_with_little_mass_keeps_its_position(self, track):
+        share = 0.5 * _sweep(track, [1, 2, 3, 4, 5, 6])
+        share[3] *= 1e-300
+        result = replay_segments(track, share, _times(6), max_jump=20.0)
+        assert _segments(result) == [[0, 6]]
+        assert result.trajectory_time_bins.all()
+
 
 class TestMerge:
     @pytest.fixture(scope="class")

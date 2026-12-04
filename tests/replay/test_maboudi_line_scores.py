@@ -121,7 +121,7 @@ class TestEmptyTimeBinsScoreTheLineMedian:
 
     def test_rows_without_mass_are_refused_by_default(self, short_track):
         posterior = _rows(short_track.n_bins, 2, 1, None, 7, 2)
-        with pytest.raises(ValueError, match="do not sum to 1"):
+        with pytest.raises(ValueError, match="1 have no mass"):
             detect_trajectory_radon(short_track, posterior, np.arange(5) * DT)
 
     def test_without_empty_rows_line_median_changes_nothing(self, short_track):

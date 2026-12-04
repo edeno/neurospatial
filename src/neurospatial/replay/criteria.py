@@ -543,6 +543,7 @@ def _trajectory_metrics(
     metric: Literal["geodesic", "euclidean"] | None,
     operation: str,
     given: NDArray[np.float64] | None = None,
+    massless_rows: bool = False,
 ) -> tuple[TrajectoryMetrics, tuple[NDArray[np.float64], NDArray[np.intp]]]:
     """:func:`trajectory_metrics`, naming ``operation`` in its errors.
 
@@ -550,9 +551,15 @@ def _trajectory_metrics(
     caller measuring further distances between them reuses it.
 
     ``given``, for ``posterior`` a template's share of a joint decode, is
-    the posterior given the template, ``(n_time_bins, n_bins)``: positions
-    are read from it, and peak probabilities from the share. A share row
-    may then have no mass, where the template's probability underflowed.
+    the posterior given the template, ``(n_time_bins, n_bins)``, from the
+    same decode: positions are read from it, and peak probabilities from
+    the share. A share row may then have no mass, where the template's
+    probability underflowed.
+
+    ``massless_rows``, without ``given``, accepts rows without mass, which
+    have no decoded position. Their positions, jumps and spread are those
+    of a uniform row, kept finite only so the arrays have one entry per
+    time bin; the caller must not read them (their peak probability is 0).
     """
     from neurospatial.decoding import map_bin, mean_position
     from neurospatial.environment import _track_extents
@@ -577,12 +584,16 @@ def _trajectory_metrics(
             )
         )
     if given is None:
-        raw = _probability_rows(raw, operation, sums="at_most_one")
-        posterior = raw / raw.sum(axis=1, keepdims=True)
+        raw = _probability_rows(
+            raw, operation, upper="at_most_one", allow_empty=massless_rows
+        )
+        sums = raw.sum(axis=1, keepdims=True)
+        posterior = np.divide(
+            raw, sums, out=np.full_like(raw, 1.0 / raw.shape[1]), where=sums > 0
+        )
     else:
-        raw = _probability_rows(raw, operation, sums="at_most_one_or_zero")
-        posterior = _probability_rows(given, operation, sums="one")
-        assert posterior.shape == raw.shape
+        raw = _probability_rows(raw, operation, upper="at_most_one", allow_empty=True)
+        posterior = _probability_rows(given, operation, upper="one", allow_empty=False)
     times = _posterior_times(times, len(raw), operation, why=_STEP_WHY, increasing=True)
     empty_time_bins = (
         None

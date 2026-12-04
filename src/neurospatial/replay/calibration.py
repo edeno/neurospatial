@@ -124,7 +124,12 @@ def event_properties(
         Each event's spike counts, ``(n_time_bins, n_cells)``.
     template : str or None
         For joint decodes, the template whose share is measured; needed
-        when the templates are on separate tracks.
+        when the templates are on separate tracks. Positions and spread
+        are read from the posterior given the template,
+        ``result.conditional[template].posterior``, and peak probabilities
+        from the share, as :func:`detect_replay` reads them, so a time bin
+        where the template's probability underflowed to 0 keeps its
+        position.
     dt : float or None
         Width of each decoding window, in seconds, for ``window_duration``.
 
@@ -197,7 +202,7 @@ def event_properties(
     """
     import pandas as pd
 
-    from neurospatial.replay.criteria import trajectory_metrics
+    from neurospatial.replay.criteria import _trajectory_metrics
 
     operation = "event_properties()"
     if len(events) == 0:
@@ -211,7 +216,9 @@ def event_properties(
         raise ValueError(msg)
     rows = []
     for index, event in enumerate(events):
-        event_env, posterior, times = _measured(env, event, template, index, operation)
+        event_env, posterior, times, given = _measured(
+            env, event, template, index, operation
+        )
         if times is None:
             msg = f"{operation}: event {index} has no times; decode with times=."
             raise ValueError(msg)
@@ -220,8 +227,14 @@ def event_properties(
             if spike_counts is None
             else _checked_counts(spike_counts[index], len(posterior), index, operation)
         )
-        metrics = trajectory_metrics(
-            event_env, posterior, np.asarray(times), spike_counts=counts
+        metrics, _ = _trajectory_metrics(
+            event_env,
+            posterior,
+            np.asarray(times),
+            spike_counts=counts,
+            metric=None,
+            operation=operation,
+            given=given,
         )
         row: dict[str, Any] = {
             "event": index,
@@ -289,8 +302,12 @@ def _measured(
     template: str | None,
     index: int,
     operation: str,
-) -> tuple[Environment, NDArray[np.float64], Any]:
-    """The environment, posterior and times an event is measured on."""
+) -> tuple[Environment, NDArray[np.float64], Any, NDArray[np.float64] | None]:
+    """The environment, posterior and times an event is measured on.
+
+    Also the posterior given the template when the posterior is one
+    template's share of a joint decode, else None.
+    """
     from neurospatial.decoding import JointDecodingResult
     from neurospatial.replay.methods import _environment_mismatch
 
@@ -312,8 +329,13 @@ def _measured(
             if template is None:
                 msg = f"{operation}: a mapping of environments needs template=."
                 raise ValueError(msg)
-            return checked(env[template], event.env), event.posterior, event.times
-        return checked(env, event.env), event.posterior, event.times
+            return (
+                checked(env[template], event.env),
+                event.posterior,
+                event.times,
+                None,
+            )
+        return checked(env, event.env), event.posterior, event.times, None
     names = event.template_names
     if template is not None:
         if template not in names:
@@ -327,6 +349,7 @@ def _measured(
             checked(chosen, event.conditional[template].env),
             event.joint(template),
             event.conditional[template].times,
+            np.asarray(event.conditional[template].posterior, dtype=np.float64),
         )
     envs = [event.conditional[name].env for name in names]
     first = envs[0]
@@ -341,7 +364,7 @@ def _measured(
             )
         )
     posterior = np.sum([event.joint(name) for name in names], axis=0)
-    return checked(env, first), posterior, event.conditional[names[0]].times
+    return checked(env, first), posterior, event.conditional[names[0]].times, None
 
 
 def detection_rates(
