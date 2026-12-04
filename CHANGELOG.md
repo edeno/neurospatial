@@ -57,6 +57,12 @@
   permutation that reverses a short straight line. Where the sources do not
   settle the rule (a percentile without its definition, or no formula), the
   notes say so and the preset keeps the defaults.
+- `bhattarai_2020`: with ties excluded, the 534 bursts without the SWR
+  requirement give 148 replays, not 147 (27.7%, against the permuted-cell
+  null's 95th percentile of 19.9%, now pinned; the 20.1% recorded before is not
+  what the test computes, under either count). The attempt (11 of 37, 27.3%)
+  and `igata_2021`'s pinned counts do not move. The all-sets and planted-event
+  numbers were measured with ties counted and are not re-run.
 
 ### Replay: one template of a joint decode is read from the joint decode itself
 
