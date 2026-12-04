@@ -47,9 +47,10 @@ unsmoothed = compute_spatial_rates(
     method="binned",
     min_speed=rec.params["min_speed"],
 )
-# As the collaborators' code does: unvisited bins count as 0 Hz, then the
-# rate is smoothed with the 4 cm Gaussian (weights renormalized in the arena).
-rate = np.nan_to_num(np.asarray(unsmoothed.firing_rates))
+# As the collaborators' code does: unvisited bins count as 0 Hz, every bin is
+# raised to at least nelpy's 0.01 Hz, then the rate is smoothed with the 4 cm
+# Gaussian (weights renormalized in the arena).
+rate = np.maximum(np.nan_to_num(np.asarray(unsmoothed.firing_rates)), 0.01)
 weights = rec.env.compute_gaussian_kernel(bandwidth=rec.params["bandwidth"])
 rates = rate @ weights.T / weights.sum(axis=1)
 # The papers keep units whose field peaks above 1 Hz: 202 of the 203.
@@ -172,27 +173,31 @@ position estimates with SD of 4 cm" and calls `nelpy` 0.1.2's
 `TuningCurve2D.smooth`; and Krause & Drugowitsch (2022), whose
 `ratday_preprocessing.py` divides spike counts by occupancy and then calls
 `gaussian_filter`. Both set unvisited bins to 0 Hz before smoothing and decode
-over every bin of their grid. The place fields here do the same (the code above): the rate is
-smoothed with `Environment.compute_gaussian_kernel`, renormalized within the
-arena, which stands in for the reflection at the grid's edges in their
+over every bin of their grid. `nelpy` also raises every bin to at least
+0.01 Hz when it builds the rate map, before smoothing (`minbgrate`,
+`_tuningcurve.py` at 0.1.2, lines 112-113 and 150); Krause avoids zero rates
+with a Gamma prior instead. The place fields here follow Maboudi's route (the
+code above): unvisited bins 0 Hz, the 0.01 Hz floor, and the rate smoothed
+with `Environment.compute_gaussian_kernel`, renormalized within the arena,
+which stands in for the reflection at the grid's edges in their
 `gaussian_filter` call (this arena is turned 1.9 degrees on its 2 cm lattice).
-Not copied: `nelpy`'s 0.01 Hz floor on every bin, and the Gamma prior Krause
-adds to the fields he decodes with. `compute_spatial_rates` cannot build these
+Krause's Gamma prior is not applied. `compute_spatial_rates` cannot build these
 fields on its own: `method="binned"` with a bandwidth smooths the rate with
 the package's diffusion kernel, averaging over visited bins only. The papers'
 rule then keeps excitatory units whose field peaks above 1 Hz: 202 of the 203
-(one peaks at 0.85 Hz).
+(one peaks at 0.86 Hz).
 
 | Preset | Judged | Both | Ours only | His only | Neither | Agreement | Kappa |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `PFEIFFER_FOSTER_2015` | 74 | 65 | 9 | 45 | 203 | 83.2% | 0.595 |
-| `PFEIFFER_FOSTER_2013` | 81 | 38 | 43 | 72 | 169 | 64.3% | 0.152 |
+| `PFEIFFER_FOSTER_2015` | 74 | 66 | 8 | 44 | 204 | 83.9% | 0.610 |
+| `PFEIFFER_FOSTER_2013` | 89 | 42 | 47 | 68 | 165 | 64.3% | 0.168 |
 
-Recorded earlier, with all 203 units and spike counts and occupancy each
-smoothed with the 4 cm Gaussian, then divided (`method="gaussian_kde"`):
+Recorded earlier and kept: with all 203 units and spike counts and occupancy
+each smoothed with the 4 cm Gaussian, then divided (`method="gaussian_kde"`),
 84.2% and kappa 0.624 for `PFEIFFER_FOSTER_2015`, 65.5% and 0.208 for
 `PFEIFFER_FOSTER_2013`. That order was called "the papers' order" here; the
-papers do not state it, and their words fit either order.
+papers do not state it, and their words fit either order. With the fields
+above but without the 0.01 Hz floor: 83.2% and 0.595, and 64.3% and 0.152.
 
 The 2015 rule fits his labels far better than the 2013 rule, as expected if
 they are 2015's. `PFEIFFER_FOSTER_2013` is also run on his windows as given:
@@ -201,13 +206,13 @@ the 2013 Methods moved each candidate's bounds inward until the first and last
 10% of the units took part. Those steps make candidates, so the preset does
 not apply them; `ripple_detection`'s `pfeiffer_2013` detector does.
 
-The 2015 rule's misses are of one kind: 43 of the 45 windows he labels and it
-rejects decode here to a path shorter than 80 cm (a median 63.3 cm between the
-first and last posterior means). Their posteriors are broader (a median 0.052
-of the mass in the peak bin, against 0.069 where we agree), which pulls a mean
+The 2015 rule's misses are of one kind: all 44 windows he labels and it
+rejects decode here to a path shorter than 80 cm (a median 58.7 cm between the
+first and last posterior means). Their posteriors are broader (a median 0.051
+of the mass in the peak bin, against 0.065 where we agree), which pulls a mean
 toward the arena's centre, but that is not all of it: over the same segment
-the most likely (MAP) position runs a median 75.9 cm, and reaches 80 cm in
-only 18 of the 43.
+the most likely (MAP) position runs a median 77.2 cm, and reaches 80 cm in
+only 21 of the 44.
 
 **How much the place fields matter.** Neither the papers nor the code above
 settle every choice. Each reading below uses 5 cm/s and 4 cm and
@@ -218,25 +223,28 @@ decodes all 10,000.
 
 | Place fields | Unvisited bins | Agreement | Kappa |
 | --- | --- | --- | --- |
-| Rate smoothed, Gaussian, unvisited as 0 (used above) | all bins | 83.2% | 0.595 |
-| The same | out | 84.2% | 0.619 |
-| Rate smoothed, scipy `gaussian_filter` with its defaults (their call; cut at 4 SD, 0 past the walls) | all bins | 81.7% | 0.557 |
-| The same | out | 83.5% | 0.600 |
+| Rate smoothed, Gaussian, unvisited as 0, 0.01 Hz floor (used above) | all bins | 83.9% | 0.610 |
+| The same | out | 82.6% | 0.584 |
+| The same without the floor | all bins | 83.2% | 0.595 |
+| The same without the floor | out | 84.2% | 0.619 |
+| Rate smoothed, 0.01 Hz floor, scipy `gaussian_filter` with its defaults (their call; cut at 4 SD, 0 past the walls) | all bins | 82.9% | 0.587 |
+| The same | out | 82.9% | 0.591 |
 | Rate smoothed, diffusion kernel averaged over visited bins (`method="binned"`; the run fixed beforehand) | out | 82.0% | 0.569 |
 | Counts and occupancy smoothed, Gaussian (`gaussian_kde`; recorded earlier) | out | 84.2% | 0.624 |
 | Counts and occupancy smoothed, scipy `gaussian_filter` cut at 4 SD | out | 83.5% | 0.607 |
 | The same | all bins | 82.9% | 0.600 |
 | Counts and occupancy smoothed, diffusion kernel that reflects at the walls (`diffusion_kde`) | out | 82.9% | 0.596 |
 
-The order of smoothing matters little. With the same kernel, smoothing counts
-and occupancy apart instead of the rate raises kappa by 0.005 with the
-Gaussian and by 0.027 with the package's diffusion kernel. What moves kappa
-more is the kernel and the unvisited bins. Smoothing the rate with the
-diffusion kernel over visited bins gives 0.569, with a Gaussian that counts
-unvisited bins as 0 gives 0.619, and decoding the unvisited bins too lowers
-the rate-smoothed fields' kappa by 0.024 (that Gaussian) to 0.043 (scipy's). The 0.600 of scipy's
-rate-smoothed fields with unvisited bins out is 0.59997, just below 0.6.
-Neither paper says how unvisited bins or speed were handled, and no code of
+No single choice dominates, and each moves kappa by a few hundredths. With
+the same kernel and no floor, smoothing counts and occupancy apart instead of
+the rate raises kappa by 0.005 with the Gaussian and by 0.027 with the
+package's diffusion kernel. The 0.01 Hz floor raises kappa by 0.015 when every
+bin is decoded but lowers it by 0.035 when unvisited bins are left out.
+Decoding the unvisited bins too moves the rate-smoothed fields' kappa by
+-0.024 to +0.026, depending on the floor and the kernel. The kernel matters
+as much: the rate smoothed with the diffusion kernel over visited bins gives
+0.569, with the Gaussian (no floor) 0.619. Across these eleven readings kappa
+runs from 0.569 to 0.624, either side of 0.6. Neither paper says how unvisited bins or speed were handled, and no code of
 theirs was published, so what made his decoded paths longer is not known.
 Both presets follow their papers' Methods as written. The `realdata` tests in
 `tests/datasets/test_pfeiffer_2013.py` compute every number here.
@@ -247,21 +255,27 @@ Both presets follow their papers' Methods as written. The `realdata` tests in
 
 The test, fixed in writing before any window was decoded: `PFEIFFER_FOSTER_2015`
 agrees with Pfeiffer's labels on at least 80% of the 322 windows and Cohen's
-kappa is at least 0.6. Three readings of the place fields have been recorded,
-each after the one before it had been seen:
+kappa is at least 0.6. Four readings of the place fields have been recorded,
+each chosen after the ones before it had been seen:
 
 - **The run fixed beforehand** smoothed the rate with the package's diffusion
   kernel: 82.0%, kappa 0.569. Not met.
 - **Counts and occupancy smoothed apart**, then divided (`gaussian_kde`),
   tried after that result was seen and called the papers' order at the time:
   84.2%, kappa 0.624. Met.
-- **As the collaborators' code does** (decided after both results were seen):
-  the rate divided first, then smoothed with the 4 cm Gaussian, unvisited bins
-  decoded: 83.2%, kappa 0.595. Not met.
+- **As the collaborators' code does, without the floor** (decided after both
+  results were seen): the rate divided first, then smoothed with the 4 cm
+  Gaussian, unvisited bins decoded: 83.2%, kappa 0.595. Not met.
+- **With `nelpy`'s 0.01 Hz floor added**, completing that code's construction
+  (after the third result was seen): 83.9%, kappa 0.610 (0.6103). Met.
 
-It is not counted as reproduced. The fields their code makes do not meet it,
-and across the readings in the table above kappa runs from 0.557 to 0.624,
-either side of 0.6.
+It is not counted as reproduced. The fields the collaborators' code makes
+meet it, but that reading was chosen after the run fixed beforehand had
+failed and two other readings had been seen, and whether kappa clears 0.6
+turns on choices neither paper reports: across the readings in the table
+above it runs from 0.569 to 0.624, and the floor alone moves it by 0.015. No
+worked result in this package counts a criterion met only after post-hoc
+changes as reproduced.
 
 P&F 2013 reports 144 to 373 trajectory events per session (25.3% to 43.9% of
 candidates), 274 for R1 D1. Those come from its own population-burst
