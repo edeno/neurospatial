@@ -842,7 +842,7 @@ def _track_env(
                 "template=name, or the one environment the posterior is on",
             )
         )
-    if template not in env:
+    if template is None or template not in env:
         raise ValueError(
             _format_error(
                 f"{_OPERATION}: env has no environment for template "
