@@ -645,6 +645,12 @@ def load_session(
     -------
     Recording
         Unchecked; :func:`neurospatial.datasets.load` runs the checks.
+
+    Raises
+    ------
+    ValueError
+        If two tracks hold a linear position at one time, or a spike's
+        ``spike_id`` is not in the file's ``id_conversion``.
     """
     import pandas as pd
 
@@ -676,6 +682,15 @@ def load_session(
     ids = np.asarray(clusters["spike_id"]).astype(np.int64)
     spikes = np.asarray(clusters["spike_times"], dtype=np.float64)
     conversion = np.atleast_2d(np.asarray(clusters["id_conversion"])).astype(np.int64)
+    if np.any(unlisted := ~np.isin(ids, conversion[:, 0])):
+        missing = np.unique(ids[unlisted]).tolist()
+        msg = (
+            f"{entry.session}: {int(unlisted.sum())} spikes carry spike_id "
+            f"{missing[:8]}{' ...' if len(missing) > 8 else ''}, which "
+            "id_conversion does not list, so their unit's tetrode and cluster "
+            "are unknown"
+        )
+        raise ValueError(msg)
     order = np.argsort(ids, kind="stable")
     bounds = (
         np.searchsorted(ids[order], conversion[:, 0], side="left"),
