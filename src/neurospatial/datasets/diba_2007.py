@@ -288,7 +288,8 @@ REPLAY_CHECK: dict[str, Any] = {
 
 #: The worked result: the criterion was fixed before the analysis was run
 #: (commit "diba_2007: worked-result criterion fixed before the run"), and is
-#: not met.
+#: not met, so the status is "not possible yet": one session of the paper's 69
+#: has positions, and hc-3's units are not the paper's sorting.
 WORKED_RESULT: dict[str, Any] = {
     "status": "not possible yet",
     "level": None,

@@ -326,7 +326,8 @@
   them. A pickle may call the functions the readers allow but not change
   them: one that tries (a `BUILD` on `numpy.dtype` that set its defaults
   made every later read in the process fail) is refused.
-- Worked result, not met: on the one session with positions, `ripple_detection`'s
+- Worked result, not possible yet (its criterion is not met): on the one
+  session with positions, `ripple_detection`'s
   `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 40 of 45 significant
   reverse events after the run (88.9%, paper 85%) but 16 of 27 forward events
   before it (59.3%, paper 95%, p = 0.22 against one half). With hc-3's units
