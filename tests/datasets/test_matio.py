@@ -7,8 +7,12 @@ import subprocess
 import sys
 
 import numpy as np
+import pandas as pd
 import pytest
 import scipy.io as sio
+
+# pandas 3 always infers str and deprecates the option it used to turn on.
+PANDAS_3 = int(pd.__version__.split(".")[0]) >= 3
 
 PROBE = """
 import sys
@@ -29,6 +33,7 @@ assert pd.options.future.infer_string is {setting}
 @pytest.mark.skipif(
     importlib.util.find_spec("matio") is None, reason="needs the datasets extra"
 )
+@pytest.mark.skipif(PANDAS_3, reason="pandas 3 cannot turn string inference off")
 @pytest.mark.parametrize("setting", [False, True])
 @pytest.mark.parametrize(
     "first_import",
@@ -56,3 +61,27 @@ def test_first_import_keeps_pandas_string_inference(tmp_path, setting, first_imp
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(
+    not PANDAS_3,
+    reason="the option is deprecated only from pandas 3",
+)
+def test_a_reader_setting_the_deprecated_option_imports_under_pandas_3(
+    tmp_path, monkeypatch
+):
+    """From pandas 3 mat-io's setting changes nothing, so its warning is silenced."""
+    import warnings
+
+    from neurospatial.datasets import _load
+
+    (tmp_path / "sets_infer_string.py").write_text(
+        "import pandas as pd\npd.options.future.infer_string = True\n"
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, "sets_infer_string", raising=False)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _load._require("sets_infer_string", "a dataset")
+    sys.modules.pop("sets_infer_string", None)
