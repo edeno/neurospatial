@@ -220,8 +220,11 @@ power of 3 SD or more), each decoded with `decode_jointly` on the 10 cm raw rate
 maps of every track of the session (two, or four in Rat 2 session 1 with its
 re-exposures) of the code's place cells. As the code does, each event is tested
 whole (p < 0.05 against all three shuffles) and as two halves split at the
-multi-unit minimum of its middle third (p < 0.025). Over 7,002 track-event
-pairs of the nine sessions:
+multi-unit minimum of its middle third (p < 0.025). The halves share the time
+bin nearest the split, and each half keeps only the spikes on its own side of
+the split (`replay_decoding_split_events.m`), so a half with no spike of its
+own in that bin has it zeroed, in the event and in its shuffles. Over 7,002
+track-event pairs of the nine sessions:
 
 | | Authors' significant | Ours | Both | Authors' we find | Ours they have |
 | --- | --- | --- | --- | --- | --- |
@@ -248,7 +251,11 @@ every bin, so this adds nothing to the gap.
 
 With those two steps reproduced, the stored weighted correlations come back
 to within 1e-6 for 99.75% of the default session's 806 track-event pairs;
-neurospatial's decoding gives 72.5% of the 804 with a defined score within 0.01 (r = 0.967). `TIROLE_2022` now
+neurospatial's decoding gives 72.5% of the 804 with a defined score within 0.01 (r = 0.967).
+The halves' stored scores come back to within 1e-6 for 99.56% of 906
+track-half pairs when each half's bins are zeroed by its own side's spikes,
+including all 206 pairs whose shared bin has spikes on the other side only;
+zeroed by every spike in the bin, only 2.4% of those 206 do. `TIROLE_2022` now
 requires 5 time bins, as the code scores an event or a half, where it required
 5 active cells, which the code applies when it selects candidates.
 

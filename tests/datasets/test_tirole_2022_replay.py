@@ -230,6 +230,20 @@ def judge_events(
 
     Returns score, p and verdict of shape (n_tracks, n_events, 3) and each track's
     summed posterior (the code's "Bayesian bias" sums), the same shape.
+
+    The halves share the time bin nearest the midpoint. The code decodes it with
+    all its spikes, but each half keeps only the spikes on its side of the
+    midpoint (``replay_decoding_split_events.m`` lines 46 and 60, ``<=`` and
+    ``>=``), and ``modify_decoding`` in ``replay_scoring.m`` zeroes the bins
+    without one of them, in the event and in every shuffle (``run_shuffles.m``
+    copies the half's spikes). ``detect_replay`` zeroes by the ``spike_counts``
+    it decodes, so a half's shared row is kept whole when the half has a spike
+    there and emptied when it has none (the bin is zeroed either way), and the
+    half is not scored without a spike of its own. The sums are of the decode
+    with all spikes, as the code's. The spike-train shuffle still differs from
+    the code's twice: the package zeroes each shuffle's own empty bins
+    (``TIROLE_2022``'s notes), and it does not move the other side's spikes of
+    an emptied shared bin.
     """
     from neurospatial.decoding import decode_jointly
     from neurospatial.replay import detect_replay
@@ -251,19 +265,31 @@ def judge_events(
         counts = counts.T
         middle = int(np.argmin(np.abs(centres - midpoint)))
         parts = (slice(None), slice(0, middle + 1), slice(middle, None))
+        # Each part's own spikes: all of them, those at or before the midpoint,
+        # those at or after it.
+        own_spikes = (
+            counts,
+            _event_counts([tr[tr <= midpoint] for tr in trains], onset, offset)[1].T,
+            _event_counts([tr[tr >= midpoint] for tr in trains], onset, offset)[1].T,
+        )
         for part, rows in enumerate(parts):
             c, t = counts[rows], centres[rows]
+            own = np.where(own_spikes[part][rows].sum(axis=1, keepdims=True) > 0, c, 0)
             if len(t) < 2 or c.sum() == 0:
                 continue
             joint = decode_jointly(envs, c, rates, dt=REPLAY_BIN, times=t)
             out["sums"][:, column, part] = joint.template_probability.sum(axis=0)
+            if own.sum() == 0:
+                continue
+            if not np.array_equal(own, c):
+                joint = decode_jointly(envs, own, rates, dt=REPLAY_BIN, times=t)
             for k, name in enumerate(names):
                 result = detect_replay(
                     envs,
                     joint,
                     t,
                     replay_method=whole if part == 0 else half,
-                    spike_counts=c,
+                    spike_counts=own,
                     encoding_models=rates,
                     dt=REPLAY_BIN,
                     template=name,
@@ -278,20 +304,14 @@ def judge_events(
 def authors_segments(p: np.ndarray) -> np.ndarray:
     """The code's verdict per segment from (track, event, part, shuffle) p-values.
 
-    MATLAB's ``max`` skips NaN; a half's NaN p-value counts as 1.
+    ``number_of_significant_replays.m`` line 88: the largest p-value over the
+    shuffles below 0.05 for the whole event and 0.025 for a half. MATLAB's
+    ``max`` skips NaN, and a part whose p-values are all NaN is not significant.
     """
-    with np.errstate(invalid="ignore"):
-        whole = (
-            np.nanmax(
-                np.where(
-                    np.isnan(p[:, :, 0]).all(-1, keepdims=True), np.inf, p[:, :, 0]
-                ),
-                axis=-1,
-            )
-            < 0.05
-        )
-    halves = np.where(np.isnan(p[:, :, 1:]), 1.0, p[:, :, 1:]).max(axis=-1)
-    return np.stack([whole, halves[..., 0] < 0.025, halves[..., 1] < 0.025], axis=-1)
+    largest = np.nanmax(
+        np.where(np.isnan(p).all(axis=-1, keepdims=True), np.inf, p), axis=-1
+    )
+    return largest < np.array([0.05, 0.025, 0.025])
 
 
 def choose_tracks(
@@ -754,6 +774,52 @@ def whole_event_scores(session: str, route: str) -> tuple[np.ndarray, np.ndarray
     return np.array(mine, float), np.array(theirs, float)
 
 
+def half_scores(session: str) -> dict[str, np.ndarray]:
+    """Each (track, gated event, half) score by the code's decoding, and the authors'.
+
+    The code's route of :func:`whole_event_scores` on each half of 5 or more
+    bins, the columns zeroed where no spike inside the event falls on the half's
+    side of the midpoint (``"own"``) or where none falls at all (``"all"``).
+    ``"shared"`` marks the halves whose shared bin has spikes on the other side
+    only, where the two rules differ.
+    """
+    trains, names, rates, _ = decoding_inputs(session)
+    run = authors()[f"{session}/run_events"]
+    rows: dict[str, list] = {"own": [], "all": [], "theirs": [], "shared": []}
+    for event in gated(session):
+        onset, offset, midpoint = run[event, :3]
+        edges, counts = _event_counts(trains, onset, offset)
+        raw = {
+            name: authors_decode(counts, np.nan_to_num(rates[name])) for name in names
+        }
+        total = sum(post.sum(axis=0) for post in raw.values())
+        inside = np.concatenate([t[(t >= onset) & (t <= offset)] for t in trains])
+        middle = int(np.argmin(np.abs(edges[:-1] + REPLAY_BIN / 2 - midpoint)))
+        halves = (
+            (1, slice(0, middle + 1), edges[: middle + 2], inside <= midpoint),
+            (2, slice(middle, None), edges[middle:], inside >= midpoint),
+        )
+        for part, columns, half_edges, side in halves:
+            if len(half_edges) - 1 < 5:
+                continue
+            spiking = {
+                "own": np.histogram(inside[side], half_edges)[0] > 0,
+                "all": np.histogram(inside, half_edges)[0] > 0,
+            }
+            for k, name in enumerate(names):
+                share = (raw[name] / total)[:, columns]
+                for rule, spikes in spiking.items():
+                    posterior = share * spikes[None, :]
+                    rows[rule].append(
+                        authors_weighted_correlation(posterior)
+                        if posterior.sum() > 0
+                        else np.nan
+                    )
+                rows["theirs"].append(authors()[f"{session}/scores"][k, event, part])
+                rows["shared"].append((spiking["own"] != spiking["all"]).any())
+    return {key: np.array(values) for key, values in rows.items()}
+
+
 #: Per speed, summed over the nine sessions: (ours, authors' with ripple >= 3 SD,
 #: authors' overlapped by ours, ours overlapped by the authors').
 DETECTION = {
@@ -945,6 +1011,29 @@ def test_scores_match_the_codes_and_the_package_differs_by_its_decoding():
     difference = np.abs(mine - theirs)
     assert round(float(np.mean(difference < 0.01)), 4) == 0.7251
     assert round(float(np.corrcoef(mine, theirs)[0, 1]), 4) == 0.9667
+
+
+@pytest.mark.realdata
+def test_halves_zero_the_shared_bin_by_their_own_spikes():
+    """The code's half scores need each half's own spikes, not every spike, in the shared bin.
+
+    On the default session's gated candidates, zeroing a half's bins by the
+    spikes on its side of the midpoint gives the authors' stored half scores
+    within 1e-6 for 99.56% of 906 (track, half) pairs and within 0.092 for all,
+    including all 206 whose shared bin has spikes on the other side only.
+    Zeroing by every spike matches only 2.4% of those 206.
+    """
+    scores = half_scores(DEFAULT)
+    theirs, shared = scores["theirs"], scores["shared"]
+    defined = np.isfinite(theirs)
+    assert int(defined.sum()) == 906
+    assert int((defined & shared).sum()) == 206
+    own = np.abs(scores["own"] - theirs)[defined]
+    assert round(float(np.mean(own < 1e-6)), 4) == 0.9956
+    assert own.max() < 0.092
+    assert np.all(own[shared[defined]] < 1e-6)
+    every = np.abs(scores["all"] - theirs)[defined & shared]
+    assert round(float(np.mean(every < 1e-6)), 3) == 0.024
 
 
 @pytest.mark.realdata

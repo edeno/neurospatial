@@ -4510,7 +4510,11 @@ TIROLE_2022 = ReplayMethod(
         "nearest the multi-unit minimum of the event's middle third and "
         "sharing that bin, at half the alpha (number_of_significant_replays.m); "
         "an event is replay on a track when the whole event or either half "
-        "passes. Run this method on each half with alpha=0.025 to follow it.",
+        "passes. Run this method on each half with alpha=0.025 to follow it. "
+        "Each half keeps only the spikes on its side of the midpoint "
+        "(replay_decoding_split_events.m lines 46 and 60), so the shared bin "
+        "is zeroed for a half with no spike of its own there: decode that "
+        "half and pass its spike_counts with the shared row emptied.",
         "p = k / n < 0.05, as the Bendor-lab code counts: "
         "replay_significance.m line 35, length(find(shuffles_scores >= "
         "event_score)) / length(shuffles_scores), and "

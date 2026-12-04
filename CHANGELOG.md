@@ -300,6 +300,17 @@
   against the record's and pins its SHA-256.
 - Spikes whose `spike_id` the file's `id_conversion` does not list are
   refused, naming the ids, instead of dropped uncounted. No session has any.
+- The judging against the authors' code gives each half of an event only the
+  spikes on its own side of the midpoint in the time bin the halves share, as
+  the code does (`replay_decoding_split_events.m` lines 46 and 60), so a half
+  with no spike of its own there has that bin zeroed, in the event and in its
+  shuffles; before, any spike in the bin kept it. The two rules differ for 745
+  first and 831 second halves of the 3,074 judged events. With the code's own
+  decoding, the new rule gives the authors' stored half scores within 1e-6 for
+  99.56% of the default session's 906 track-half pairs, including all 206
+  where the rules differ; the old rule gives 2.4% of those 206. A half's
+  p-values are compared as `number_of_significant_replays.m` does, skipping
+  NaN as MATLAB's `max` does (none of the authors' verdicts changes).
 - The "unvisited bins left out" cause of the gap with the authors' code is
   dropped: every track's 10 cm map in these sessions has time in every bin.
 
