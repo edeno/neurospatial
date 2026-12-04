@@ -340,6 +340,7 @@ def test_load_streams_a_stream_only_session_that_is_not_cached(
     monkeypatch, tmp_path, entry
 ):
     """load() reads such a session by byte range, never downloading it."""
+    pytest.importorskip("pynwb")
     from neurospatial.datasets import _load, shin_2019
 
     assert entry.stream_only
@@ -1006,6 +1007,7 @@ def test_per_visit_counts_of_the_six_rats():
 
     from neurospatial.datasets import shin_2019
 
+    pytest.importorskip("pynwb")
     pytest.importorskip("ripple_detection.literature_methods")
     frames = []
     for rat in shin_2019.PAPER_RATS:
