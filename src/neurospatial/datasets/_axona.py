@@ -34,7 +34,6 @@ __all__ = [
     "AxonaSpikes",
     "PositionTrack",
     "microvolts_per_unit",
-    "read_clu",
     "read_continuous",
     "read_cut",
     "read_header",
@@ -445,40 +444,6 @@ def read_cut(path: str | os.PathLike[str]) -> tuple[NDArray[np.int64], str]:
         msg = f"{name}: states {n_stated} spikes but holds {clusters.size} cluster ids"
         raise ValueError(msg)
     return clusters, trial
-
-
-def read_clu(path: str | os.PathLike[str]) -> NDArray[np.int64]:
-    """Read a KlustaKwik ``.clu.N`` file: its cluster count, then one id per spike.
-
-    Parameters
-    ----------
-    path : str or path
-
-    Returns
-    -------
-    ndarray of int, shape (n_spikes,)
-        The ids as stored. KlustaKwik numbers from 1, with 1 its noise
-        cluster; a Tint ``.cut`` file of the same spikes numbers from 0.
-
-    Raises
-    ------
-    ValueError
-        If the file is empty, or an id is negative or exceeds the count on
-        the first line.
-    """
-    name = Path(path).name
-    values = np.array(Path(path).read_text(encoding="latin-1").split(), dtype=np.int64)
-    if values.size == 0:
-        msg = f"{name}: empty; a .clu file opens with its cluster count"
-        raise ValueError(msg)
-    n_clusters, clusters = int(values[0]), values[1:]
-    if clusters.size and clusters.min() < 0:
-        msg = f"{name}: holds negative cluster ids (lowest {clusters.min()})"
-        raise ValueError(msg)
-    if clusters.size and clusters.max() > n_clusters:
-        msg = f"{name}: ids run to {clusters.max()}, past its {n_clusters}"
-        raise ValueError(msg)
-    return clusters
 
 
 def tetrode_channels(tetrode: int) -> tuple[int, int, int, int]:

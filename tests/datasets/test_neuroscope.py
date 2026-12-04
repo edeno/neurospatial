@@ -9,7 +9,6 @@ from neurospatial.datasets._neuroscope import (
     read_acquisition,
     read_eeg,
     read_res_clu,
-    read_whl,
 )
 
 XML = """<?xml version = '1.0'?>
@@ -94,21 +93,6 @@ def test_eeg_reads_chosen_channels_of_interleaved_frames(tmp_path):
         read_eeg(tmp_path / "s.eeg", 5, (0,))
     with pytest.raises(ValueError, match="outside 0 to 3"):
         read_eeg(tmp_path / "s.eeg", 4, (4,))
-
-
-def test_whl_keeps_the_frames_as_stored(tmp_path):
-    (tmp_path / "s.whl").write_text("1 2 3 4\n-1 -1 5 6\n")
-    assert read_whl(tmp_path / "s.whl").tolist() == [[1, 2, 3, 4], [-1, -1, 5, 6]]
-    (tmp_path / "t.whl").write_text("1 2 3\n")
-    with pytest.raises(ValueError, match="pairs"):
-        read_whl(tmp_path / "t.whl")
-
-
-@pytest.mark.parametrize("text", ["", "\n  \n"], ids=["empty", "blank lines"])
-def test_whl_without_frames_is_refused_as_empty(tmp_path, text):
-    (tmp_path / "s.whl").write_text(text)
-    with pytest.raises(ValueError, match=r"s\.whl: holds no frames; the file is empty"):
-        read_whl(tmp_path / "s.whl")
 
 
 def test_res_clu_with_an_empty_clu_is_refused(tmp_path):

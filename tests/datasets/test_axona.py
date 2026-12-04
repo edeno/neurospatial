@@ -10,7 +10,6 @@ from neurospatial.datasets._axona import (
     DATA_END,
     UNTRACKED,
     microvolts_per_unit,
-    read_clu,
     read_continuous,
     read_cut,
     read_header,
@@ -349,35 +348,6 @@ def test_cut_line_is_refused_with_what_is_wrong(tmp_path, text, match):
     path.write_text(text, encoding="latin-1")
     with pytest.raises(ValueError, match=match):
         read_cut(path)
-
-
-def test_clu_drops_its_cluster_count(tmp_path):
-    path = tmp_path / "trial.clu.3"
-    path.write_text("4\n1\n3\n4\n2\n", encoding="latin-1")
-    np.testing.assert_array_equal(read_clu(path), [1, 3, 4, 2])
-
-
-def test_clu_with_an_id_past_its_count_is_refused(tmp_path):
-    path = tmp_path / "trial.clu.3"
-    path.write_text("2\n1\n3\n", encoding="latin-1")
-    with pytest.raises(ValueError, match="past its 2"):
-        read_clu(path)
-
-
-def test_empty_clu_is_refused(tmp_path):
-    path = tmp_path / "trial.clu.3"
-    path.write_text("", encoding="latin-1")
-    with pytest.raises(
-        ValueError, match=r"empty; a \.clu file opens with its cluster count"
-    ):
-        read_clu(path)
-
-
-def test_clu_with_a_negative_id_is_refused(tmp_path):
-    path = tmp_path / "trial.clu.3"
-    path.write_text("2\n1\n-1\n", encoding="latin-1")
-    with pytest.raises(ValueError, match="negative cluster ids \\(lowest -1\\)"):
-        read_clu(path)
 
 
 def test_set_is_read_as_key_value_text(tmp_path):
