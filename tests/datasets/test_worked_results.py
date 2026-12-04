@@ -23,15 +23,18 @@ their recorded numbers; this file checks only that their records are complete.
 
 from __future__ import annotations
 
+import importlib
+import pkgutil
+
 import numpy as np
 import pytest
 from scipy.special import i0, i1
 
+import neurospatial.datasets
 from neurospatial.datasets import (
     bhattarai_2020,
     carey_2019,
     comrie_2026,
-    diba_2007,
     forli_2025,
     grosmark_2016,
     huszar_2022,
@@ -39,11 +42,6 @@ from neurospatial.datasets import (
     load,
     olafsdottir_2016,
     peyrache_2015,
-    pfeiffer_2013,
-    sargolini_2006,
-    shin_2019,
-    tirole_2022,
-    valero_2022,
 )
 
 RECORDED_DIGITS = 3
@@ -344,22 +342,16 @@ RECORD_KEYS = {
     "why",
 }
 ATTEMPT_KEYS = {"value", "criterion", "parameters", "differs"}
+#: Every loader module with a worked result, found rather than listed, so a new
+#: loader cannot be left out of the checks below.
 ALL = [
-    bhattarai_2020,
-    carey_2019,
-    comrie_2026,
-    diba_2007,
-    forli_2025,
-    grosmark_2016,
-    huszar_2022,
-    igata_2021,
-    olafsdottir_2016,
-    peyrache_2015,
-    pfeiffer_2013,
-    sargolini_2006,
-    shin_2019,
-    tirole_2022,
-    valero_2022,
+    module
+    for info in sorted(pkgutil.iter_modules(neurospatial.datasets.__path__))
+    if not info.name.startswith("_")
+    and hasattr(
+        module := importlib.import_module(f"neurospatial.datasets.{info.name}"),
+        "WORKED_RESULT",
+    )
 ]
 
 
