@@ -28,8 +28,22 @@
   `"(k+1)/(n+1)"`, counts the event as one draw from the null, as before.
   `p_comparison="<="` keeps an event whose p-value equals `alpha`; the default
   is `"<"`, as before. Verdicts, `apply_alpha`, `matched_alpha` and
-  `compare_replay_methods` compare as the method says. `p_count="k/n"` needs a
-  test against shuffles: nulls, or the rank-order `"cell_order"` test.
+  `compare_replay_methods` compare as the method says.
+- Presets whose paper or code states the count now use it, with the quote or
+  file and line in their notes: `p_count="k/n"` for `KARLSSON_FRANK_2009` (and
+  `JADHAV_2016`, `TANG_2017`, `SHIN_2019`), `WU_2017`,
+  `WIKENHEISER_REDISH_2013`, `TIROLE_2022`, `IGATA_2021`, `OLAFSDOTTIR_2017` (and
+  `OLAFSDOTTIR_2016`), `BHATTARAI_2020`, `CHANG_2025` and `LIU_2023`;
+  `p_count="k/n"` with `p_comparison="<="` for `DIBA_BUZSAKI_2007` and
+  `MABOUDI_2018`; `p_comparison="<="` for `WIDLOSKI_FOSTER_2025`. Their p-values
+  change, mostly from 1 / (n + 1) to 0 for an event no shuffle reaches. Verdicts
+  change only where alpha × n is not a whole number or the paper keeps an event
+  at alpha: `OLAFSDOTTIR_2017` (100 shuffles at 0.025) now allows 2 shuffles as
+  high, not 1; `DIBA_BUZSAKI_2007` allows 25 of 500 in the event's tail, not 24;
+  `MABOUDI_2018` allows 50 of 5,000, not 49. Where the sources do not settle the
+  count (a percentile without its definition, or no formula), the notes say so
+  and the preset keeps `(k+1)/(n+1)`. Several of these papers count only
+  shuffles strictly above the event; here a tie counts against it, as before.
 
 ### Replay: one template of a joint decode is read from the joint decode itself
 

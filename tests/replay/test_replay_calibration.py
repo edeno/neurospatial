@@ -992,7 +992,9 @@ def _p_table(p_values, criteria=None, errors=None, method=KF):
         {
             "event": np.arange(n),
             "method": method.name,
-            "is_replay": criteria & ~errors & (p_values < method.alpha),
+            "is_replay": criteria
+            & ~errors
+            & method._passes_alpha(p_values, method.alpha),
             "p_value": p_values,
             "error": np.where(errors, "fewer than two time bins to score", ""),
         }
@@ -1046,16 +1048,26 @@ class TestMatchedAlpha:
         assert row["rate"] == 0.0
 
     def test_warns_at_the_smallest_p_value_the_shuffles_give(self):
+        plus_one = dataclasses.replace(KF, p_count="(k+1)/(n+1)")
         floor = 1 / (KF.n_shuffles + 1)
-        table = _p_table([floor] * 3 + [0.5] * 17)
+        table = _p_table([floor] * 3 + [0.5] * 17, method=plus_one)
         with pytest.warns(UserWarning, match="more shuffles"):
-            row = matched_alpha(table, replay_methods=[KF]).iloc[0]
+            row = matched_alpha(table, replay_methods=[plus_one]).iloc[0]
         assert row["alpha"] == floor
         assert row["rate"] == 0.0
 
+    def test_k_over_n_has_no_alpha_when_too_many_null_events_have_p_zero(self):
+        """KARLSSON_FRANK_2009 counts k / n, so an event no shuffle beats has p = 0."""
+        table = _p_table([0.0] * 3 + [0.5] * 17)
+        with pytest.warns(UserWarning, match="p_count='k/n'"):
+            row = matched_alpha(table, replay_methods=[KF]).iloc[0]
+        assert np.isnan(row["alpha"])
+
     def test_warns_at_the_two_sided_floor(self):
         """A two-sided shuffle p-value is at least 2 / (n_shuffles + 1)."""
-        diba = DIBA_BUZSAKI_2007
+        diba = dataclasses.replace(
+            DIBA_BUZSAKI_2007, p_count="(k+1)/(n+1)", p_comparison="<"
+        )
         floor = 2 / (diba.n_shuffles + 1)
         table = _p_table([floor] * 3 + [0.5] * 17, method=diba)
         with pytest.warns(UserWarning, match="more shuffles"):

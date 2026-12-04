@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from neurospatial import Environment
 from neurospatial.replay import (
-    RankOrderMethod,
     ReplayMethod,
     apply_alpha,
+    detect_rank_order_replay,
     detect_replay,
     weighted_correlation,
 )
+from neurospatial.replay.methods import DIBA_BUZSAKI_2007
 from neurospatial.stats.shuffle import ShuffleTestResult
 
 DT = 0.02
@@ -113,6 +116,58 @@ def test_an_event_at_the_threshold_passes_only_an_inclusive_cut(
     assert result.is_replay is is_replay
 
 
+@pytest.fixture(scope="module")
+def place_code():
+    """40 cells with fields in order along a 200 cm track."""
+    env = Environment.linear_track(
+        endpoints=[[0.0, 0.0], [200.0, 0.0]], bin_size=4.0, units="cm"
+    )
+    x = env.bin_centers[:, 0]
+    rates = 0.5 + 25.0 * np.exp(
+        -0.5 * ((x - np.linspace(0.0, 200.0, 40)[:, None]) / 10.0) ** 2
+    )
+    return env, rates
+
+
+@pytest.mark.parametrize(("n_at_least", "is_replay"), [(25, True), (26, False)])
+def test_diba_allows_25_of_500_shuffles_in_one_tail(
+    place_code, monkeypatch, n_at_least, is_replay
+):
+    """'More ... correlated ... than 95 percent of the shuffled events'.
+
+    An event at least as correlated as all but 25 of 500 shuffles is more
+    correlated than 475 of them, 95%: k / n = 0.05 in its tail, doubled to
+    the two-sided 0.1, which passes alpha = 0.1 inclusively.
+    """
+    import neurospatial.replay.rank_order as rank_order
+
+    env, rates = place_code
+    trains = [np.array([]) for _ in range(40)]
+    for k, cell in enumerate(range(10, 22)):
+        trains[cell] = np.array([1.0 + 0.005 * k])
+
+    def fixed(pairs, score, n_shuffles, alternative, rng):
+        null = np.r_[
+            np.full(n_at_least, score + 0.01), np.zeros(n_shuffles - n_at_least)
+        ]
+        return ShuffleTestResult.from_null(
+            score, null, shuffle_type="cell_order", alternative=alternative
+        )
+
+    monkeypatch.setattr(rank_order, "_cell_order_test", fixed)
+    result = detect_rank_order_replay(
+        env, trains, (1.0, 1.2), rates, rank_order_method=DIBA_BUZSAKI_2007, rng=0
+    )
+    assert result.p_value == pytest.approx(2 * n_at_least / 500, rel=1e-12)
+    assert result.is_replay is is_replay
+    default = dataclasses.replace(
+        DIBA_BUZSAKI_2007, p_count="(k+1)/(n+1)", p_comparison="<"
+    )
+    assert not detect_rank_order_replay(
+        env, trains, (1.0, 1.2), rates, rank_order_method=default, rng=0
+    ).is_replay
+
+
 def test_apply_alpha_compares_as_the_method_does():
     """A p-value equal to the new alpha passes only an inclusive method."""
     methods = [
@@ -139,25 +194,8 @@ def test_apply_alpha_compares_as_the_method_does():
     [
         (lambda: _method(p_count="k / n"), "p_count"),
         (lambda: _method(p_comparison=">"), "p_comparison"),
-        (
-            lambda: ReplayMethod(
-                name="criteria_only",
-                reference="test",
-                score=weighted_correlation,
-                criteria=(),
-                nulls=(),
-                p_count="k/n",
-            ),
-            "needs a test against shuffles|tests nothing",
-        ),
-        (
-            lambda: RankOrderMethod(
-                name="t", reference="test", test="t_distribution", p_count="k/n"
-            ),
-            "needs a test against shuffles",
-        ),
     ],
 )
-def test_unknown_or_unusable_rules_are_refused(build, match):
+def test_unknown_rules_are_refused(build, match):
     with pytest.raises(ValueError, match=match):
         build()

@@ -448,7 +448,7 @@ class TestRecipe:
             env, rates, "sweep", seed=1, empty=(3, 6), speed=900.0
         )
         assert result.is_replay, result.summary()
-        assert result.p_value == pytest.approx(1 / 200)
+        assert result.p_value == 0.0  # k / n: no shuffle scores as high
         # The score is the line score of the posterior with empty rows zeroed.
         zeroed = np.where(counts.sum(axis=1)[:, None] > 0, decoded.posterior, 0.0)
         line = detect_trajectory_radon(
@@ -460,12 +460,12 @@ class TestRecipe:
     def test_calls_random_events_replay_at_alpha(self, place_code):
         """100 random events with 199 shuffles at alpha = 0.01.
 
-        P(p < 0.01) is 1 / 200 for an exact test, so 0 to 3 events are
-        replay. That count has little power: 80% only at a true rate of
-        0.055, 11 times 0.005. The counts at the levels of ``NULL_LEVELS``
-        are two-sided and see less: with 80% power, a rate of 0.220 at the
-        0.1 level (2.3 times 0.095), 0.345 at 0.2 (1.8 times 0.195) and
-        0.665 at 0.5 (1.3 times 0.495).
+        The recipe calls p = k / n <= 0.01 replay, which is P(k <= 1) = 2 /
+        200 for an exact test, so 0 to 4 events are replay. That count has
+        little power: 80% only at a true rate of 0.066, 6.6 times 0.01. The
+        counts at the levels of ``NULL_LEVELS`` are two-sided and see less:
+        with 80% power, a rate of 0.220 at the 0.1 level (2.2 times 0.1),
+        0.355 at 0.2 (1.8 times 0.2) and 0.674 at 0.5 (1.3 times 0.5).
         """
         env, rates = place_code
         results = [
@@ -481,4 +481,6 @@ class TestRecipe:
             # Every event passes the criteria; the minimum leaves a margin
             # of 10%.
             min_eligible=90,
+            p_count=MABOUDI_2018.p_count,
+            p_comparison=MABOUDI_2018.p_comparison,
         )

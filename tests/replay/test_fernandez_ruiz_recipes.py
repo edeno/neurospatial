@@ -152,6 +152,8 @@ def test_regression_line_recipes_call_random_events_replay_at_alpha(place_code):
         n_shuffles=99,
         # Every event passes the criteria; the minimum leaves a margin of 10%.
         min_eligible=135,
+        p_count=method.p_count,
+        p_comparison=method.p_comparison,
     )
 
 
@@ -185,7 +187,8 @@ def test_chang_tests_both_tails_and_keeps_the_trajectory_with_the_smallest_p(
     # A signed correlation: forward sweeps above every shuffle, reverse below.
     assert (rows["score"][kinds == "sweep"] > 0.5).all()
     assert (rows["score"][kinds == "reverse"] < -0.5).all()
-    assert np.allclose(rows["p_value"][kinds != "random"], 2 / 200)
+    # k / n, doubled for the two-sided test: no shuffle is as extreme.
+    assert (rows["p_value"][kinds != "random"] == 0.0).all()
     assert rows["is_replay"][kinds == "random"].sum() <= 1
 
 

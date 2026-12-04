@@ -172,7 +172,7 @@ def test_only_the_chosen_template_is_shuffled(place_code, monkeypatch):
     )
     assert len(tests) == 1
     assert result.template == "all"
-    assert result.p_value == 2 / 501
+    assert result.p_value == 0.0  # k / n: no permutation is as extreme
     assert result.n_shuffles_used == 500
     assert result.z_scores["cell_order"] == pytest.approx(3.887256637203999, rel=1e-9)
 
@@ -351,6 +351,7 @@ def test_template_order_does_not_change_the_shuffles(place_code, name, seed):
     assert run(templates, "forward").score != run(templates, "few").score
     first, second = run(templates), run(reordered)
     assert first.template == second.template
-    assert 1 / 100 < first.p_value < 1.0  # above the floor of 99 shuffles
+    assert first.p_value < 1.0
     assert first.p_value == second.p_value
+    assert dict(first.z_scores) == dict(second.z_scores)
     assert first.score == second.score
