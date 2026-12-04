@@ -447,13 +447,15 @@ def decode_position(
         mixes bins measured by length and by area has no uniform-over-space
         prior and raises ``ValueError``.
 
-        Rates are decoded as given. Only zero and subnormal rates are
-        raised, to the smallest normal number of the rates' dtype (about
-        2.2e-308 Hz for float64 rates, 1.2e-38 Hz for float32), so
-        ``log(0)`` is never taken. Each spike from a neuron whose rate is
-        zero in a bin makes that bin about ``exp(-708)`` times (float32:
-        ``exp(-87)``) less likely than a bin where the neuron fires at 1 Hz,
-        which rules it out in practice.
+        Rates are decoded as given, except that rates below the smallest
+        normal number of the dtype they are decoded in are raised to it:
+        about 2.2e-308 Hz for float64 rates and 1.2e-38 Hz for float32 and
+        float16 rates (float16 rates are decoded in float32). Zero rates
+        are among them, so ``log(0)`` is never taken. Each spike from a
+        neuron whose rate is zero in a bin makes that bin about
+        ``exp(-708)`` times (float32 and float16: ``exp(-87)``) less likely
+        than a bin where the neuron fires at 1 Hz, which rules it out in
+        practice.
     method : {"poisson"}, default="poisson"
         Likelihood model. Only the Poisson model is available.
     times : NDArray[np.float64] | None, default=None
