@@ -13,6 +13,9 @@ the same way, with :class:`DillUnpickler`: each listed class becomes an
 :class:`InertObject` that holds the pickled state and runs none of the
 class's code, and ``dill``'s module and attribute helpers resolve only to
 NumPy's array and scalar reconstructors.
+
+Each function an allow-list resolves is wrapped in :class:`Sealed`, so a
+pickle can call it but cannot change it for later reads.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import io
 import pickle
 import pickletools
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -31,6 +35,7 @@ __all__ = [
     "DillUnpickler",
     "InertObject",
     "InertStandIn",
+    "Sealed",
     "SpikeUnpickler",
     "inert_fields",
     "nelpy_signal",
@@ -66,6 +71,40 @@ def _reconstruct() -> Any:
     except ImportError:  # NumPy 1.x
         multiarray = import_module("numpy.core.multiarray")
     return multiarray._reconstruct
+
+
+class Sealed:
+    """A function a pickle may call but cannot change.
+
+    A pickle's ``BUILD`` sets attributes on whatever object it is given. On a
+    plain function it would change the function for the rest of the process:
+    setting ``_dtype.__defaults__`` to ``(True, True)`` makes every later read
+    refuse its dtypes. Each function an allow-list hands a pickle is wrapped
+    in this class, which refuses ``BUILD`` and has no other attribute to set.
+
+    Parameters
+    ----------
+    function : callable
+        The function to call with the pickle's positional arguments.
+    """
+
+    __slots__ = ("_function",)
+
+    def __init__(self, function: Callable[..., Any]) -> None:
+        self._function = function
+
+    def __call__(self, *args: Any) -> Any:
+        """Call the function with ``args``."""
+        return self._function(*args)
+
+    def __setstate__(self, state: Any) -> None:
+        """Refuse: a pickle may call an allowed function, never change it."""
+        name = getattr(self._function, "__name__", repr(self._function))
+        msg = f"refusing to set {state!r:.60} on {name}"
+        raise pickle.UnpicklingError(msg)
+
+    def __repr__(self) -> str:
+        return f"<sealed {getattr(self._function, '__name__', self._function)}>"
 
 
 # NumPy pickles every array as ``_reconstruct(numpy.ndarray, (0,), b"b")``
@@ -108,10 +147,10 @@ class SpikeUnpickler(pickle.Unpickler):
     """
 
     ALLOWED: ClassVar[dict[tuple[str, str], Any]] = {
-        ("numpy.core.multiarray", "_reconstruct"): _safe_reconstruct,
-        ("numpy._core.multiarray", "_reconstruct"): _safe_reconstruct,
+        ("numpy.core.multiarray", "_reconstruct"): Sealed(_safe_reconstruct),
+        ("numpy._core.multiarray", "_reconstruct"): Sealed(_safe_reconstruct),
         ("numpy", "ndarray"): _NDARRAY,
-        ("numpy", "dtype"): _dtype,
+        ("numpy", "dtype"): Sealed(_dtype),
     }
 
     def find_class(self, module: str, name: str) -> Any:
@@ -251,6 +290,10 @@ def _safe_scalar(dtype: Any, data: Any) -> np.generic:
     return value
 
 
+_SEALED_RECONSTRUCT = Sealed(_safe_reconstruct)
+_SEALED_SCALAR = Sealed(_safe_scalar)
+
+
 class _ModuleName:
     """What ``dill._import_module`` returns here: a module's name, not the module."""
 
@@ -270,9 +313,9 @@ def _get_attr(module: Any, name: Any) -> Any:
     """``dill._get_attr`` for NumPy's ``_reconstruct`` and ``scalar`` only."""
     if isinstance(module, _ModuleName):
         if name == "_reconstruct":
-            return _safe_reconstruct
+            return _SEALED_RECONSTRUCT
         if name == "scalar":
-            return _safe_scalar
+            return _SEALED_SCALAR
     where = module.name if isinstance(module, _ModuleName) else type(module).__name__
     msg = f"refusing dill._get_attr({where}, {name!r})"
     raise pickle.UnpicklingError(msg)
@@ -422,9 +465,9 @@ class DillUnpickler(pickle.Unpickler):
 
     ALLOWED: ClassVar[dict[tuple[str, str], Any]] = {
         ("numpy", "ndarray"): _NDARRAY,
-        ("numpy", "dtype"): _dill_dtype,
-        ("dill.dill", "_import_module"): _import_module,
-        ("dill.dill", "_get_attr"): _get_attr,
+        ("numpy", "dtype"): Sealed(_dill_dtype),
+        ("dill.dill", "_import_module"): Sealed(_import_module),
+        ("dill.dill", "_get_attr"): Sealed(_get_attr),
     }
 
     def __init__(self, file: Any, classes: Any, stand_ins: Any = ()) -> None:

@@ -80,7 +80,7 @@ from numpy.typing import NDArray
 
 from neurospatial.datasets._catalog import SessionEntry
 from neurospatial.datasets._lfp import LFPFile, LFPSource
-from neurospatial.datasets._pickled import SpikeUnpickler, pickle_imports
+from neurospatial.datasets._pickled import Sealed, SpikeUnpickler, pickle_imports
 from neurospatial.datasets._recording import Conversion, Recording
 
 __all__ = [
@@ -430,8 +430,8 @@ class _Python2SpikeUnpickler(SpikeUnpickler):
 
     ALLOWED = {  # noqa: RUF012
         **SpikeUnpickler.ALLOWED,
-        ("_codecs", "encode"): _latin1,
-        ("__builtin__", "bytes"): _bytes,
+        ("_codecs", "encode"): Sealed(_latin1),
+        ("__builtin__", "bytes"): Sealed(_bytes),
     }
 
 

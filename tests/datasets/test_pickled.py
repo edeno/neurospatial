@@ -6,12 +6,14 @@ import gzip
 import io
 import pickle
 
+import numpy as np
 import pytest
 
 from neurospatial.datasets._pickled import (
     DillUnpickler,
     InertObject,
     InertStandIn,
+    SpikeUnpickler,
     pickle_imports,
     read_dill_pickle,
 )
@@ -79,3 +81,55 @@ def test_an_inert_class_the_pickle_calls_keeps_its_arguments():
     assert found.qualified_name == "nelpy.x.Thing"
     assert found.args == (1, 2)
     assert found.state is None
+
+
+def _array_pickle():
+    holder = np.empty((), dtype=object)
+    holder[()] = {0: np.array([0.5, 1.5])}
+    return pickle.dumps(holder, protocol=3)
+
+
+# Each stream applies BUILD to an allow-listed function. Run on a plain
+# function, it would change that function for the rest of the process.
+_BUILD_ON_ALLOWED = {
+    # dtype.__defaults__ = (True, True): every later dtype would be refused
+    "dtype defaults": (
+        SpikeUnpickler,
+        b"\x80\x02cnumpy\ndtype\nN}V__defaults__\n\x88\x88\x86s\x86b.",
+    ),
+    # {"x": 1} written into _reconstruct's __dict__
+    "reconstruct dict": (
+        SpikeUnpickler,
+        b"\x80\x02cnumpy._core.multiarray\n_reconstruct\n}Vx\nK\x01sb.",
+    ),
+    # dill's _get_attr hands out _reconstruct; set its __kwdefaults__
+    "dill reconstruct kwdefaults": (
+        lambda stream: DillUnpickler(stream, ()),
+        b"\x80\x02cdill.dill\n_get_attr\ncdill.dill\n_import_module\n"
+        b"Vnumpy.core.multiarray\n\x85RV_reconstruct\n\x86R"
+        b"N}V__kwdefaults__\n}Vx\nK\x01ss\x86b.",
+    ),
+    "dill dtype defaults": (
+        lambda stream: DillUnpickler(stream, ()),
+        b"\x80\x02cnumpy\ndtype\nN}V__defaults__\n\x88\x88\x86s\x86b.",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_BUILD_ON_ALLOWED))
+def test_a_pickle_cannot_change_an_allowed_function(name):
+    """BUILD on an allow-listed function is refused, and later reads still work."""
+    unpickler, stream = _BUILD_ON_ALLOWED[name]
+    with pytest.raises(pickle.UnpicklingError, match="refusing to set"):
+        unpickler(io.BytesIO(stream)).load()
+    out = SpikeUnpickler(io.BytesIO(_array_pickle())).load()
+    np.testing.assert_array_equal(out[()][0], [0.5, 1.5])
+
+
+def test_a_dill_pickle_with_an_unlisted_dtype_is_refused():
+    """``dtype("c16", False, True)``, as NumPy pickles a complex array's dtype."""
+    stream = b"\x80\x02cnumpy\ndtype\nVc16\n\x89\x88\x87R."
+    with pytest.raises(pickle.UnpicklingError, match=r"refusing dtype 'c16'"):
+        DillUnpickler(io.BytesIO(stream), ()).load()
+    listed = b"\x80\x02cnumpy\ndtype\nVf8\n\x89\x88\x87R."
+    assert DillUnpickler(io.BytesIO(listed), ()).load() == np.dtype("f8")
