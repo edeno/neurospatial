@@ -4392,10 +4392,13 @@ TIROLE_2022 = ReplayMethod(
         "set to zero, against three shuffles; significant when above the 95th "
         "percentile of all three. The paper does not say |r|; the Bendor-lab "
         "code (weighted_correlation.m) returns abs(r).",
-        "The paper normalizes the posterior across both tracks: pass one "
-        "track's share, decode_jointly(...).joint(name), with every track's "
-        "rate maps as encoding_models and template=name, so shuffles are "
-        "decoded jointly too.",
+        "The paper normalizes the posterior across both tracks: pass the "
+        "joint decode, decode_jointly(...), with every track's rate maps as "
+        "encoding_models and template=name, so shuffles are decoded jointly "
+        "too. Each time bin is weighted by the track's probability, as the "
+        "track's share of the posterior weighs it; the weights are scaled so "
+        "the most probable time bin has probability 1, which does not change "
+        "the correlation and keeps them from underflowing to 0.",
         "At least 5 time bins, as the Bendor-lab code scores an event or a "
         "segment (replay_scoring.m). The paper's other candidate rules (100 "
         "to 750 ms, at least 5 active place cells, speed, ripple power) "
@@ -4410,30 +4413,17 @@ TIROLE_2022 = ReplayMethod(
         "0.025) at the same counts.",
         "The Bendor-lab code zeroes the original event's empty time bins in "
         "shuffles that move time bins; here each shuffle zeroes its own.",
-        "A shuffle whose share of the template has no mass in any time bin "
-        "(the template's probability underflowed to 0 throughout) has no "
-        "weighted correlation: it is left out of the null as NaN, visible in "
-        "n_shuffles_used, whereas the Bendor-lab code counts it as not "
-        "exceeding the score.",
-        "Checked against the Bendor-lab code run in Octave on the paper's data "
-        "(neurospatial.datasets tirole_2022; tests/datasets/"
-        "test_tirole_2022_replay.py). The code's decoding differs from "
-        "neurospatial's in three ways that change scores: it raises every rate "
-        "below 10^(log2(N) - log2(400)) Hz to that floor, and each rate raised "
-        "to its spike count too (bayesian_decoding.m); it sets bins the rat "
-        "never crossed to 0 rather than leaving them out; and it zeroes a time "
-        "bin when no spike falls in it inside the event's bounds, while its "
-        "last 20 ms bin can reach past the event's end. Reproducing those gives "
-        "the code's stored scores within 1e-6 for 99.75% of one session's 806 "
-        "(track, event) pairs; neurospatial's decoding gives 72.5% within 0.01 "
-        "(r = 0.967). On the paper's RUN candidates of nine sessions (7,002 "
-        "track-event pairs, whole event or a half), this method on "
-        "neurospatial's decoding finds 89.9% of the code's 1,658 significant "
-        "pairs, and 95.0% of its own 1,568 are the code's; two runs that differ "
-        "only in their shuffles agree on 96.7% to 98.0%. The floors make an "
-        "unlikely bin less unlikely, so the code calls a few more events "
-        "replay: on one session, with the code's floored maps passed in, 96.6% "
-        "of its significant pairs are found against 93.6% without.",
+        "The Bendor-lab code's decoding differs from neurospatial's in three "
+        "ways that change scores: it raises every rate below "
+        "10^(log2(N) - log2(400)) Hz to that floor, and each rate raised to "
+        "its spike count too (bayesian_decoding.m); it sets bins the rat "
+        "never crossed to 0 rather than leaving them out; and it zeroes a "
+        "time bin when no spike falls in it inside the event's bounds, while "
+        "its last 20 ms bin can reach past the event's end. The floors make "
+        "an unlikely bin less unlikely, so the code calls a few more events "
+        "replay. The method's agreement with that code, run in Octave on the "
+        "paper's data, is in the tirole_2022 dataset's WORKED_RESULT and docs "
+        "page.",
         "Measured on simulated events with no sequence (1,000 events of ten "
         "20 ms bins, spikes from a random position in each bin, 30 place "
         "cells on a 200 cm track, weighted correlation, 39 shuffles): each "
@@ -4562,13 +4552,9 @@ PFEIFFER_FOSTER_2013 = ReplayMethod(
         "shorter than 50 ms or longer than 2,000 ms, were excluded. "
         "ripple_detection's pfeiffer_2013 candidate detector applies them; "
         "apply them to candidates from elsewhere before decoding.",
-        "On the one public session (rat 1 day 1, the pfeiffer_2013 dataset), "
-        "this preset agrees with Pfeiffer's 110 significant labels of his 322 "
-        "windows on 65.5% of them (kappa 0.208), against 84.2% for "
-        "PFEIFFER_FOSTER_2015: the labels are most likely the 2015 paper's, "
-        "and the windows are not this paper's population-burst candidates "
-        "(the two candidate steps above are not applied to them). Pinned in "
-        "tests/datasets/test_pfeiffer_2013.py.",
+        "Its agreement with Pfeiffer's own replay labels on the one public "
+        "session is in the pfeiffer_2013 dataset's JUDGING_CHECK and docs "
+        "page.",
     ),
 )
 
@@ -4595,17 +4581,12 @@ PFEIFFER_FOSTER_2015 = ReplayMethod(
         "total distance of 50 cm or more; build that variant with "
         "dataclasses.replace.",
         "No per-event shuffle test.",
-        "Against Pfeiffer's own labels: on the one public session (rat 1 day "
-        "1, the pfeiffer_2013 dataset), this preset agrees with the 110 "
-        "significant of his 322 windows on 84.2% of them (kappa 0.624): 70 "
-        "both, 11 ours only, 40 his only, with place fields smoothed as the "
-        "papers say (counts and occupancy, 4 cm Gaussian, then divided). "
-        "Kappa runs from 0.596 to 0.624 across kernels the papers' words "
-        "allow, and was 0.569 with the rate smoothed instead. 39 of the 40 "
-        "decode to a path shorter than 80 cm; the papers do not say how "
-        "unvisited bins, speed or the kernel's tails and walls were handled "
-        "and published no code, so the cause is not settled. Pinned in "
-        "tests/datasets/test_pfeiffer_2013.py.",
+        "The papers smooth place fields by smoothing counts and occupancy "
+        "with a 4 cm Gaussian, then dividing; they do not say how unvisited "
+        "bins, speed or the kernel's tails and walls were handled, and "
+        "published no code. Its agreement with Pfeiffer's own replay labels "
+        "on the one public session is in the pfeiffer_2013 dataset's "
+        "WORKED_RESULT and docs page.",
     ),
 )
 
@@ -5198,20 +5179,10 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "lines on the posterior for under a third of its time bins dropped; "
         "time bins without spikes set to 0 and the best band mass divided by "
         "the summed probability, so by the time bins with spikes; line "
-        "positions rounded to 2 cm bins. Measured on 150 rest candidates of "
-        "olafsdottir_2016's R2336-2015-11-01, with a port of that code and "
-        "the Methods' shuffle (each map rotated by 1 to n_bins - 1 bins, 100 "
-        "times): the code judges 91 replay and this recipe 93, 88 by both, "
-        "3 by the code alone and 5 by this recipe alone. Of the code's "
-        "choices only the zero padding changes a verdict: with the median "
-        "instead the port calls 3 more of the 150, 3 of the 5 this recipe "
-        "alone calls. A 2 m/s floor, keeping every line, and dividing by "
-        "every time bin (this recipe's empty_time_bins='keep') change none. "
-        "The rest of the disagreement is near p = 0.2, where the two draw "
-        "different shuffles. "
-        "Pinned on 30 of those events by "
-        "test_the_papers_code_against_the_preset "
-        "(tests/datasets/test_olafsdottir_2016.py).",
+        "positions rounded to 2 cm bins. How often a port of that code "
+        "agrees with this recipe on the paper's rest candidates, and which "
+        "of its choices change a verdict, is in the olafsdottir_2016 "
+        "dataset's docs page.",
     ),
 )
 
@@ -5510,14 +5481,8 @@ SHIN_2019 = dataclasses.replace(
         "script. Here (k + 1) / (n + 1): with 1,500 shuffles both k / n < "
         "0.05 and (k + 1) / (n + 1) < 0.05 hold exactly when k <= 74, so the "
         "+1 changes no verdict.",
-        "Measured on Shin et al.'s own data (DANDI 000978, rat JS14, the "
-        "shin_2019 dataset's worked result): of 822 candidate events at the "
-        "reward wells, this recipe calls 212 replay and that script's line "
-        "fit, run on the same joint decodes, 182; 51 are replay only here "
-        "and 21 only there. The differences come from its sampling (10,000 "
-        "samples in all, split by spike count; R² averaged over 500 draws; "
-        "each shuffle drawn once) and from the random draws on each side, "
-        "not from the +1. tests/datasets/test_shin_2019.py pins both counts.",
+        "How often that script's line fit agrees with this recipe on Shin et "
+        "al.'s own data is in the shin_2019 dataset's docs page.",
     ),
 )
 

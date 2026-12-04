@@ -57,6 +57,9 @@
   shuffle test only on the template it chooses (by criteria, active cells and
   |rho|, none of which need a p-value). The result is unchanged, bit for bit;
   with three templates it took about two thirds of the time.
+- The notes of `TIROLE_2022`, `PFEIFFER_FOSTER_2013`, `PFEIFFER_FOSTER_2015`,
+  `OLAFSDOTTIR_2016` and `SHIN_2019` keep the method differences and name the
+  dataset whose worked result and docs page give the measured agreement.
 
 ### Datasets: `olafsdottir_2016` gives awake replay at the corners (Ólafsdóttir et al. 2017)
 

@@ -453,15 +453,17 @@ def test_agreement_matches_a_hand_count():
     }
 
 
-def test_preset_notes_quote_the_pinned_agreement():
-    """The presets' notes give the numbers JUDGING_CHECK pins."""
+def test_preset_notes_point_to_the_pinned_agreement():
+    """The presets' notes name the dataset that pins the agreement, not its numbers."""
     from neurospatial.replay.methods import PFEIFFER_FOSTER_2013, PFEIFFER_FOSTER_2015
 
     presets = pfeiffer_2013.JUDGING_CHECK["presets"]
     for method in (PFEIFFER_FOSTER_2013, PFEIFFER_FOSTER_2015):
         row = presets[method.name]
         notes = " ".join(method.notes)
-        assert f"{row['agreement']:.1%} of them (kappa {row['kappa']})" in notes
+        assert "pfeiffer_2013 dataset" in notes
+        assert f"{row['agreement']:.1%}" not in notes
+        assert "tests/datasets" not in notes
 
 
 @pytest.fixture(scope="module")
