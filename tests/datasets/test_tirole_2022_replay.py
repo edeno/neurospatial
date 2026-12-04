@@ -762,6 +762,10 @@ def test_detection_agrees_with_the_authors_candidates_both_ways():
     stored z-score is just below. Of the 8 authors' events missed, 5 have
     ripple power of 3.00 to 3.02 SD, 1 a multi-unit peak of 3.00 SD and 2
     exactly 5 active place cells.
+
+    Compares the committed tables (``ours.npz``, ``authors_octave.npz``); it
+    runs no detection or decoding. ``test_detection_on_the_default_session_is_the_committed_one``
+    recomputes part of ``ours.npz`` from the data.
     """
     for speed, expected in DETECTION.items():
         table = detection_agreement(speed)
@@ -783,6 +787,10 @@ def test_judging_agrees_with_the_authors_within_shuffle_noise():
     the spikes inside the event's bounds. After one track is chosen per event,
     the code's rule ported, 1,296 of the authors' 1,409 significant events are
     ours (92.0%) and 94.2% of our 1,376 are theirs.
+
+    Compares the committed tables (``ours.npz``, ``authors_octave.npz``); it
+    runs no detection or decoding. ``test_judging_on_the_default_session_is_the_committed_one``
+    recomputes part of ``ours.npz`` from the data.
     """
     theirs, mine = judged_pairs()
     assert (
@@ -838,6 +846,10 @@ def test_reexposure_option_changes_the_four_track_session_only():
     Under [] an event significant on track 1 and on its re-exposure needs a 60%
     share to keep either; under 2 it can count for both. Rat 2 session 1 is the
     only session with re-exposures; the code cannot apply option 2 to two tracks.
+
+    Compares the committed tables (``ours.npz``, ``authors_octave.npz``); it
+    runs no detection or decoding. ``test_judging_on_the_default_session_is_the_committed_one``
+    recomputes part of ``ours.npz`` from the data.
     """
     for option, expected in REEXPOSURE_COUNTS.items():
         final, _ = ours_chosen("rat2_session1", option)
@@ -848,7 +860,12 @@ def test_reexposure_option_changes_the_four_track_session_only():
 
 
 def test_the_codes_floor_changes_few_verdicts_on_the_default_session():
-    """The default session judged on the package's maps and on the code's floored maps."""
+    """The default session judged on the package's maps and on the code's floored maps.
+
+    Compares the committed tables (``ours.npz``, ``authors_octave.npz``); it
+    runs no detection or decoding. ``test_judging_on_the_default_session_is_the_committed_one``
+    recomputes part of ``ours.npz`` from the data.
+    """
     ref = authors()
     events = ours()[f"{DEFAULT}/judged_events"]
     theirs = (
