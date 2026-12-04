@@ -288,6 +288,8 @@ class InertObject:
     """
 
     qualified_name: ClassVar[str] = ""
+    args: tuple[Any, ...]
+    state: Any
 
     def __new__(cls, *args: Any) -> InertObject:
         """An empty instance holding ``args``."""
