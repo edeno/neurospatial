@@ -94,7 +94,6 @@ Analysis choices (``params``):
 
 from __future__ import annotations
 
-import functools
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -589,7 +588,7 @@ def _lfp_source(entry: SessionEntry, folder: Path) -> LFPSource:
             f"{_README}: 'timestamps (in seconds) of each point in CSCraw'; the "
             "1 kHz rate is the file's SR",
         ),
-        reader=functools.partial(read_lfp),
+        reader=read_lfp,
         ripple_channels=("best_ripple",),
         cache=folder.parents[1],
     )
@@ -691,12 +690,13 @@ def load_session(
         )
         raise ValueError(msg)
     order = np.argsort(ids, kind="stable")
+    sorted_ids, sorted_spikes = ids[order], spikes[order]
     bounds = (
-        np.searchsorted(ids[order], conversion[:, 0], side="left"),
-        np.searchsorted(ids[order], conversion[:, 0], side="right"),
+        np.searchsorted(sorted_ids, conversion[:, 0], side="left"),
+        np.searchsorted(sorted_ids, conversion[:, 0], side="right"),
     )
     spike_times = tuple(
-        np.sort(spikes[order][a:b]) for a, b in zip(*bounds, strict=True)
+        np.sort(sorted_spikes[a:b]) for a, b in zip(*bounds, strict=True)
     )
     units = pd.DataFrame(
         {
