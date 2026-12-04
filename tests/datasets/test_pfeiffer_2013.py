@@ -11,11 +11,16 @@ from __future__ import annotations
 import gzip
 import io
 import pickle
-import sys
-import types
 
 import numpy as np
 import pytest
+from dataset_helpers import (
+    DillAttribute,
+    DillModule,
+    dumps_as_dill,
+    meets,
+    nelpy_object,
+)
 
 from neurospatial.datasets import load, pfeiffer_2013
 from neurospatial.datasets._catalog import _read
@@ -31,83 +36,6 @@ from neurospatial.datasets._pickled import (
 SESSION = "rat1_day1"
 
 
-class _Attribute:
-    """What dill pickles NumPy's ``multiarray.<name>`` as: ``_get_attr(module, name)``."""
-
-    def __init__(self, module, name):
-        self.module, self.name = module, name
-
-    def __call__(self, *args):  # pragma: no cover - a reduce callable, never called
-        raise AssertionError
-
-
-class _Module:
-    """What dill pickles a module as: ``_import_module(name)``."""
-
-    def __init__(self, name):
-        self.name = name
-
-
-@pytest.fixture
-def nelpy_and_dill(monkeypatch):
-    """Stand-in ``nelpy`` classes and ``dill`` helpers, importable by pickle while dumping."""
-    classes = {}
-    for qualified in sorted(pfeiffer_2013.NELPY_CLASSES):
-        module_name, name = qualified.rsplit(".", 1)
-        parts = module_name.split(".")
-        for depth in range(1, len(parts) + 1):
-            prefix = ".".join(parts[:depth])
-            if prefix not in sys.modules:
-                monkeypatch.setitem(sys.modules, prefix, types.ModuleType(prefix))
-        cls = type(name, (), {"__module__": module_name, "__qualname__": name})
-        setattr(sys.modules[module_name], name, cls)
-        classes[name] = cls
-    dill = types.ModuleType("dill.dill")
-
-    def _import_module(name):  # pragma: no cover - only pickled, never called
-        raise AssertionError
-
-    def _get_attr(module, name):  # pragma: no cover - only pickled, never called
-        raise AssertionError
-
-    for function in (_import_module, _get_attr):
-        function.__module__ = "dill.dill"
-        function.__qualname__ = function.__name__
-        setattr(dill, function.__name__, function)
-    monkeypatch.setitem(sys.modules, "dill", types.ModuleType("dill"))
-    monkeypatch.setitem(sys.modules, "dill.dill", dill)
-    return classes, dill
-
-
-def _dumps(obj, dill):
-    """Pickle ``obj`` as dill does: NumPy's reconstructors through ``_get_attr``."""
-    multiarray = _Module("numpy.core.multiarray")
-
-    class DillLike(pickle.Pickler):
-        def reducer_override(self, value):
-            if isinstance(value, _Module):
-                return dill._import_module, (value.name,)
-            if isinstance(value, _Attribute):
-                return dill._get_attr, (value.module, value.name)
-            if isinstance(value, np.ndarray):
-                _, args, state = value.__reduce__()
-                return _Attribute(multiarray, "_reconstruct"), args, state
-            if isinstance(value, np.generic):
-                _, args = value.__reduce__()
-                return _Attribute(multiarray, "scalar"), args
-            return NotImplemented
-
-    stream = io.BytesIO()
-    DillLike(stream, protocol=3).dump(obj)
-    return stream.getvalue()
-
-
-def _nelpy(cls, **state):
-    obj = cls.__new__(cls)
-    obj.__dict__.update(state)
-    return obj
-
-
 def _session_object(classes, *, n_units=4, significant=(0, 2)):
     """A ResultsContainer holding one Rat1/Day1 session, as openfield.nel does."""
     rng = np.random.default_rng(0)
@@ -119,31 +47,31 @@ def _session_object(classes, *, n_units=4, significant=(0, 2)):
         trains[unit] = np.sort(rng.uniform(times[0], times[-1], 50 + unit))
     windows = np.array([[150.0, 150.2], [200.0, 200.1], [250.0, 250.3]])
     epochs = classes["EpochArray"]
-    st = _nelpy(
+    st = nelpy_object(
         classes["SpikeTrainArray"],
         _unit_ids=list(range(1, n_units + 1)),
         _unit_labels=[str(unit) for unit in range(1, n_units + 1)],
         _time=trains,
         _fs=30000,
-        _support=_nelpy(epochs, _time=np.array([[times[0], times[-1]]])),
+        _support=nelpy_object(epochs, _time=np.array([[times[0], times[-1]]])),
     )
-    st.iloc = _nelpy(classes["ItemGetter_iloc"], obj=st)
-    pos = _nelpy(
+    st.iloc = nelpy_object(classes["ItemGetter_iloc"], obj=st)
+    pos = nelpy_object(
         classes["AnalogSignalArray"],
         _time=times,
         _ydata=xy,
         _fs=np.float64(50.0),
-        _support=_nelpy(epochs, _time=np.array([[times[0], times[-1]]])),
+        _support=nelpy_object(epochs, _time=np.array([[times[0], times[-1]]])),
     )
     day = {
         "st": st,
         "pos": pos,
         "ExcitatoryNeuronIDs": np.arange(1, n_units, dtype=np.uint8),
         "InhibitoryNeuronIDs": np.array([n_units], dtype=np.uint8),
-        "BradRippleStartEndTimes": _nelpy(epochs, _time=windows),
+        "BradRippleStartEndTimes": nelpy_object(epochs, _time=windows),
         "BradSignificantRippleIDs": np.array(significant, dtype=np.uint16),
     }
-    return _nelpy(
+    return nelpy_object(
         classes["ResultsContainer"],
         ratdays=[("Rat1", "Day1")],
         data={"Rat1": {"Day1": day}},
@@ -155,7 +83,7 @@ def _session_object(classes, *, n_units=4, significant=(0, 2)):
 def _write(path, obj, dill):
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wb") as stream:
-        stream.write(_dumps(obj, dill))
+        stream.write(dumps_as_dill(obj, dill))
     return path
 
 
@@ -353,21 +281,21 @@ def test_a_module_reached_through_dill_is_refused(tmp_path, nelpy_and_dill):
 
     class DillLike(pickle.Pickler):
         def reducer_override(self, value):
-            if isinstance(value, _Module):
+            if isinstance(value, DillModule):
                 return dill._import_module, (value.name,)
-            if isinstance(value, _Attribute):
+            if isinstance(value, DillAttribute):
                 return dill._get_attr, (value.module, value.name)
             return NotImplemented
 
     stream = io.BytesIO()
-    DillLike(stream, protocol=3).dump({"x": _Attribute(_Module("os"), "system")})
+    DillLike(stream, protocol=3).dump({"x": DillAttribute(DillModule("os"), "system")})
     blob = stream.getvalue()
     assert pickle_imports(blob) == {"dill.dill._get_attr", "dill.dill._import_module"}
     with pytest.raises(pickle.UnpicklingError, match=r"_import_module\('os'\)"):
         DillUnpickler(io.BytesIO(blob), ()).load()
     stream = io.BytesIO()
     DillLike(stream, protocol=3).dump(
-        {"x": _Attribute(_Module("numpy.core.multiarray"), "frombuffer")}
+        {"x": DillAttribute(DillModule("numpy.core.multiarray"), "frombuffer")}
     )
     with pytest.raises(pickle.UnpicklingError, match="'frombuffer'"):
         DillUnpickler(io.BytesIO(stream.getvalue()), ()).load()
@@ -383,7 +311,7 @@ def test_a_class_outside_the_list_is_refused(written):
 def test_an_object_scalar_is_refused(nelpy_and_dill):
     """``scalar`` reads raw bytes only into a numeric dtype."""
     _, dill = nelpy_and_dill
-    blob = _dumps({"x": np.float64(1.5)}, dill)
+    blob = dumps_as_dill({"x": np.float64(1.5)}, dill)
     assert DillUnpickler(io.BytesIO(blob), ()).load() == {"x": 1.5}
     forged = blob.replace(b"f8", b"O8")
     with pytest.raises(pickle.UnpicklingError, match="refusing scalar"):
@@ -407,13 +335,6 @@ def test_loads_default_session(session_entry, assert_default_session):
     np.testing.assert_allclose(span, [198.6, 191.6], atol=0.05)
     # Every sample lies in the declared arena.
     assert np.all(rec.env.bin_at(rec.positions) >= 0)
-
-
-def _overlapped(rows, others):
-    """Whether each row's open span shares time with any of ``others``."""
-    return np.array(
-        [np.any((others[:, 0] < stop) & (others[:, 1] > start)) for start, stop in rows]
-    )
 
 
 def _agreement(verdicts, labels):
@@ -499,10 +420,10 @@ def test_population_detector_against_his_windows(detected):
     his = rec.events["ripples"]
     significant = rec.params["significant"]
     assert len(ours) == record["detected"]
-    assert (int(_overlapped(his, ours).sum()), len(his)) == record["his_overlapped"]
-    assert (int(_overlapped(ours, his).sum()), len(ours)) == record["ours_overlapped"]
+    assert (int(meets(his, ours).sum()), len(his)) == record["his_overlapped"]
+    assert (int(meets(ours, his).sum()), len(ours)) == record["ours_overlapped"]
     assert (
-        int(_overlapped(his[significant], ours).sum()),
+        int(meets(his[significant], ours).sum()),
         int(significant.sum()),
     ) == record["significant_overlapped"]
     assert rec.lfp is None
@@ -526,7 +447,7 @@ def test_his_missed_windows_are_not_population_bursts(detected):
     smoothed = gaussian_filter1d(histogram.astype(np.float64), 10.0)
     stopped = speed < pfeiffer_2013.MIN_SPEED
     z = (smoothed - smoothed[stopped].mean()) / smoothed[stopped].std()
-    missed = rec.events["ripples"][~_overlapped(rec.events["ripples"], ours)]
+    missed = rec.events["ripples"][~meets(rec.events["ripples"], ours)]
     peaks, fastest = [], []
     for start, stop in missed:
         first, last = np.searchsorted(grid, [start, stop])

@@ -15,10 +15,12 @@ import sys
 import numpy as np
 import pandas as pd
 import pytest
+from dataset_helpers import install_nelpy_and_dill
 
 from neurospatial.behavior import heading_from_velocity
 from neurospatial.datasets import Provenance, Recording
 from neurospatial.datasets._checks import Stated
+from neurospatial.datasets._pickled import NELPY_CLASSES
 from neurospatial.simulation import open_field_session, tmaze_alternation_session
 
 
@@ -255,3 +257,13 @@ def assert_default_session():
         assert rec.provenance.sha256 == entry.sha256
 
     return check
+
+
+@pytest.fixture
+def nelpy_and_dill(monkeypatch):
+    """Stand-in ``nelpy`` classes and ``dill`` helpers, importable by pickle while dumping.
+
+    The classes are those of Maboudi et al.'s pickles, ``_pickled.NELPY_CLASSES``.
+    Returns ``(classes, dill)`` as ``install_nelpy_and_dill`` does.
+    """
+    return install_nelpy_and_dill(monkeypatch, NELPY_CLASSES)

@@ -242,16 +242,13 @@ class SessionEntry:
         """The bytes a download of the session fetches: its members, or the file.
 
         Members of a CRCNS ``.tar.gz`` are read from the archive's start, so
-        fetching them reads up to the whole archive, ``size_bytes``.
+        fetching them reads up to the whole archive, ``size_bytes``
+        (:func:`~neurospatial.datasets._fetch.archive_bytes`).
         """
-        from neurospatial.datasets._fetch import crcns_path
+        from neurospatial.datasets._fetch import archive_bytes
 
         if self.members:
-            own = sum(member.size_bytes for member in self.members if member.url)
-            archived = sum(m.size_bytes for m in self.members if m.url is None)
-            if self.url is not None and crcns_path(self.url) is not None:
-                archived = self.size_bytes if archived else 0
-            return own + archived
+            return archive_bytes(self.url, self.size_bytes, self.members)
         return self.size_bytes
 
     def provenance(self, source: str | os.PathLike[str]) -> Provenance:
@@ -428,9 +425,9 @@ def _entry(
     row: dict[str, Any],
     paper: str,
     *,
-    stream_only: str = "",
-    stated: dict[str, Any] | None = None,
-    registry_name: str = "",
+    stream_only: str,
+    stated: dict[str, Any],
+    registry_name: str,
 ) -> SessionEntry:
     """One session row, with its download location and checksums checked.
 
@@ -501,7 +498,7 @@ def _entry(
         lfp_files=lfp_files,
         stream_only=stream_only,
         own_stated=(
-            _stated({**(stated or {}), **row["stated"]}, registry_name)
+            _stated({**stated, **row["stated"]}, registry_name)
             if "stated" in row
             else None
         ),

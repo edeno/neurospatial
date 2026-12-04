@@ -7,9 +7,11 @@ import hashlib
 
 import numpy as np
 import pytest
+from dataset_helpers import axona_file, axona_spike
 
+from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets import olafsdottir_2016
-from neurospatial.datasets._axona import DATA_END, microvolts_per_unit
+from neurospatial.datasets._axona import microvolts_per_unit
 from neurospatial.datasets._catalog import Member, sessions
 from neurospatial.datasets._checks import run_checks
 from neurospatial.datasets._lfp import LFPFile
@@ -28,11 +30,6 @@ def _z_nodes() -> np.ndarray:
         [[np.cos(ANGLE), -np.sin(ANGLE)], [np.sin(ANGLE), np.cos(ANGLE)]]
     )
     return local @ rotation.T + np.array([60.0, 30.0])
-
-
-def _file(*lines: str, data: bytes) -> bytes:
-    head = "".join(f"{line}\r\n" for line in lines).encode("latin-1")
-    return head + b"data_start" + data + DATA_END
 
 
 def _common(stem: str, start: str, duration: int) -> tuple[str, ...]:
@@ -60,7 +57,7 @@ def _write_pos(path, start: str, duration: int, pixels: np.ndarray) -> None:
         for k, row in enumerate(words)
     )
     path.write_bytes(
-        _file(
+        axona_file(
             *_common(path.stem, start, duration),
             "timebase 50 hz",
             "bytes_per_timestamp 4",
@@ -76,14 +73,11 @@ def _write_pos(path, start: str, duration: int, pixels: np.ndarray) -> None:
 
 def _write_tetrode(path, start: str, duration: int, stamps, waves) -> None:
     data = b"".join(
-        b"".join(
-            int(stamp).to_bytes(4, "big", signed=True) + wave[k].astype("i1").tobytes()
-            for k in range(4)
-        )
+        axona_spike(wave, (stamp,) * 4)
         for stamp, wave in zip(stamps, waves, strict=True)
     )
     path.write_bytes(
-        _file(
+        axona_file(
             *_common(path.stem, start, duration),
             "num_chans 4",
             "timebase 96000 hz",
@@ -109,7 +103,7 @@ def _write_cut(path, trial: str, clusters) -> None:
 
 def _write_egf(path, start: str, duration: int, values: np.ndarray) -> None:
     path.write_bytes(
-        _file(
+        axona_file(
             *_common(path.stem, start, duration),
             "num_chans 1",
             "sample_rate 4800 Hz",
@@ -535,14 +529,6 @@ def _rate_maps(rec, unit_ids, min_speed=None):
     }
 
 
-def _longest_run(above):
-    best = run = 0
-    for flag in above:
-        run = run + 1 if flag else 0
-        best = max(best, run)
-    return best
-
-
 def _place_cells(rec, min_speed=None, min_field=20.0):
     """CA1 units with a field of ``min_field`` cm or more above their mean rate, peak above 1 Hz.
 
@@ -566,7 +552,10 @@ def _place_cells(rec, min_speed=None, min_field=20.0):
         for result in maps.values():
             rate = np.asarray(result.firing_rates[k])[order]
             above = np.nan_to_num(rate, nan=-np.inf) > mean[k]
-            if np.nanmax(rate) > 1.0 and _longest_run(above) >= min_bins:
+            if (
+                np.nanmax(rate) > 1.0
+                and np.diff(run_sample_bounds(above), axis=1).max(initial=0) >= min_bins
+            ):
                 place.append(unit)
                 break
     return ca1, place
@@ -1357,28 +1346,6 @@ PRE_REGISTERED_TRAJECTORY_2017 = {
     "engaged": (19, 24, 63),
     "disengaged": (78, 94, 262),
 }
-#: Pooled over the days, per section: (congruent, events, chance, share of
-#: resamples above chance), and the share of resampled differences above 0.
-#: Decoded jointly (the comparison with the paper), each direction normalized
-#: apart (the decode fixed before the run), and that decode as first run.
-MEASURED_CONGRUENCE_JOINT_2017 = {
-    "engaged": (165, 273, 0.4894, 1.0),
-    "disengaged": (578, 963, 0.513, 1.0),
-    "difference": 0.5533,
-}
-MEASURED_CONGRUENCE_SEPARATE_2017 = {
-    "engaged": (111, 273, 0.4991, 0.0006),
-    "disengaged": (509, 963, 0.4814, 0.9979),
-    "difference": 0.0001,
-}
-PRE_REGISTERED_CONGRUENCE_2017 = {
-    "engaged": (122, 282, 0.5045, 0.0085),
-    "disengaged": (519, 994, 0.4818, 0.9934),
-    "difference": 0.0047,
-}
-#: On the default day's runs: (bins naming the running direction, bins with
-#: spikes), each direction normalized apart and both decoded jointly.
-DIRECTION_READ_2017 = ((1333, 2561), (1977, 2561))
 #: Pooled over the days, per analysis: candidates as detected, and with a
 #: sample of unknown speed counted as slow.
 MEASURED_UNKNOWN_SPEED_2017 = {"arm": (1236, 2213), "trajectory": (372, 613)}
@@ -1497,9 +1464,8 @@ def test_2017_congruence_decoded_jointly(days_2017):
     six arms' summed probabilities compare as the Methods compare them.
     """
     measured = _congruence(days_2017, "arm_joint")
-    assert measured == MEASURED_CONGRUENCE_JOINT_2017
     record = olafsdottir_2016.AWAKE_CONTENT
-    assert record["decoded_jointly"] == _as_record(measured)
+    assert _as_record(measured) == record["decoded_jointly"]
     met = measured["engaged"][3] > 0.975 and measured["difference"] > 0.975
     assert met is record["met"]
 
@@ -1512,11 +1478,9 @@ def test_2017_congruence_pre_registered_separately_normalized(days_2017):
     """
     record = olafsdottir_2016.AWAKE_CONTENT
     measured = _congruence(days_2017, "arm_separate")
-    assert measured == MEASURED_CONGRUENCE_SEPARATE_2017
-    assert record["pre_registered_separately_normalized"] == _as_record(measured)
+    assert _as_record(measured) == record["pre_registered_separately_normalized"]
     first = _congruence(_pre_registered(days_2017), "arm_separate")
-    assert first == PRE_REGISTERED_CONGRUENCE_2017
-    assert record["pre_registered_run"] == _as_record(first)
+    assert _as_record(first) == record["pre_registered_run"]
 
 
 @pytest.mark.realdata
@@ -1556,6 +1520,5 @@ def test_separate_decodes_cannot_tell_the_running_direction(rec):
     maps = _rate_maps(rec, cells, RUN_SPEED_2017)
     separate = _direction_read_while_running(rec, cells, maps, jointly=False)
     joint = _direction_read_while_running(rec, cells, maps, jointly=True)
-    assert (separate, joint) == DIRECTION_READ_2017
     recorded = olafsdottir_2016.AWAKE_CONTENT["direction_while_running"]
-    assert (recorded["separately"], recorded["jointly"]) == DIRECTION_READ_2017
+    assert (separate, joint) == (recorded["separately"], recorded["jointly"])

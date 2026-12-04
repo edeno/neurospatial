@@ -11,14 +11,11 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-import io
-import pickle
-import sys
-import types
 import zipfile
 
 import numpy as np
 import pytest
+from dataset_helpers import dumps_as_dill, nelpy_object
 from test_neuroscope import write_session
 
 from neurospatial.datasets import diba_2007, load
@@ -216,94 +213,16 @@ def test_laps_run_from_one_platform_to_the_other():
 # ---- a fig1.nel in Maboudi et al.'s layout --------------------------------
 
 
-class _Attribute:
-    """What dill pickles NumPy's ``multiarray.<name>`` as: ``_get_attr(module, name)``."""
-
-    def __init__(self, module, name):
-        self.module, self.name = module, name
-
-    def __call__(self, *args):  # pragma: no cover - a reduce callable, never called
-        raise AssertionError
-
-
-class _Module:
-    def __init__(self, name):
-        self.name = name
-
-
-@pytest.fixture
-def nelpy_classes(monkeypatch):
-    """Stand-in nelpy classes, importable by pickle while dumping."""
-    classes = {}
-    for qualified in (
-        "nelpy.auxiliary._results.ResultsContainer",
-        "nelpy.core._analogsignalarray.AnalogSignalArray",
-        "nelpy.core._epocharray.EpochArray",
-    ):
-        module_name, name = qualified.rsplit(".", 1)
-        parts = module_name.split(".")
-        for depth in range(1, len(parts) + 1):
-            prefix = ".".join(parts[:depth])
-            if prefix not in sys.modules:
-                monkeypatch.setitem(sys.modules, prefix, types.ModuleType(prefix))
-        cls = type(name, (), {"__module__": module_name, "__qualname__": name})
-        setattr(sys.modules[module_name], name, cls)
-        classes[name] = cls
-    dill = types.ModuleType("dill.dill")
-
-    def _import_module(name):  # pragma: no cover - only pickled
-        raise AssertionError
-
-    def _get_attr(module, name):  # pragma: no cover - only pickled
-        raise AssertionError
-
-    for function in (_import_module, _get_attr):
-        function.__module__ = "dill.dill"
-        function.__qualname__ = function.__name__
-        setattr(dill, function.__name__, function)
-    monkeypatch.setitem(sys.modules, "dill", types.ModuleType("dill"))
-    monkeypatch.setitem(sys.modules, "dill.dill", dill)
-    return classes, dill
-
-
-def _dumps(obj, dill):
-    multiarray = _Module("numpy.core.multiarray")
-
-    class DillLike(pickle.Pickler):
-        def reducer_override(self, value):
-            if isinstance(value, _Module):
-                return dill._import_module, (value.name,)
-            if isinstance(value, _Attribute):
-                return dill._get_attr, (value.module, value.name)
-            if isinstance(value, np.ndarray):
-                _, args, state = value.__reduce__()
-                return _Attribute(multiarray, "_reconstruct"), args, state
-            if isinstance(value, np.generic):
-                _, args = value.__reduce__()
-                return _Attribute(multiarray, "scalar"), args
-            return NotImplemented
-
-    stream = io.BytesIO()
-    DillLike(stream, protocol=3).dump(obj)
-    return stream.getvalue()
-
-
-def _nelpy(cls, **state):
-    obj = cls.__new__(cls)
-    obj.__dict__.update(state)
-    return obj
-
-
 def _fig1(classes, times, xy, support):
     epochs = classes["EpochArray"]
-    pos2d = _nelpy(
+    pos2d = nelpy_object(
         classes["AnalogSignalArray"],
         _time=times,
         _ydata=xy,
         _fs=np.float64(60.0),
-        _support=_nelpy(epochs, _time=support),
+        _support=nelpy_object(epochs, _time=support),
     )
-    return _nelpy(
+    return nelpy_object(
         classes["ResultsContainer"],
         exp_data={"16-40-19": {"pos2d": pos2d}},
         aux_data={},
@@ -311,9 +230,9 @@ def _fig1(classes, times, xy, support):
     )
 
 
-def test_positions_come_from_the_sample_file_in_two_segments(tmp_path, nelpy_classes):
+def test_positions_come_from_the_sample_file_in_two_segments(tmp_path, nelpy_and_dill):
     """A rat shuttling on a 200 cm track, then on a 140 cm one, at 60 Hz."""
-    classes, dill = nelpy_classes
+    classes, dill = nelpy_and_dill
     session = diba_2007.POSITION_SESSION
     folder = tmp_path / "diba_2007" / session
     eeg = np.zeros((N_LFP, N_CHANNELS), dtype="<i2")
@@ -334,7 +253,9 @@ def test_positions_come_from_the_sample_file_in_two_segments(tmp_path, nelpy_cla
     times = np.concatenate([long_t, short_t])
     support = np.array([[0.0, long_t[-1]], [660.0, short_t[-1]]])
     with gzip.open(folder / "fig1.nel", "wb") as stream:
-        stream.write(_dumps(_fig1(classes, times, np.vstack([x, y]), support), dill))
+        stream.write(
+            dumps_as_dill(_fig1(classes, times, np.vstack([x, y]), support), dill)
+        )
     payload = (folder / f"{session}.eeg").read_bytes()
     registry = _registry(session, len(payload), hashlib.sha256(payload).hexdigest())
     rec = diba_2007.load_session(_read(registry, "diba_2007.json")[0], folder)
@@ -349,13 +270,13 @@ def test_positions_come_from_the_sample_file_in_two_segments(tmp_path, nelpy_cla
     assert rec.env_kind == "inferred"
 
 
-def test_a_position_file_of_another_session_is_refused(tmp_path, nelpy_classes):
-    classes, dill = nelpy_classes
+def test_a_position_file_of_another_session_is_refused(tmp_path, nelpy_and_dill):
+    classes, dill = nelpy_and_dill
     obj = _fig1(classes, np.arange(3.0), np.zeros((2, 3)), np.array([[0.0, 2.0]]))
     obj.exp_data = {"11-26-53": obj.exp_data["16-40-19"]}
     path = tmp_path / "fig1.nel"
     with gzip.open(path, "wb") as stream:
-        stream.write(_dumps(obj, dill))
+        stream.write(dumps_as_dill(obj, dill))
     with pytest.raises(ValueError, match="expected one session '16-40-19'"):
         diba_2007._position_file(path)
 
@@ -364,8 +285,7 @@ def test_a_position_file_of_another_session_is_refused(tmp_path, nelpy_classes):
 
 
 @pytest.mark.realdata
-def test_default_session():
-    rec = load("diba_2007")
+def test_default_session(rec):
     assert rec.session == diba_2007.POSITION_SESSION
     assert rec.verified
     assert len(rec.units) == 87
@@ -416,13 +336,12 @@ def test_every_session_loads_on_its_own_lfp_clock():
 
 
 @pytest.mark.realdata
-def test_position_file_spikes_are_hc3_spikes():
+def test_position_file_spikes_are_hc3_spikes(rec):
     """The conversion's evidence: Diba's sorting's spikes are hc-3's detected spikes."""
     from neurospatial.datasets._fetch import cache_root
     from neurospatial.datasets._neuroscope import read_res_clu
     from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
 
-    load("diba_2007")
     folder = cache_root() / "diba_2007" / diba_2007.POSITION_SESSION
     root = inert_fields(
         read_dill_pickle(
@@ -456,8 +375,7 @@ def test_position_file_spikes_are_hc3_spikes():
 
 
 @pytest.mark.realdata
-def test_lfp_fetches_one_channel_in_microvolts():
-    rec = load("diba_2007")
+def test_lfp_fetches_one_channel_in_microvolts(rec):
     samples, times = rec.lfp.fetch(("ch72",))
     assert samples.shape == (len(times), 1)
     assert times[-1] == pytest.approx(
@@ -468,8 +386,22 @@ def test_lfp_fetches_one_channel_in_microvolts():
 
 
 @pytest.fixture(scope="module")
-def replay():
-    """The worked result's pipeline on hc-3's units and on Diba's sorting (about 30 s)."""
+def rec():
+    """The default session, loaded once for the module's real-data tests."""
+    return load("diba_2007")
+
+
+@pytest.fixture(scope="module")
+def both_rules(rec):
+    """The pipeline on hc-3's units under both assignments, in one pass."""
+    import diba_2007_replay as pipeline
+
+    return pipeline.run_both(rec)
+
+
+@pytest.fixture(scope="module")
+def replay(rec, both_rules):
+    """The worked result's pipeline on hc-3's units and on Diba's sorting."""
     import dataclasses
 
     import diba_2007_replay as pipeline
@@ -478,8 +410,7 @@ def replay():
     from neurospatial.datasets._fetch import cache_root
     from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
 
-    rec = load("diba_2007")
-    hc3 = pipeline.run(rec)
+    hc3 = both_rules["paper"]
     path = cache_root() / "diba_2007" / diba_2007.POSITION_SESSION / "fig1.nel"
     root = inert_fields(
         read_dill_pickle(path, diba_2007.NELPY_CLASSES, diba_2007.STAND_INS)
@@ -498,11 +429,9 @@ def replay():
 
 
 @pytest.fixture(scope="module")
-def first_run():
-    """The pipeline with the assignment fixed before the run (about 10 s)."""
-    import diba_2007_replay as pipeline
-
-    return pipeline.run(load("diba_2007"), significant_first=True)
+def first_run(both_rules):
+    """The pipeline with the assignment fixed before the run."""
+    return both_rules["significant_first"]
 
 
 def _counts(pipeline, events, segment):

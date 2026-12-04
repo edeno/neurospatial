@@ -77,7 +77,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._intervals import times_in_intervals
 from neurospatial.datasets._lfp import LFPSource
+from neurospatial.datasets._params import alternate_within
 from neurospatial.datasets._recording import (
     Conversion,
     Recording,
@@ -85,7 +87,12 @@ from neurospatial.datasets._recording import (
     nwb_unit_table,
     tracked_mask,
 )
-from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
+from neurospatial.datasets._tracks import (
+    fit_graph_nodes,
+    nearest_segment,
+    placement_tolerance,
+    track_graph,
+)
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -306,12 +313,6 @@ RECORDING_GAP = 60.0
 #: Yang et al. 2024's inclusion: "more than 150 cells and >20 trials".
 YANG_MIN_CELLS = 150
 YANG_MIN_TRIALS = 20
-#: How far a fitted node may be pulled by one sample, cm; samples per fit; points
-#: along each edge; and the seed of the sample subset.
-_FIT_CAP = 10.0
-_FIT_SAMPLES = 6000
-_EDGE_POINTS = 25
-_FIT_SEED = 0
 #: The share of samples the placement tolerance holds.
 _TOLERANCE_QUANTILE = 0.99
 
@@ -437,7 +438,7 @@ def load_session(
     if not len(alternation):
         alternation = runs[:1]
     first = alternation[:1]
-    in_first = _within(times, first)
+    in_first = times_in_intervals(first, times)
     env, placement = _declared_figure_eight(
         positions[in_first & tracked_mask(positions)], entry.session
     )
@@ -449,7 +450,7 @@ def load_session(
         dtype=str
     )
     first_rows = (trial_rows[:, 0] >= first[0, 0]) & (trial_rows[:, 1] <= first[0, 1])
-    train = _alternate_within(arms[first_rows])
+    train = alternate_within(arms[first_rows])
     kept = trial_rows[first_rows]
 
     zero = states["start_time"] >= states["stop_time"]
@@ -688,25 +689,6 @@ def _recording_stop(spike_times: Any, states: Any) -> float:
     return max(last, float(states["stop_time"].max()))
 
 
-def _alternate_within(labels: NDArray[Any]) -> NDArray[np.bool_]:
-    """Trials alternating between train and test within each label, in order.
-
-    Parameters
-    ----------
-    labels : ndarray, shape (n_trials,)
-        Each trial's visited arm.
-
-    Returns
-    -------
-    ndarray of bool, shape (n_trials,)
-        True for the 1st, 3rd, ... trial of each label.
-    """
-    train = np.zeros(len(labels), dtype=bool)
-    for label in np.unique(labels):
-        train[np.flatnonzero(labels == label)[::2]] = True
-    return train
-
-
 def _read_lfp(
     sources: tuple[str | Path, ...], channels: tuple[str, ...]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -796,23 +778,12 @@ def _lfp_watch_out(entry: SessionEntry) -> str:
     )
 
 
-def _within(times: NDArray[np.float64], rows: NDArray[np.float64]) -> NDArray[np.bool_]:
-    """Whether each sorted time lies in a [start, stop) row, shape (n_time,)."""
-    inside = np.searchsorted(rows[:, 0], times, side="right") - 1
-    held: NDArray[np.bool_] = (inside >= 0) & (
-        times < rows[np.clip(inside, 0, None), 1]
-    )
-    return held
-
-
 def _figure_eight_graph(corners: NDArray[np.float64]) -> nx.Graph:
     """A rectangle with a bar across its middle, from its four corners in order.
 
     Sides ``corners[0]-corners[3]`` and ``corners[1]-corners[2]`` are cut in half
     by the bar.
     """
-    import networkx as nx
-
     c0, c1, c2, c3 = corners
     nodes = {
         "corner_0": c0,
@@ -822,28 +793,15 @@ def _figure_eight_graph(corners: NDArray[np.float64]) -> nx.Graph:
         "bar_0": 0.5 * (c0 + c3),
         "bar_1": 0.5 * (c1 + c2),
     }
-    return _with_nodes(nx.Graph(), nodes)
-
-
-def _with_nodes(graph: nx.Graph, nodes: dict[str, NDArray[np.float64]]) -> nx.Graph:
-    """``graph`` with the node positions, and the edges at their lengths."""
-    for name, position in nodes.items():
-        graph.add_node(name, pos=tuple(float(value) for value in position))
-    for a, b in _EDGES:
-        graph.add_edge(
-            a, b, distance=float(np.linalg.norm(nodes[a] - nodes[b])), edge_id=None
-        )
-    return graph
+    return track_graph(nodes, _EDGES)
 
 
 def _fit_figure_eight(samples: NDArray[np.float64]) -> nx.Graph:
-    """The figure-eight graph fitted to tracked samples.
+    """The figure-eight graph fitted to tracked samples (``fit_graph_nodes``).
 
-    Two truncated squared terms: the samples' distance to the track (the track
-    must pass where the samples are), and the distance from points along each
-    edge to the nearest sample (the track must not run where none is). Each of
-    the two starting layouts, the bar parallel to either pair of sides of the
-    samples' smallest rotated rectangle, is fitted; the lower loss is kept.
+    Each of the two starting layouts, the bar parallel to either pair of sides
+    of the samples' smallest rotated rectangle, is fitted; the lower loss is
+    kept.
 
     Parameters
     ----------
@@ -856,42 +814,20 @@ def _fit_figure_eight(samples: NDArray[np.float64]) -> nx.Graph:
         Nodes ``corner_0`` to ``corner_3``, ``bar_0`` and ``bar_1`` with ``pos``,
         edges with ``distance``.
     """
-    import networkx as nx
-    from scipy.optimize import minimize
-    from scipy.spatial import cKDTree
     from shapely.geometry import MultiPoint
 
-    rng = np.random.default_rng(_FIT_SEED)
-    if len(samples) > _FIT_SAMPLES:
-        samples = samples[rng.choice(len(samples), _FIT_SAMPLES, replace=False)]
-    tree = cKDTree(samples)
     names = list(_figure_eight_graph(np.zeros((4, 2))).nodes)
-    index = {name: k for k, name in enumerate(names)}
-    a = np.array([index[first] for first, _ in _EDGES])
-    b = np.array([index[second] for _, second in _EDGES])
-    steps = np.linspace(0.0, 1.0, _EDGE_POINTS)[None, :, None]
 
-    def loss(flat: NDArray[np.float64]) -> float:
-        nodes = flat.reshape(-1, 2)
-        to_track = nearest_segment(samples, nodes[a], nodes[b]).distance
-        along = nodes[a][:, None] + steps * (nodes[b] - nodes[a])[:, None]
-        to_samples = tree.query(along.reshape(-1, 2))[0]
-        lengths = np.linalg.norm(nodes[b] - nodes[a], axis=1)
-        weight = np.repeat(lengths / max(lengths.sum(), 1e-12), _EDGE_POINTS)
-        return float(
-            np.mean(np.minimum(to_track, _FIT_CAP) ** 2)
-            + np.sum(weight * np.minimum(to_samples, _FIT_CAP) ** 2) / _EDGE_POINTS
-        )
+    def starts(fitted: NDArray[np.float64]) -> list[NDArray[np.float64]]:
+        rectangle = MultiPoint(fitted).minimum_rotated_rectangle
+        corners = np.asarray(rectangle.exterior.coords)[:4]
+        layouts = []
+        for turn in range(2):
+            start = _figure_eight_graph(np.roll(corners, -turn, axis=0))
+            layouts.append(np.array([start.nodes[name]["pos"] for name in names]))
+        return layouts
 
-    rectangle = MultiPoint(samples).minimum_rotated_rectangle
-    corners = np.asarray(rectangle.exterior.coords)[:4]
-    fits = []
-    for turn in range(2):
-        start = _figure_eight_graph(np.roll(corners, -turn, axis=0))
-        nodes = np.array([start.nodes[name]["pos"] for name in names])
-        fits.append(minimize(loss, nodes.ravel(), method="L-BFGS-B"))
-    best = min(fits, key=lambda fit: fit.fun).x.reshape(-1, 2)
-    return _with_nodes(nx.Graph(), dict(zip(names, best, strict=True)))
+    return track_graph(fit_graph_nodes(samples, names, _EDGES, starts), _EDGES)
 
 
 class _Placement(NamedTuple):
@@ -1020,7 +956,7 @@ def _second_recording(
     """How far a second recording's samples fall from the declared figure eight."""
     if len(runs) < 2:
         return ()
-    later = _within(times, runs[1:]) & tracked_mask(positions)
+    later = times_in_intervals(runs[1:], times) & tracked_mask(positions)
     share = float(np.mean(env.bin_at(positions[later]) < 0))
     return (
         f"This file holds {len(runs)} recordings ({', '.join(named)}); rec.env is "

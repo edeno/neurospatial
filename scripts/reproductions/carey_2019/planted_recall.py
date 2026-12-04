@@ -217,14 +217,14 @@ def judge(blocks, trains, events, w) -> dict[str, bool]:
     event = events[[w]]
     final = np.vstack(
         [
-            left[~route._meets(left, right, closed=True)],
-            right[~route._meets(right, left, closed=True)],
+            left[~route.meets(left, right, closed=True)],
+            right[~route.meets(right, left, closed=True)],
         ]
     )
     return {
-        "hit_left": bool(route._meets(event, left)[0]),
-        "hit_right": bool(route._meets(event, right)[0]),
-        "judged": bool(route._meets(event, final)[0]),
+        "hit_left": bool(route.meets(event, left)[0]),
+        "hit_right": bool(route.meets(event, right)[0]),
+        "judged": bool(route.meets(event, final)[0]),
     }
 
 

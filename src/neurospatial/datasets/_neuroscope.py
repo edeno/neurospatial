@@ -23,7 +23,7 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
-__all__ = ["Acquisition", "read_acquisition", "read_eeg", "read_res_clu", "read_whl"]
+__all__ = ["Acquisition", "read_acquisition", "read_eeg", "read_res_clu"]
 
 
 class Acquisition(NamedTuple):
@@ -191,32 +191,3 @@ def read_eeg(
         raise ValueError(msg)
     frames = np.memmap(path, dtype="<i2", mode="r").reshape(-1, n_channels)
     return np.array(frames[:, list(channels)])
-
-
-def read_whl(path: str | os.PathLike[str]) -> NDArray[np.float64]:
-    """The frames of a ``.whl`` file as stored, shape (n_frames, n_columns).
-
-    Parameters
-    ----------
-    path : str or path
-        The session's ``<base>.whl``: one frame per line, x and y of each
-        tracked light.
-
-    Returns
-    -------
-    ndarray, shape (n_frames, n_columns)
-
-    Raises
-    ------
-    ValueError
-        If the file holds no frames or its columns are not (x, y) pairs.
-    """
-    lines = Path(path).read_text(encoding="latin-1").splitlines()
-    if not any(line.strip() for line in lines):
-        msg = f"{Path(path).name}: holds no frames; the file is empty"
-        raise ValueError(msg)
-    frames = np.loadtxt(lines, dtype=np.float64, ndmin=2)
-    if frames.shape[1] % 2:
-        msg = f"{Path(path).name}: {frames.shape[1]} columns, not (x, y) pairs"
-        raise ValueError(msg)
-    return frames

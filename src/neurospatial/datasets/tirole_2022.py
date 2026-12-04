@@ -94,7 +94,6 @@ Analysis choices (``params``):
 
 from __future__ import annotations
 
-import functools
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -102,6 +101,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._recording import Conversion, Recording
 from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
@@ -372,9 +372,7 @@ def _runs(mask: NDArray[np.bool_], times: NDArray[np.float64]) -> NDArray[np.flo
     lasts one frame; a run at the end of the file ends one median frame after
     its last sample. Shape (n_runs, 2).
     """
-    edges = np.diff(np.r_[0, mask.astype(np.int8), 0])
-    starts = np.flatnonzero(edges == 1)
-    stops = np.flatnonzero(edges == -1)
+    starts, stops = run_sample_bounds(mask).T
     after = np.r_[times, times[-1] + np.median(np.diff(times))]
     return np.column_stack([times[starts], after[stops]])
 
@@ -590,7 +588,7 @@ def _lfp_source(entry: SessionEntry, folder: Path) -> LFPSource:
             f"{_README}: 'timestamps (in seconds) of each point in CSCraw'; the "
             "1 kHz rate is the file's SR",
         ),
-        reader=functools.partial(read_lfp),
+        reader=read_lfp,
         ripple_channels=("best_ripple",),
         cache=folder.parents[1],
     )
@@ -692,12 +690,13 @@ def load_session(
         )
         raise ValueError(msg)
     order = np.argsort(ids, kind="stable")
+    sorted_ids, sorted_spikes = ids[order], spikes[order]
     bounds = (
-        np.searchsorted(ids[order], conversion[:, 0], side="left"),
-        np.searchsorted(ids[order], conversion[:, 0], side="right"),
+        np.searchsorted(sorted_ids, conversion[:, 0], side="left"),
+        np.searchsorted(sorted_ids, conversion[:, 0], side="right"),
     )
     spike_times = tuple(
-        np.sort(spikes[order][a:b]) for a, b in zip(*bounds, strict=True)
+        np.sort(sorted_spikes[a:b]) for a, b in zip(*bounds, strict=True)
     )
     units = pd.DataFrame(
         {

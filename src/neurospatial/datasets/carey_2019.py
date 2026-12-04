@@ -74,6 +74,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._intervals import times_in_intervals
 from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._neuralynx import (
     _spike_words,
@@ -682,14 +683,6 @@ def _positions_cm(
     return positions
 
 
-def _inside(times: NDArray[np.float64], rows: NDArray[np.float64]) -> NDArray[np.bool_]:
-    """Whether each time lies in one of sorted, disjoint [start, stop) ``rows``."""
-    row = np.searchsorted(rows[:, 0], times, side="right") - 1
-    held = row >= 0
-    held[held] = times[held] < rows[row[held], 1]
-    return held
-
-
 def _declared_track(
     graph: nx.Graph,
     times: NDArray[np.float64],
@@ -718,7 +711,7 @@ def _declared_track(
     tracked = tracked_mask(positions)
     distance = nearest_segment(positions[tracked], starts, ends).distance
     width, _, tolerance = placement_tolerance(
-        distance[_inside(times[tracked], trials)],
+        distance[times_in_intervals(trials, times[tracked])],
         TOLERANCE_QUANTILE,
         floor=BIN_SIZE,
         measured="the tracked point's distance from the track during trials",

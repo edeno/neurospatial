@@ -27,15 +27,34 @@ from typing import Any, ClassVar, cast
 import numpy as np
 
 __all__ = [
+    "NELPY_CLASSES",
     "DillUnpickler",
     "InertObject",
     "InertStandIn",
     "SpikeUnpickler",
     "inert_fields",
+    "nelpy_signal",
+    "nelpy_support",
     "pickle_imports",
     "read_dill_pickle",
     "read_npz",
 ]
+
+#: The ``nelpy`` classes Maboudi et al.'s pickles hold, each read as an inert
+#: container.
+NELPY_CLASSES = frozenset(
+    {
+        "nelpy.auxiliary._results.ResultsContainer",
+        "nelpy.core._analogsignalarray.AnalogSignalArray",
+        "nelpy.core._analogsignalarray.EpochSignalSlicer",
+        "nelpy.core._epocharray.EpochArray",
+        "nelpy.core._spiketrain.BinnedSpikeTrainArray",
+        "nelpy.core._spiketrain.EpochUnitSlicer",
+        "nelpy.core._spiketrain.ItemGetter_iloc",
+        "nelpy.core._spiketrain.ItemGetter_loc",
+        "nelpy.core._spiketrain.SpikeTrainArray",
+    }
+)
 
 
 def _reconstruct() -> Any:
@@ -269,6 +288,8 @@ class InertObject:
     """
 
     qualified_name: ClassVar[str] = ""
+    args: tuple[Any, ...]
+    state: Any
 
     def __new__(cls, *args: Any) -> InertObject:
         """An empty instance holding ``args``."""
@@ -276,9 +297,6 @@ class InertObject:
         instance.args = args
         instance.state = None
         return instance
-
-    def __init__(self, *args: Any) -> None:
-        self.args = args
 
     def __setstate__(self, state: Any) -> None:
         """Keep the pickled state as it is."""
@@ -336,6 +354,45 @@ def inert_fields(obj: Any) -> dict[str, Any]:
         return dict(state)
     msg = f"{obj.qualified_name}: pickled state is {type(state).__name__}, not a dict"
     raise TypeError(msg)
+
+
+def nelpy_signal(obj: Any) -> tuple[np.ndarray, np.ndarray]:
+    """An inert ``nelpy`` signal's sample times and data, as stored.
+
+    Parameters
+    ----------
+    obj : InertObject
+        A pickled ``AnalogSignalArray``.
+
+    Returns
+    -------
+    times : ndarray, shape (n_time,)
+        Its ``_time``, float64.
+    data : ndarray, shape (n_signals, n_time)
+        Its ``_ydata``, float64.
+    """
+    fields = inert_fields(obj)
+    times = np.asarray(fields["_time"], dtype=np.float64)
+    data = np.asarray(fields["_ydata"], dtype=np.float64)
+    return times, data
+
+
+def nelpy_support(obj: Any) -> np.ndarray:
+    """An inert ``nelpy`` object's support, as [start, stop] rows.
+
+    Parameters
+    ----------
+    obj : InertObject
+        A pickled signal or spike train array, whose ``_support`` is an
+        ``EpochArray``.
+
+    Returns
+    -------
+    ndarray, shape (n_intervals, 2)
+        The support's ``_time``, float64.
+    """
+    support = inert_fields(inert_fields(obj)["_support"])["_time"]
+    return np.asarray(support, dtype=np.float64).reshape(-1, 2)
 
 
 class DillUnpickler(pickle.Unpickler):

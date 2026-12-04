@@ -15,8 +15,10 @@ import struct
 
 import numpy as np
 import pytest
+from dataset_helpers import meets
 from scipy.io import savemat
 
+from neurospatial._intervals import times_in_intervals
 from neurospatial.datasets import carey_2019, load
 from neurospatial.datasets._catalog import sessions
 from neurospatial.datasets._neuralynx import (
@@ -307,8 +309,8 @@ def test_a_candidate_overlaps_strictly_and_the_other_side_also_by_a_touch():
     """IntersectIV takes a strict overlap; DifferenceIV counts shared ends."""
     rows = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
     others = np.array([[2.0, 3.0], [5.5, 5.6]])
-    assert _meets(rows, others).tolist() == [False, False, True]
-    assert _meets(rows, others, closed=True).tolist() == [True, True, True]
+    assert meets(rows, others).tolist() == [False, False, True]
+    assert meets(rows, others, closed=True).tolist() == [True, True, True]
 
 
 def test_a_left_arm_on_the_right_of_travel_is_named_mirrored(session):
@@ -459,34 +461,10 @@ def _mua_score(rec, times) -> np.ndarray:
     return np.maximum(0.0, (total - slow - cap) / total.mean())
 
 
-def _adaptive_speed(times, x, *, window=1.0, smoothing=0.5) -> np.ndarray:
-    """``dxdt.m``, written from it, for one coordinate.
-
-    For each sample, the backward slope over 3 to ``window`` s of samples whose
-    linear fit has the smallest squared error, then a boxcar of ``smoothing``
-    s. Time steps count as their mean, as there.
-    """
-    step = float(np.nanmean(np.diff(times)))
-    n_window = int(np.ceil(window / step))
-    best = np.full(x.size, np.inf)
-    slope = np.zeros(x.size)
-
-    def lagged(lag):
-        return np.r_[np.full(lag, np.nan), x[:-lag]]
-
-    for span in range(3, n_window + 1):
-        candidate = (lagged(span) - x) / span
-        error = sum((lagged(k) - x + candidate * k) ** 2 for k in range(1, span + 1))
-        error = error / span
-        better = error < best
-        best[better] = error[better]
-        slope[better] = candidate[better]
-    n_smooth = int(np.ceil(smoothing / step))
-    return np.convolve(slope / step, np.ones(n_smooth) / n_smooth, mode="same")
-
-
 def _papers_speed(times) -> np.ndarray:
     """The paper's speed, pixels/s, on ``times``: dxdt of the tracked frames' pixels."""
+    from carey_authors_route import dxdt
+
     from neurospatial.datasets._fetch import cache_root
 
     track = read_video_track(cache_root() / "carey_2019" / SESSION / "VT1.nvt")
@@ -494,7 +472,7 @@ def _papers_speed(times) -> np.ndarray:
     clock = track.times[tracked]
     x = track.x[tracked].astype(np.float64)
     y = track.y[tracked].astype(np.float64)
-    speed = np.hypot(_adaptive_speed(clock, x), _adaptive_speed(clock, y))
+    speed = np.hypot(dxdt(clock, x), dxdt(clock, y))
     return np.interp(times, clock, speed, left=np.nan, right=np.nan)
 
 
@@ -690,21 +668,13 @@ def _scan(model, trains) -> np.ndarray:
     return _sequences_in(model, *_summed_counts(chosen, start, stop))
 
 
-def _meets(rows, others, *, closed=False) -> np.ndarray:
-    """Which (n, 2) ``rows`` overlap any of ``others``; ``closed`` counts a touch."""
-    before, after = ("right", "left") if closed else ("left", "right")
-    started = np.searchsorted(np.sort(others[:, 0]), rows[:, 1], side=before)
-    ended = np.searchsorted(np.sort(others[:, 1]), rows[:, 0], side=after)
-    return started > ended
-
-
 def _eligible(sequences, events) -> np.ndarray:
     """getEligibleSequences.m's first steps: overlap with a candidate, then 50 ms."""
     from neurospatial.replay.methods import CAREY_2019
 
     (criterion,) = CAREY_2019.criteria
     lasting = sequences[:, 1] - sequences[:, 0] >= criterion.threshold - 1e-9
-    return sequences[_meets(sequences, events) & lasting]
+    return sequences[meets(sequences, events) & lasting]
 
 
 def _judged(rec, events, *, fit_on=None, decode=None):
@@ -720,10 +690,10 @@ def _judged(rec, events, *, fit_on=None, decode=None):
         _eligible(_scan(_rates_on_side(rec, side, fit_on), decode), events)
         for side in ("left", "right")
     )
-    hit_left, hit_right = _meets(events, left), _meets(events, right)
+    hit_left, hit_right = meets(events, left), meets(events, right)
     return {
-        "left": int(np.sum(~_meets(left, right, closed=True))),
-        "right": int(np.sum(~_meets(right, left, closed=True))),
+        "left": int(np.sum(~meets(left, right, closed=True))),
+        "right": int(np.sum(~meets(right, left, closed=True))),
         "events": int(np.sum(hit_left | hit_right)),
         "events_left": int(np.sum(hit_left & ~hit_right)),
         "events_right": int(np.sum(hit_right & ~hit_left)),
@@ -801,7 +771,7 @@ def test_events_land_at_the_behavior_they_name(rec):
     ):
         times, rows = rec.events[name], rec.epochs[epochs]
         assert times.size == len(rows)
-        assert np.all(carey_2019._inside(times, rows[np.argsort(rows[:, 0])]))
+        assert np.all(times_in_intervals(rows[np.argsort(rows[:, 0])], times))
 
 
 @pytest.mark.realdata
@@ -937,7 +907,7 @@ def test_the_session_speed_keeps_fewer_of_the_papers_score_runs(rec, paper):
     makes them: the paper's ``dxdt.m`` speed below 10 pixels/s, and the session
     speed given to the packaged method below 4 cm/s.
     """
-    from carey_authors_route import tsd_to_iv
+    from carey_authors_route import dxdt, tsd_to_iv
 
     from neurospatial.datasets._fetch import cache_root
 
@@ -956,8 +926,8 @@ def test_the_session_speed_keeps_fewer_of_the_papers_score_runs(rec, paper):
     tracked = (track.x != 0) & (track.y != 0)
     clock = track.times[tracked]
     speed = np.hypot(
-        _adaptive_speed(clock, track.x[tracked].astype(np.float64)),
-        _adaptive_speed(clock, track.y[tracked].astype(np.float64)),
+        dxdt(clock, track.x[tracked].astype(np.float64)),
+        dxdt(clock, track.y[tracked].astype(np.float64)),
     )
     assert starts.size == 4628
     assert still(clock, speed < 10.0) == 2516
@@ -995,7 +965,7 @@ def test_rate_maps_are_speed_gated_and_exclude_rest(rec):
     # Trains firing only at rest, or only while slow in a trial, give empty maps.
     epochs = _trial_epochs(rec, "left")
     pedestal = rec.epochs["rest_left_pedestal"]
-    in_trial = carey_2019._inside(rec.times, epochs)
+    in_trial = times_in_intervals(epochs, rec.times)
     slow = rec.times[in_trial & (np.nan_to_num(rec._speed, nan=99.0) < 3.0)]
     assert slow.size > 100
     maps = compute_spatial_rates(

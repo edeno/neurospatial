@@ -10,6 +10,7 @@ import pytest
 
 from neurospatial.datasets._pickled import (
     DillUnpickler,
+    InertObject,
     InertStandIn,
     pickle_imports,
     read_dill_pickle,
@@ -68,3 +69,13 @@ def test_a_stand_in_is_not_a_class_of_the_file():
     stream = _STREAM.replace(b"collections\ndeque", b"os\nsystem")
     with pytest.raises(pickle.UnpicklingError, match=r"os\.system"):
         DillUnpickler(io.BytesIO(stream), (), _STAND_INS).load()
+
+
+def test_an_inert_class_the_pickle_calls_keeps_its_arguments():
+    """REDUCE calls the class itself: its arguments are kept and nothing else runs."""
+    stream = b"\x80\x02cnelpy.x\nThing\nK\x01K\x02\x86R."
+    found = DillUnpickler(io.BytesIO(stream), {"nelpy.x.Thing"}).load()
+    assert isinstance(found, InertObject)
+    assert found.qualified_name == "nelpy.x.Thing"
+    assert found.args == (1, 2)
+    assert found.state is None

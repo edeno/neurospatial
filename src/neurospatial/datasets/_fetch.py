@@ -35,10 +35,13 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from neurospatial.datasets._catalog import Member
 
 #: Seconds to wait for a connection or a read before giving up.
 TIMEOUT = 300
@@ -338,6 +341,36 @@ def crcns_url(path: str) -> str:
 def crcns_path(url: str) -> str | None:
     """The CRCNS path of a :func:`crcns_url`; None for any other URL."""
     return url.removeprefix(_CRCNS_FILE) if url.startswith(_CRCNS_FILE) else None
+
+
+def archive_bytes(url: str | None, size_bytes: int, members: Iterable[Member]) -> int:
+    """The bytes fetching ``members`` of the archive at ``url`` downloads.
+
+    A member that is a file of its own costs its size. The others come from
+    the archive: a zip member costs its size, read by byte range, and any
+    member of a CRCNS ``.tar.gz`` (a :func:`crcns_url`) costs the whole
+    archive, ``size_bytes``, an upper bound: the archive is read from its
+    start and the reader stops once the members are written.
+
+    Parameters
+    ----------
+    url : str or None
+        The archive's URL.
+    size_bytes : int
+        The archive's size.
+    members : iterable of Member
+        The members to fetch.
+
+    Returns
+    -------
+    int
+    """
+    members = list(members)
+    own = sum(member.size_bytes for member in members if member.url)
+    archived = [member for member in members if member.url is None]
+    if archived and url is not None and crcns_path(url) is not None:
+        return own + size_bytes
+    return own + sum(member.size_bytes for member in archived)
 
 
 def fetch_members(

@@ -17,17 +17,16 @@ It keeps the code's behaviour where the paper's text says otherwise or is
 silent, including what is not intended: a position bin with no occupancy has
 a NaN tuning curve, ``DecodeZ``'s ``nansum`` then gives it a likelihood of
 exactly one, and ``max`` takes the first such bin on a tie, so a run of rows
-whose occupied bins all score below one decodes to bin 1 and stays there
-(``BIN_ONE_SINK``). The identity-shuffle filter is left out: with its
+whose occupied bins all score below one decodes to bin 1 and stays there.
+The identity-shuffle filter is left out: with its
 ``shuf_Q(shuf_mask)`` indexing every shuffled bin is a permutation of the
 session's first 5 ms bin, and in the authors' run (Octave, 3 shuffles,
 R050-2014-03-29) it removed nothing.
 
-The time grid of ``MakeQfromS`` is ``firstSpike:dt:lastSpike+dt``. Two forms
-are offered: ``"octave"`` builds element ``k`` as ``fma(k, dt, first)``,
-which reproduces the Octave 11 run (arm64) exactly, and ``"matlab"`` follows
-MathWorks' ``colonop.m`` (each half from its own end, plain arithmetic). The
-50 ms length test sees the last bit of these times.
+The time grid of ``MakeQfromS`` is ``firstSpike:dt:lastSpike+dt``, built as
+Octave 11 (arm64) builds it: element ``k`` is ``fma(k, dt, first)``, which
+reproduces the authors' Octave run exactly. The 50 ms length test sees the
+last bit of these times.
 
 This is a test helper, not package code: neurospatial does not reproduce the
 bin-one artifact.
@@ -56,6 +55,9 @@ N_EDGES = 112
 TRIAL_START_OFFSET = -1.0
 TRACK_EXCLUDE_START = 20.0
 TRACK_EXCLUDE_END = 15.0
+#: decode_position's former rate floor, Hz: the ``"neurospatial_floor"``
+#: decoder raises every rate below it to it, for the record of that change.
+OLD_RATE_FLOOR = 1e-10
 N_MIN_NEURONS = 4
 MAX_JUMP_CM = 40.0
 MIN_SEQ_LENGTH = 10
@@ -66,8 +68,6 @@ MIN_ACTIVE_CELLS = 4
 #: TuningCurves.m: occupancy is samples times 1/30 s; at least one sample.
 OCC_DT = 1 / 30
 MIN_OCC = 1
-#: The NaN-tuning-curve tie of DecodeZ.m, kept here as the code has it.
-BIN_ONE_SINK = True
 
 
 def gausskernel(radius: float, sd: float) -> FloatArray:
@@ -85,54 +85,29 @@ def conv_same(x: FloatArray, kernel: FloatArray) -> FloatArray:
     return full[start : start + x.size]
 
 
-def colon(
-    first: float, step: float, last: float, kind: Literal["octave", "matlab"]
-) -> FloatArray:
-    """``first:step:last`` as Octave 11 (arm64) or MATLAB builds it."""
-    if kind == "octave":
-        n = math.floor((last - first) / step * (1 + np.finfo(float).eps))
-        while math.fma(n + 1, step, first) <= last:
-            n += 1
-        while n > 0 and math.fma(n, step, first) > last:
-            n -= 1
-        return np.array([math.fma(k, step, first) for k in range(n + 1)])
-    eps = np.finfo(float).eps
-    tol = 2.0 * eps * max(abs(first), abs(last))
-    n = round((last - first) / step)
-    if first + n * step - last > tol:
+def colon(first: float, step: float, last: float) -> FloatArray:
+    """``first:step:last`` as Octave 11 (arm64) builds it."""
+    n = math.floor((last - first) / step * (1 + np.finfo(float).eps))
+    while math.fma(n + 1, step, first) <= last:
+        n += 1
+    while n > 0 and math.fma(n, step, first) > last:
         n -= 1
-    end = first + n * step
-    if end - last > -tol:
-        end = last
-    v = np.zeros(n + 1)
-    k = np.arange(n // 2 + 1)
-    v[k] = first + k * step
-    v[n - k] = end - k * step
-    if n % 2 == 0:
-        v[n // 2] = (first + end) / 2
-    return v
+    return np.array([math.fma(k, step, first) for k in range(n + 1)])
 
 
-def linspace(
-    first: float, last: float, n: int, kind: Literal["octave", "matlab"]
-) -> FloatArray:
-    """``linspace(first, last, n)`` as Octave 11 (arm64) or MATLAB builds it.
+def linspace(first: float, last: float, n: int) -> FloatArray:
+    """``linspace(first, last, n)`` as Octave 11 (arm64) builds it.
 
-    Octave: the first half ``fma(i, delta, first)``, the second half
+    The first half ``fma(i, delta, first)``, the second half
     ``fma(-(n-1-i), delta, last)``, ends exact; this reproduces the Octave
-    run's bin edges exactly. MATLAB: ``first + (0:n-1).*(last-first)./(n-1)``
-    with exact ends, from MATLAB's ``linspace.m`` as we understand it; not
-    checked against a MATLAB run.
+    run's bin edges exactly.
     """
-    if kind == "octave":
-        delta = (last - first) / (n - 1)
-        half = n // 2
-        v = np.array(
-            [math.fma(i, delta, first) for i in range(half)]
-            + [math.fma(-(n - 1 - i), delta, last) for i in range(half, n)]
-        )
-    else:
-        v = first + np.arange(n) * (last - first) / (n - 1)
+    delta = (last - first) / (n - 1)
+    half = n // 2
+    v = np.array(
+        [math.fma(i, delta, first) for i in range(half)]
+        + [math.fma(-(n - 1 - i), delta, last) for i in range(half, n)]
+    )
     v[0], v[-1] = first, last
     return v
 
@@ -388,13 +363,15 @@ def _neurospatial_sequences(
     decoded: NDArray[np.bool_],
     pathlength: float,
     max_jump_bins: int,
+    min_rate: float | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """MAP and raw sequences from neurospatial's ``decode_position`` and ``replay_segments``.
 
     The environment is the code's 111 position bins along the trajectory;
     unoccupied bins (NaN tuning curves) get zero prior and rate, the
-    package's way to leave a bin out. ``replay_segments`` runs within each
-    run of decoded rows, as DecSeqDetectZ.m breaks at undecoded ones.
+    package's way to leave a bin out. ``min_rate``, Hz, raises every lower
+    rate to it. ``replay_segments`` runs within each run of decoded rows, as
+    DecSeqDetectZ.m breaks at undecoded ones.
     """
     from neurospatial import Environment
     from neurospatial.decoding import decode_position
@@ -412,11 +389,14 @@ def _neurospatial_sequences(
     z = np.full(times.size, np.nan)
     if rows.size == 0:
         return z, np.empty((0, 2))
+    rates = np.nan_to_num(tc, nan=0.0)
+    if min_rate is not None:
+        rates = np.maximum(rates, min_rate)
     post = np.asarray(
         decode_position(
             env,
             q[:, rows].T,
-            np.nan_to_num(tc, nan=0.0),
+            rates,
             dt=Q_DT,
             prior=prior / prior.sum(),
             times=times[rows],
@@ -464,8 +444,9 @@ def decode_side(
     center_pb: FloatArray,
     chew: FloatArray | None,
     *,
-    colon_kind: Literal["octave", "matlab"] = "octave",
-    decoder: Literal["authors", "authors_no_tie", "neurospatial"] = "authors",
+    decoder: Literal[
+        "authors", "authors_no_tie", "neurospatial", "neurospatial_floor"
+    ] = "authors",
 ) -> Side:
     """Generate_DecSeqShuf.m for one side (shuffles off).
 
@@ -478,7 +459,9 @@ def decode_side(
     DecSeqDetectZ.m; ``"authors_no_tie"`` the same with unoccupied bins given
     no likelihood (the bin-one tie removed); ``"neurospatial"`` is
     ``decode_position`` (uniform prior over occupied bins, 5 ms exposure,
-    fractional counts) and ``replay_segments`` with ``CAREY_2019``'s settings.
+    fractional counts) and ``replay_segments`` with ``CAREY_2019``'s settings;
+    ``"neurospatial_floor"`` the same with every rate below ``OLD_RATE_FLOOR``
+    raised to it.
     """
     starts = trials[:, 0]
     # nearest_idx3(runStart, center_pb, 1): the first break strictly after, the
@@ -513,11 +496,11 @@ def decode_side(
     enc = [enc[u] for u in units]
     dec = [spikes[u] for u in units]
 
-    edges_x = linspace(0.0, pathlength, N_EDGES, colon_kind)
+    edges_x = linspace(0.0, pathlength, N_EDGES)
     tc = tuning_curves(enc, t_p, l_p, edges_x)
 
     all_spk = np.concatenate(dec)
-    edges_t = colon(float(all_spk.min()), Q_DT, float(all_spk.max()) + Q_DT, colon_kind)
+    edges_t = colon(float(all_spk.min()), Q_DT, float(all_spk.max()) + Q_DT)
     centers = edges_t[:-1] + Q_DT / 2
     q = make_q(dec, edges_t, smooth=True)
     q_raw = make_q(dec, edges_t, smooth=False)
@@ -533,9 +516,15 @@ def decode_side(
         unoccupied = ~np.isfinite(tc).all(axis=0)
         p[np.ix_(decoded, unoccupied)] = 0.0
         p[decoded & ~(p > 0).any(axis=1)] = np.nan
-    if decoder == "neurospatial":
+    if decoder.startswith("neurospatial"):
         z, seqs = _neurospatial_sequences(
-            q, tc, centers, ~np.isnan(p).all(axis=1), pathlength, max_jump
+            q,
+            tc,
+            centers,
+            ~np.isnan(p).all(axis=1),
+            pathlength,
+            max_jump,
+            OLD_RATE_FLOOR if decoder == "neurospatial_floor" else None,
         )
     else:
         z = map_bins(p)
@@ -590,8 +579,9 @@ def session_sequences(
     folder,
     events: FloatArray,
     *,
-    colon_kind: Literal["octave", "matlab"] = "octave",
-    decoder: Literal["authors", "authors_no_tie", "neurospatial"] = "authors",
+    decoder: Literal[
+        "authors", "authors_no_tie", "neurospatial", "neurospatial_floor"
+    ] = "authors",
 ) -> tuple[dict[str, FloatArray], dict[str, Side]]:
     """The authors' eligible sequences of one loaded ``carey_2019`` session.
 
@@ -606,7 +596,7 @@ def session_sequences(
         chew = np.asarray(rec.epochs["spikes_kept"])
     elif rec.session.startswith("R044"):
         allspk = np.concatenate(spikes)
-        edges = colon(float(allspk.min()), 1.0, float(allspk.max()) + 1.0, colon_kind)
+        edges = colon(float(allspk.min()), 1.0, float(allspk.max()) + 1.0)
         chew = tsd_to_iv(edges[:-1] + 0.5, histc_trimmed(allspk, edges) > 0.5)
     sides = {
         side: decode_side(
@@ -618,7 +608,6 @@ def session_sequences(
             np.asarray(rec.epochs[f"matched_{side}"]),
             np.asarray(rec.events["center_photobeam"]),
             chew,
-            colon_kind=colon_kind,
             decoder=decoder,
         )
         for side in ("left", "right")

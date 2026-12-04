@@ -67,7 +67,6 @@ from __future__ import annotations
 import csv
 import functools
 import io
-import itertools
 import os
 import zipfile
 from dataclasses import dataclass
@@ -77,6 +76,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial.datasets import _pickled
 from neurospatial.datasets._checks import _count
 from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._neuroscope import (
@@ -85,9 +85,19 @@ from neurospatial.datasets._neuroscope import (
     read_res_clu,
 )
 from neurospatial.datasets._params import alternating_blocks
-from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
+from neurospatial.datasets._pickled import (
+    inert_fields,
+    nelpy_signal,
+    nelpy_support,
+    read_dill_pickle,
+)
 from neurospatial.datasets._recording import Conversion, Recording, tracked_mask
-from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
+from neurospatial.datasets._tracks import (
+    end_to_end_runs,
+    nearest_segment,
+    placement_tolerance,
+    principal_line,
+)
 
 if TYPE_CHECKING:
     from neurospatial import Environment
@@ -142,23 +152,12 @@ POSITION_SESSION = "2006-6-7_16-40-19"
 POSITION_FILE = "fig1.nel"
 _POSITION_KEY = "16-40-19"
 #: The nelpy classes the file pickles, each read as an inert container.
-NELPY_CLASSES = frozenset(
-    {
-        "hmmlearn.base.ConvergenceMonitor",
-        "nelpy.auxiliary._results.ResultsContainer",
-        "nelpy.auxiliary._tuningcurve.TuningCurve1D",
-        "nelpy.core._analogsignalarray.AnalogSignalArray",
-        "nelpy.core._analogsignalarray.EpochSignalSlicer",
-        "nelpy.core._epocharray.EpochArray",
-        "nelpy.core._spiketrain.BinnedSpikeTrainArray",
-        "nelpy.core._spiketrain.EpochUnitSlicer",
-        "nelpy.core._spiketrain.ItemGetter_iloc",
-        "nelpy.core._spiketrain.ItemGetter_loc",
-        "nelpy.core._spiketrain.SpikeTrainArray",
-        "nelpy.hmmutils.PoissonHMM",
-        "scipy.interpolate.interpolate.interp1d",
-    }
-)
+NELPY_CLASSES = _pickled.NELPY_CLASSES | {
+    "hmmlearn.base.ConvergenceMonitor",
+    "nelpy.auxiliary._tuningcurve.TuningCurve1D",
+    "nelpy.hmmutils.PoissonHMM",
+    "scipy.interpolate.interpolate.interp1d",
+}
 #: Functions, types, containers and module namespaces the file names (in its
 #: HMM and tuning-curve objects), each read as an inert stand-in.
 STAND_INS = frozenset(
@@ -464,7 +463,7 @@ def load_session(
         )
         raise ValueError(msg)
     regions = tables.regions[topdir]
-    trains, ids, rows, n_clusters = [], [], [], 0
+    trains, keys, rows = [], [], []
     shanks = sorted(
         int(path.name.rsplit(".", 1)[1]) for path in folder.glob(f"{session}.res.*")
     )
@@ -473,11 +472,10 @@ def load_session(
             folder / f"{session}.res.{shank}", folder / f"{session}.clu.{shank}"
         )
         for cluster in np.unique(clusters[clusters >= 2]).tolist():
-            n_clusters += 1
             trains.append(
                 np.sort(samples[clusters == cluster]) / acquisition.wideband_hz
             )
-            ids.append(f"{shank}.{cluster}")
+            keys.append((shank, cluster))
             label = tables.cell_types.get((topdir, shank, cluster))
             if label and label not in _LABELS:
                 msg = (
@@ -491,19 +489,17 @@ def load_session(
                     "label": _LABELS[label] if label else np.nan,
                 }
             )
+    ids = [f"{shank}.{cluster}" for shank, cluster in keys]
     units = pd.DataFrame(rows, index=pd.Index(ids, name="unit_id"))
     unplaced = sorted(
         {
-            int(uid.split(".")[0])
-            for uid, row in zip(ids, rows, strict=True)
+            shank
+            for (shank, _), row in zip(keys, rows, strict=True)
             if row["brain_region"] is None
         }
     )
     listed = {key for key in tables.cell_types if key[0] == topdir}
-    seen = {
-        (topdir, int(shank), int(cluster))
-        for shank, cluster in (uid.split(".") for uid in ids)
-    }
+    seen = {(topdir, shank, cluster) for shank, cluster in keys}
     absent = sorted(listed - seen)
     unlisted = int(units["label"].isna().sum())
     lfp = _lfp_source(entry, folder, acquisition, regions)
@@ -526,7 +522,7 @@ def load_session(
             "description: '.res.N' holds the time of each detected spike",
         ),
         Conversion(
-            f"units: the {n_clusters} clusters from 2 up on {_count(len(shanks), 'shank')}, "
+            f"units: the {len(keys)} clusters from 2 up on {_count(len(shanks), 'shank')}, "
             "id '<shank>.<cluster>'; brain_region from hc-3's electrode table "
             f"(topdir {topdir}); label from hc-3's cell table cellType "
             "('p' pyramidal, 'i' interneuron, 'n' unidentified)",
@@ -811,15 +807,11 @@ def _position_file(path: Path) -> dict[str, Any]:
         msg = f"{path.name}: expected one session {_POSITION_KEY!r}, found {list(sessions)}"
         raise ValueError(msg)
     session = sessions[_POSITION_KEY]
-    position = inert_fields(session["pos2d"])
-    times = np.asarray(position["_time"], dtype=np.float64)
-    positions = np.asarray(position["_ydata"], dtype=np.float64)
+    times, positions = nelpy_signal(session["pos2d"])
     if positions.shape != (2, times.size):
         msg = f"{path.name}: pos2d has shape {positions.shape}, not (2, {times.size})"
         raise ValueError(msg)
-    support = np.asarray(
-        inert_fields(position["_support"])["_time"], dtype=np.float64
-    ).reshape(-1, 2)
+    support = nelpy_support(session["pos2d"])
     return {"times": times, "positions": positions.T, "support": support}
 
 
@@ -986,11 +978,8 @@ def _track(
     near = np.abs(points[:, 1] - centre[1]) < 4 * np.median(
         np.abs(points[:, 1] - centre[1])
     )
-    _, _, vectors = np.linalg.svd(
-        points[near] - points[near].mean(axis=0), full_matrices=False
-    )
-    axis = vectors[0] * np.sign(vectors[0][0])
-    origin = points[near].mean(axis=0)
+    origin, direction = principal_line(points[near])
+    axis = direction * np.sign(direction[0])
     along = (points - origin) @ axis
     low, high = np.quantile(along, END_QUANTILES)
     start, stop = origin + low * axis, origin + high * axis
@@ -1066,16 +1055,8 @@ def _laps(
 
     A lap starts at the last sample on one platform (``along`` at or below
     ``low_edge``, or at or above ``high_edge``) before the rat next reaches the
-    other platform, and ends at the first sample on the other.
+    other platform, and ends at the first sample on the other (``end_to_end_runs``).
     """
-    side = np.where(along <= low_edge, -1, np.where(along >= high_edge, 1, 0))
-    on = np.flatnonzero(side != 0)
-    laps: dict[str, list[list[float]]] = {"increasing": [], "decreasing": []}
-    for a, b in itertools.pairwise(on):
-        if side[a] != side[b]:
-            direction = "increasing" if side[b] > side[a] else "decreasing"
-            laps[direction].append([float(times[a]), float(times[b])])
-    return {
-        key: np.array(rows, dtype=np.float64).reshape(-1, 2)
-        for key, rows in laps.items()
-    }
+    low = along <= low_edge
+    rows, increasing = end_to_end_runs(times, low, (along >= high_edge) & ~low)
+    return {"increasing": rows[increasing], "decreasing": rows[~increasing]}
