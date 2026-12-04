@@ -629,9 +629,11 @@ class ReplayMethod:
         score within round-off of the event's is a tie). ``n`` counts the
         ties either way. Ties happen when shuffles can repeat the event,
         such as a time-bin permutation of a short event scored by its most
-        likely positions. With ``"exclude"`` an event that every shuffle
-        ties has ``k = 0`` and passes, as it does in those papers' rule.
-        Unused without nulls.
+        likely positions. With ``"exclude"``, an event that every shuffle
+        ties, one the shuffle cannot change (a two-bin line under time-bin
+        permutation, or a shuffle that leaves the posterior as it is), has
+        ``k = 0`` and is always called replay, whatever it holds, as it is
+        under those papers' rule. Unused without nulls.
     p_comparison : {"<", "<="}
         How the p-value is compared with ``alpha``: ``p < alpha``, or ``p <=
         alpha`` for a paper that keeps an event at the threshold. Equality
@@ -4398,6 +4400,8 @@ KARLSSON_FRANK_2009 = ReplayMethod(
         "considered to be unlikely to occur by chance' (Online Methods). "
         "Ties do not count (p_ties='exclude'): only shuffles with a "
         "'greater' R² are in k.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Carr et al. (2012; Carr, M. F., Karlsson, M. P., & Frank, L. M., "
         "Transient slow gamma synchrony underlies hippocampal memory replay, "
         "Neuron, 75(4), 700-713) used this method unchanged (15 ms bins, "
@@ -4439,6 +4443,8 @@ WU_2017 = ReplayMethod(
         "value. A candidate event was considered a replay if P < 0.05' "
         "(Methods). Ties do not count (p_ties='exclude'), as 'greater "
         "than' says.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
         "null loses the correlation of overlapping rows, and a 5% test "
         "rejected 11.5% of simulated events with no sequence, against 5.2% on "
@@ -5071,6 +5077,8 @@ WIDLOSKI_FOSTER_2025 = dataclasses.replace(
         "events less than the "
         "actual value' and p < 0.05; with 100 shuffles all these readings "
         "allow at most 4 smaller shuffles.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "The code leaves out zero jumps, between overlapping windows with "
         "the same spike counts. These decode to the same posterior under any "
         "permutation, so they are zero in the event and in every shuffle, "
@@ -5225,6 +5233,8 @@ WIKENHEISER_REDISH_2013 = ReplayMethod(
         "larger R² (see KARLSSON_FRANK_2009). With 10,000 shuffles, k / n and "
         "(k + 1) / (n + 1) give the same verdict at 0.05. Ties do not count "
         "(p_ties='exclude'), as in Karlsson & Frank's 'greater than'.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
     ),
 )
 
@@ -5419,6 +5429,8 @@ JADHAV_2016 = dataclasses.replace(
         "same verdict at 0.05 as (k + 1) / (n + 1). Ties do not count "
         "(p_ties='exclude', inherited): the lineage code counts sum(Res < "
         "srvalues), shuffles strictly above.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Candidate events are SWRs (150-250 Hz, 3 SD, speed below 4 cm/s, "
         "SWRs within 1 s of another discarded); event selection is not "
         "applied here.",
@@ -5463,6 +5475,8 @@ TANG_2017 = dataclasses.replace(
         "KARLSSON_FRANK_2009. With 10,000 shuffles it gives the same verdict "
         "at 0.05 as (k + 1) / (n + 1). Ties do not count (p_ties='exclude', "
         "inherited), as in Karlsson & Frank's 'greater than'.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Candidate events are SWRs (150-250 Hz, mean + 3 SD on at least one "
         "tetrode, speed below 4 cm/s) in which at least 5 place cells fired; "
         "event selection is not applied here.",
@@ -5683,6 +5697,8 @@ SHIN_2019 = dataclasses.replace(
         "the count changes no verdict, only the reported p-value. Ties do not "
         "count (p_ties='exclude', inherited): Res < srvalues counts shuffles "
         "strictly above.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "How often that script's line fit agrees with this recipe on Shin et "
         "al.'s own data is in the shin_2019 dataset's docs page.",
     ),
@@ -5729,6 +5745,8 @@ BHATTARAI_2020 = ReplayMethod(
         "no shift to score higher than the event. An event with no order then passes "
         "about one time in n if its time bins are independent, and up to about "
         "twice that when neighbouring bins share spikes.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Time bins without spikes: not stated. They are dropped with their "
         "times, as Wu et al. (2017) and Karlsson & Frank (2009) do, since with "
         "no spike the MAP names the position of lowest summed rate.",
@@ -6125,6 +6143,8 @@ CHANG_2025 = ReplayMethod(
         "line 370: pvalue_r < 0.025), here doubled for the two-sided test "
         "(2 k / n < 0.05 is k / n < 0.025 in the smaller tail). Ties do not "
         "count (p_ties='exclude'), as the code's strict < and > say.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "'If more than one trajectory type were significant, the trajectory "
         "with the lowest p-value was considered as the replayed trajectory': "
         "template_choice='smallest_p', not corrected for the two "
