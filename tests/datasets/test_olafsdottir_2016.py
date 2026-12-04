@@ -548,10 +548,10 @@ SEED = 2026
 #: bins (30 cm at 2 cm) either side of the line.
 CODE_BAND_BINS = 15
 #: Events of the code-against-preset comparison: the first N_COMPARED, in time
-#: order, of N_DRAWN drawn with SEED (the docs page gives all N_DRAWN).
+#: order, of N_DRAWN drawn with SEED.
 N_DRAWN, N_COMPARED = 150, 30
 #: On those events, per variant of the code: replay by both, by the code alone,
-#: by the preset alone. On all 150: code 91, preset 93, both 88.
+#: by the preset alone.
 CODE_COMPARISON = {
     "code": (20, 1, 1),
     "speed_200": (20, 1, 1),
@@ -670,12 +670,18 @@ def candidates(rec, place):
 
 
 def _event_inputs(rec, cells, start, stop):
+    """An event's spike counts in 10 ms bins and their centres.
+
+    The detector's bounds are samples of its 1 ms grid, both inside the event,
+    so counts run to one sample past ``stop``; the authors' code
+    (decode_calcPosterior.m) likewise bins spikes to the event's last ms.
+    """
     from neurospatial.datasets._ripple import event_rows
 
     names = list(rec.units.index)
     trains = [rec.spike_times[names.index(u)] for u in cells]
     dt = rec.params["replay_dt"]
-    return event_rows(trains, start, stop, time_bin=dt, step=dt)
+    return event_rows(trains, start, stop + 0.001, time_bin=dt, step=dt)
 
 
 @pytest.fixture(scope="module")
@@ -1200,8 +1206,7 @@ def _judge_trajectory(rec, cells, maps, events):
     dt = rec.params["replay_dt"]
     rows = []
     for k, (start, stop) in enumerate(events):
-        # Closed event bounds on the 1 ms grid: one sample past the end.
-        counts, centres = _event_inputs(rec, cells, start, stop + 0.001)
+        counts, centres = _event_inputs(rec, cells, start, stop)
         best = None
         for direction, model in maps.items():
             posterior = decode_position(
