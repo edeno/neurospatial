@@ -369,7 +369,11 @@
   dataset with an uncached stream-only session before downloading anything.
 - `rec.units["brain_region"]` reads the units table's `electrodes` column as
   the tetrode numbers it holds. pynwb reads it as rows of the electrodes table,
-  which puts 35 of JS14's 72 units in the wrong area.
+  which puts 35 of JS14's 72 units in the wrong area. The watch-out also warns
+  that the files' electrode group objects are numbered differently from
+  `group_name` (on JS14 the object `Tetrode22` holds `tetrode23`'s rows), so
+  looking a tetrode up among them puts 14 of JS14's units on another tetrode
+  or none.
 - The W-maze is a track graph fitted to the run sessions' samples, with the
   three wells as regions; trials keep the file's start and end well,
   outbound or inbound, and correct. The trials conversion quotes the table's

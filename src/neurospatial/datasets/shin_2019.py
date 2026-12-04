@@ -459,6 +459,7 @@ _EDGES = (
 EXPECTED_WATCH_OUTS: dict[str, tuple[str, ...]] = {
     "sub-JDS-SingleDay-JS14": (
         r"for 35 of the 72 units here the wrong brain area",
+        r"another tetrode for 7 of the 72 units here and no group for 7; 13 of them",
         r"75% of the tracked samples of the rest epochs fall in a bin",
         r"the sampling rate is 32\.57\d* Hz",
         r"runs of 11 or more identical position samples",
@@ -543,7 +544,13 @@ def load_session(
         velocity = np.asarray(series.data[:, 2], dtype=np.float64)
         units = read_units(nwb)
         unit_tetrodes = np.asarray(nwb.units.electrodes.data[:], dtype=int)
-        electrodes = nwb.electrodes.to_dataframe()[["group_name", "label", "location"]]
+        electrodes = nwb.electrodes.to_dataframe()
+        group_objects = {
+            str(group.name): str(group.location)
+            for group in nwb.electrode_groups.values()
+        }
+        row_groups = np.array([str(group.name) for group in electrodes["group"]])
+        electrodes = electrodes[["group_name", "label", "location"]]
         epoch_rows = (
             read_intervals(nwb, interval_name="epoch intervals")
             .intervals_table()[["start_time", "stop_time"]]
@@ -661,7 +668,7 @@ def load_session(
             _LINK,
             *_not_in_paper(animal, entry.session),
             _RAW,
-            _electrode_watch_out(unit_tetrodes, electrodes),
+            _electrode_watch_out(unit_tetrodes, electrodes, row_groups, group_objects),
             _reference_watch_out(electrodes),
             _sleep_box_watch_out(times, positions, rest, env),
             _NO_LABELS,
@@ -770,8 +777,19 @@ def _region_conversion(tetrodes: NDArray[np.int_], electrodes: Any) -> Conversio
     )
 
 
-def _electrode_watch_out(tetrodes: NDArray[np.int_], electrodes: Any) -> str:
-    """How many units pynwb's reading of ``electrodes`` puts in the wrong area."""
+def _electrode_watch_out(
+    tetrodes: NDArray[np.int_],
+    electrodes: Any,
+    row_groups: NDArray[np.str_],
+    group_objects: Mapping[str, str],
+) -> str:
+    """How many units pynwb's reading of ``electrodes`` puts in the wrong area.
+
+    Also how many a lookup of the tetrode number among the file's electrode
+    group objects (``row_groups``, each row's group object name;
+    ``group_objects``, each object's location) puts on another tetrode, when
+    those objects are numbered differently from ``group_name``.
+    """
     locations = _tetrode_locations(electrodes, "")
     rows = electrodes["location"].to_numpy(dtype=str)
     by_tetrode = np.array([locations[int(k)] for k in tetrodes])
@@ -779,12 +797,36 @@ def _electrode_watch_out(tetrodes: NDArray[np.int_], electrodes: Any) -> str:
         tetrodes < len(rows), rows[np.clip(tetrodes, 0, len(rows) - 1)], "none"
     )
     wrong = int(np.sum(by_row != by_tetrode))
-    return (
+    text = (
         "The units table's 'electrodes' column holds each unit's tetrode number, "
         "not a row of the electrodes table. pynwb resolves it as rows, so "
         "nwbfile.units.to_dataframe() and pynapple give the wrong electrode, and "
         f"for {wrong} of the {len(tetrodes)} units here the wrong brain area. "
         "rec.units['brain_region'] and rec.units['tetrode'] read it as tetrodes."
+    )
+    numbers = _tetrode_numbers(electrodes)
+    named = np.array([f"Tetrode{k}" for k in numbers])
+    if not np.any(misnumbered := row_groups != named):
+        return text
+    first = int(np.min(numbers[misnumbered]))
+    held = {
+        str(name): int(number) for name, number in zip(row_groups, numbers, strict=True)
+    }
+    object_of = [f"Tetrode{k}" for k in tetrodes]
+    other = sum(
+        held.get(name, k) != k for name, k in zip(object_of, tetrodes, strict=True)
+    )
+    missing = sum(name not in group_objects for name in object_of)
+    by_object = np.array([group_objects.get(name, "none") for name in object_of])
+    return (
+        f"{text} The file's electrode group objects are numbered differently "
+        f"from group_name from tetrode {first} on (object "
+        f"'{row_groups[numbers == first][0]}' holds the rows group_name calls "
+        f"'tetrode{first}'). Looking a unit's tetrode number up as 'TetrodeN' in "
+        "nwbfile.electrode_groups or the electrodes table's 'group' column gives "
+        f"another tetrode for {other} of the {len(tetrodes)} units here and no "
+        f"group for {missing}; {int(np.sum(by_object != by_tetrode))} of them get "
+        "another brain area or none. The loader reads group_name."
     )
 
 

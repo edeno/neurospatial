@@ -79,8 +79,13 @@ def _run_path(start: float):
     return np.concatenate(times), np.concatenate(xy), rows
 
 
-def _write_session(path, *, comments=None):
-    """An NWB file laid out as DANDI 000978's."""
+def _write_session(path, *, comments=None, group_objects=None):
+    """An NWB file laid out as DANDI 000978's.
+
+    ``group_objects`` maps a tetrode number to the name of the electrode group
+    object holding its rows (default ``TetrodeN``), as the real files number
+    some of those objects differently from ``group_name``.
+    """
     pynwb = pytest.importorskip("pynwb")
     from pynwb.behavior import Position, SpatialSeries
     from pynwb.ecephys import LFP, ElectricalSeries
@@ -120,7 +125,10 @@ def _write_session(path, *, comments=None):
     nwb.add_electrode_column("label", "whether the channel is referenced")
     for number, location in TETRODES:
         group = nwb.create_electrode_group(
-            f"Tetrode{number}", "tetrode", location=location, device=device
+            (group_objects or {}).get(number, f"Tetrode{number}"),
+            "tetrode",
+            location=location,
+            device=device,
         )
         for label in ("Ref OFF", "Ref ON"):
             nwb.add_electrode(
@@ -265,6 +273,24 @@ def test_watch_outs_count_units_pynwb_would_place_in_the_wrong_area(synthetic, e
     assert "(CA1 2, PFC 2)" in region.text
     assert "Read as rows here: CA1 3, PFC 1" in region.evidence
     assert any("not one of the paper's six rats" in t for t in rec.watch_outs) is False
+    # Group objects named as group_name: no lookup through them goes wrong.
+    assert "group objects" not in text
+
+
+def test_watch_outs_count_units_misplaced_by_the_group_objects(tmp_path, entry):
+    """Group objects numbered unlike group_name are counted as the real files'."""
+    from neurospatial.datasets import shin_2019
+
+    path = tmp_path / "session.nwb"
+    # Tetrode 2's rows (CA1) in object 'Tetrode3', tetrode 3's (PFC) in 'Tetrode2'.
+    _write_session(path, group_objects={2: "Tetrode3", 3: "Tetrode2"})
+    rec = shin_2019.load_session(entry, path)
+    text = next(t for t in rec.watch_outs if "tetrode number" in t)
+    # Units on tetrodes 1, 1, 3, 4: the one on 3 looks up 'Tetrode3', tetrode 2.
+    assert "from group_name from tetrode 2 on" in text
+    assert "object 'Tetrode3' holds the rows group_name calls 'tetrode2'" in text
+    assert "another tetrode for 1 of the 4 units here and no group for 0" in text
+    assert "1 of them get another brain area or none" in text
 
 
 def test_trial_stops_are_reported_as_departures(synthetic, entry):
