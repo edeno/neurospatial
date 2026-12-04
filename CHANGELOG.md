@@ -56,6 +56,12 @@
   the posterior given the template, so its tested value could differ from the
   same quantity as a criterion; the other testable quantities read positions
   and were already the same. No preset tests `mean_peak_probability`.
+- `replay_significance` with one environment per template checks the joint
+  decode's `template=` first, so a missing or misspelled template is refused
+  with the decode's template names instead of a bare `KeyError`, and a joint
+  decode without `template=` is no longer told it needs a joint decode. A
+  mapping of environments with no environment for the template is refused with
+  the environments it has.
 - `replay_significance`'s observed score no longer depends on which nulls run:
   it is always read from the joint decode, and decoding again must reproduce it.
 - A bare share is refused: `trajectory_metrics`, `replay_segments`,
