@@ -98,10 +98,17 @@ Neo's `axonarawio.py` (BSD-3).
 
 ## Watch out
 
-- **Lengths are about 12% longer than the stated apparatus.** At the header's
-  300 pixels per metre the fitted Z is 674 cm long against the stated 600 cm, and
-  the 1 m open field spans 118 to 130 cm. The lab's code converts with the same
-  header value, so the paper's 2 cm bins were most likely in these units.
+- **Lengths differ from the stated apparatus, most on `R2142-2014-08-06`.** At
+  the `.pos` header's 300 pixels per metre the fitted Z is 637 to 683 cm long
+  against the stated 600 cm (674 cm on the default day, 1.12 times), and the 1 m
+  open field spans 118 to 130 cm. `R2142-2014-08-06`'s header gives 390 pixels
+  per metre for a Z of about as many pixels (1,891, against 1,912 to 2,049), so
+  its Z is 485 cm, 0.81 times the stated length. Every threshold in cm (the 2 cm
+  bins, the 30 cm band, 3 and 10 cm/s, the 20 cm corner zone) therefore spans
+  1.3 to 1.4 times as much of the apparatus on that day as on the others. The
+  loader converts with each header's value and does not rescale; the lab's code
+  converts the same way, so the paper's 2 cm bins were most likely in these
+  units. Each day's watch-outs give its length.
 - **No headings.** The second, little LED is found in 11% of track frames, and
   where both are found their direction minus the direction of movement has a mean
   of +111 degrees. `rec.params["little_led_positions"]` keeps it.

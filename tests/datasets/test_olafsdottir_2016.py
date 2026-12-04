@@ -426,6 +426,15 @@ def test_run_intervals_skip_a_return_to_the_same_end():
     assert direction.tolist() == ["outbound"]
 
 
+def test_a_day_with_fewer_ca1_units_than_a_sessions_place_cells_is_not_it():
+    """R2192-2014-09-17 holds 71 CA1 units; session 1 lists 72 place cells."""
+    note = olafsdottir_2016._paper_watch_out("R2192-2014-09-17", 71)
+    assert note.startswith("This day is the paper's R2192 session 2 or 3 of 3")
+    assert "fewer than the 72 place cells of session 1" in note
+    note = olafsdottir_2016._paper_watch_out("R2192-2014-10-01", 93)
+    assert "which rules none of them out" in note
+
+
 def test_session_members_keep_what_a_load_reads():
     names = [
         "r2217/2014-12-13/20141213_R2217_track1.4",

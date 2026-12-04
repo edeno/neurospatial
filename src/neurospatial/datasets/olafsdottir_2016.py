@@ -70,8 +70,9 @@ What the loader converts:
 
 The environment is a Z of three straight pieces fitted to the track trial's
 running samples (inferred; the paper states 190, 220 and 190 cm, and at the
-header's pixels_per_metre the fit is about 12% longer), in 2 cm bins (the
-paper's), its first node the end where the session started.
+header's pixels_per_metre the fit is 6 to 14% longer, and on R2142's day, whose
+header gives 390 rather than 300, 19% shorter), in 2 cm bins (the paper's), its
+first node the end where the session started.
 """
 
 from __future__ import annotations
@@ -499,6 +500,16 @@ EXPECTED_WATCH_OUTS: dict[str, tuple[str, ...]] = {
 
 #: Pitfalls of each session checked by hand, with their evidence.
 WATCH_OUTS: dict[str, tuple[str, ...]] = {
+    "R2142-2014-08-06": (
+        "This day's .pos header gives 390 pixels per metre where every other "
+        "day's gives 300, though its fitted Z spans about as many pixels (1,891, "
+        "against 1,912 to 2,049 on the other days). So its Z is 485 cm, 0.81 "
+        "times the stated 600 cm, where the other days' are 637 to 683 cm, and "
+        "every threshold in cm (2 cm bins, the 30 cm band, 3 and 10 cm/s, the "
+        "20 cm corner zone) spans 1.3 to 1.4 times as much of the apparatus as "
+        "on the other days. Positions are converted with the header's value, as "
+        "the lab's code converts them, and not rescaled.",
+    ),
     "R2336-2015-11-01": (
         "Though the earlier of R2336's two days, this is the paper's session 2 "
         "as the deposit sorts it: it holds 56 CA1 units, fewer than the 71 place "
@@ -1489,6 +1500,19 @@ def _paper_watch_out(session: str, n_ca1: int) -> str:
         for k, (p, g, _) in enumerate(rows, 1)
     )
     if match is None:
+        # A session's place cells are among its CA1 units.
+        ruled_out = [k for k, (p, _, _) in enumerate(rows, 1) if p > n_ca1]
+        if ruled_out:
+            left = [k for k in range(1, len(rows) + 1) if k not in ruled_out]
+            fewer = " and ".join(f"{rows[k - 1][0]}" for k in ruled_out)
+            return (
+                f"This day is the paper's {rat} session "
+                f"{' or '.join(map(str, left))} of {len(rows)} (inferred), and "
+                f"which cannot be told: it has {n_ca1} CA1 units, fewer than the "
+                f"{fewer} place cells of session "
+                f"{' and '.join(map(str, ruled_out))}. Supplementary Table 1 "
+                f"lists {listed}."
+            )
         return (
             f"Which of the paper's {len(rows)} {rat} sessions this day is cannot be "
             f"told: Supplementary Table 1 lists {listed}, and the day has {n_ca1} "
@@ -1569,13 +1593,18 @@ def _session_notes(
         f"their .set trial_time, to the second ({'; '.join(gaps)}).",
         "Positions are on the camera's axes, whose y runs down the image: with "
         "y up, a plot is mirrored.",
-        f"Lengths are longer than the stated apparatus: at the .pos header's "
-        f"pixels_per_metre ({track.pixels_per_metre:g}, the .set's "
-        f"tracker_pixels_per_metre), the fitted Z is {length:.0f} cm from end to "
-        f"end, {length / STATED_LENGTH:.2f} times the stated "
-        f"{ARM_LENGTH:g} + {DIAGONAL_LENGTH:g} + {ARM_LENGTH:g} cm. The lab's code "
-        "converts pixels with the same header value, so the paper's 2 cm bins "
-        "were most likely in these units (inferred).",
+        f"Lengths are {'longer' if length > STATED_LENGTH else 'shorter'} than "
+        f"the stated apparatus: at the .pos header's pixels_per_metre "
+        f"({track.pixels_per_metre:g}, the .set's tracker_pixels_per_metre), the "
+        f"fitted Z is {length:.0f} cm from end to end, "
+        f"{length / STATED_LENGTH:.2f} times the stated {ARM_LENGTH:g} + "
+        f"{DIAGONAL_LENGTH:g} + {ARM_LENGTH:g} cm "
+        f"({length * track.pixels_per_metre / 100:.0f} pixels). So a cm here is "
+        f"{STATED_LENGTH / length:.2f} cm of the apparatus, and every threshold "
+        "in cm (the 2 cm bins, a 30 cm band, speeds in cm/s) spans that much "
+        "of it; positions are not rescaled. The lab's code converts pixels "
+        "with the same header value, so the paper's 2 cm bins were most likely "
+        "in these units (inferred).",
         *_tracking_watch_outs(track, times, positions, headings, distance, width),
     ]
     findings = (
