@@ -1036,8 +1036,11 @@ OURS_PROVENANCE = (
     "rate maps (unvisited bins NaN); authors_floor/rat3_session2/*, the same on "
     "the code's floored maps, a reference for the floor's effect. Computed on "
     "2026-11-12 by write_ours() in tests/datasets/test_tirole_2022_replay.py, "
-    "after decode_position stopped raising rates below 1e-10 Hz; the realdata "
-    "tests recompute the default session's detection and first judged events."
+    "after decode_position stopped raising rates below 1e-10 Hz; score, p, "
+    "verdict and sums recomputed on 2026-12-03 with judge_events() as "
+    "write_ours() calls it (3 processes), after a track's share of the joint "
+    "decode was read from the joint decode itself; the realdata tests "
+    "recompute the default session's detection and first judged events."
 )
 
 

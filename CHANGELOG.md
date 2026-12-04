@@ -44,7 +44,12 @@
   time bin has probability 1: the correlation does not change, and a share that
   underflows to 0 in every time bin still has weights. Such an event or shuffle
   now has a weighted correlation; before, it had none (no verdict, or a shuffle
-  left out of the null). The segment-detection test of `IGATA_2021` reads its
+  left out of the null). Re-judging `tirole_2022`'s 2,974 RUN candidates (9
+  sessions) changed one score of 21,006 (track, event, part) entries (NaN to
+  -0.0005, so one more p-value), and four other p-values by up to 0.011 (shuffles
+  now kept, and the same seeded stream drawn differently after them); no verdict
+  changed, so every pinned agreement stands. `tests/data/tirole_2022/ours.npz`
+  holds the re-judged tables. The segment-detection test of `IGATA_2021` reads its
   shuffles decoded again as shares, as it reads the event.
 - `replay_significance`'s observed score no longer depends on which nulls run:
   it is always read from the joint decode, and decoding again must reproduce it.
