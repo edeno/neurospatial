@@ -108,6 +108,18 @@ def test_mclust_times_are_big_endian_tenths_of_a_millisecond(tmp_path, line_end)
     assert read_spike_times(path) == pytest.approx([1500.0, 1500.0123])
 
 
+def test_mclust_seconds_are_ticks_divided_by_ten_thousand(tmp_path):
+    """Exactly ticks / 10,000, as LoadSpikes.m; ticks * 1e-4 is one bit off for 3."""
+    path = tmp_path / "TT04_1.t"
+    path.write_bytes(
+        b"%%BEGINHEADER\n%%ENDHEADER\n" + struct.pack(">II", 3, 15_000_123)
+    )
+    times = read_spike_times(path)
+    np.testing.assert_array_equal(times, np.array([3.0, 15_000_123.0]) / 10_000.0)
+    assert times[0] != 3 * 1e-4
+    assert abs(times[0] - 3 * 1e-4) == np.spacing(times[0])
+
+
 def test_mclust_times_stored_in_64_bits_are_read_from_their_low_words(tmp_path):
     path = tmp_path / "TT01_1.t"
     path.write_bytes(

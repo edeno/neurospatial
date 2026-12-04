@@ -1470,6 +1470,11 @@ give the measured rates:
   page does not assess the paper's own finding. Every number of the records and
   the page comes from a realdata test or from a script under
   `scripts/reproductions/carey_2019`.
+- The MClust reader `carey_2019` uses gives a spike's time as ticks / 10,000, as
+  MClust and the lab's `LoadSpikes.m` compute it, not ticks times 1e-4, which
+  binary floating point cannot hold exactly. A spike time changes by at most one
+  bit. The bit matters for a spike on a time-bin edge: with it, the port of
+  Carey et al.'s route reproduces the authors' Octave run exactly.
 - Epochs a file lists past the end of its data are clipped to the recording
   (its first to last sample or spike) by one rule for every loader, when
   they overhang by more than the clock check allows; a row wholly outside is
