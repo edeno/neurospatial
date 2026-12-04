@@ -703,7 +703,7 @@ class TestDetectTrajectoryRadon:
         from neurospatial.replay.trajectory import detect_trajectory_radon
 
         env, posterior, times = forward
-        with pytest.raises(ValueError, match=r"50 of 50 rows.*sums to 0"):
+        with pytest.raises(ValueError, match=r"50 of 50 rows.*have no mass"):
             detect_trajectory_radon(env, np.zeros_like(posterior), times)
 
 

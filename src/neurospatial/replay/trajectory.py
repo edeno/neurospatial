@@ -442,7 +442,7 @@ def _track_positions(
         )
         raise ValueError(msg)
     posterior = _probability_rows(
-        posterior, operation, sums="one_or_zero" if allow_zero_rows else "one"
+        posterior, operation, upper="one", allow_empty=allow_zero_rows
     )
     # A stable sort keeps bins that are already in track order in place, so
     # sampling below draws the same bins as it would in bin numbering.

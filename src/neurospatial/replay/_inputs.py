@@ -261,7 +261,8 @@ def _probability_rows(
     posterior: Any,
     operation: str,
     *,
-    sums: Literal["one", "one_or_zero", "at_most_one", "at_most_one_or_zero"],
+    upper: Literal["one", "at_most_one"],
+    allow_empty: bool,
 ) -> NDArray[np.float64]:
     """Refuse rows that are not a probability mass over the bins.
 
@@ -271,14 +272,15 @@ def _probability_rows(
         Posterior mass per bin.
     operation : str
         The calling function, for the refusal message.
-    sums : {"one", "one_or_zero", "at_most_one", "at_most_one_or_zero"}
-        The row-sum rule: 1; 1 or exactly 0 (the time bins without spikes
-        that ``empty_time_bins="zero"`` zeroes); in (0, 1], for a
-        template's share of a joint decode; or in [0, 1], for a share read
-        beside its exact conditional posterior, where a time bin in which
-        the template's probability underflowed to 0 has no mass. Sums are compared with 1 within
-        the tolerance a ``DecodingResult`` accepts (``1e-6``, which covers
+    upper : {"one", "at_most_one"}
+        What a row with mass sums to: 1, or at most 1, for a template's
+        share of a joint decode. Sums are compared with 1 within the
+        tolerance a ``DecodingResult`` accepts (``1e-6``, which covers
         float32 rounding).
+    allow_empty : bool
+        Whether a row may have no mass (sum exactly 0): a time bin without
+        spikes that ``empty_time_bins="zero"`` zeroes, or a time bin in
+        which a template's probability underflowed to 0 in its share.
 
     Returns
     -------
@@ -288,7 +290,8 @@ def _probability_rows(
     Raises
     ------
     ValueError
-        If a row holds NaN or Inf, a negative entry, or breaks ``sums``.
+        If a row holds NaN or Inf or a negative entry, or breaks ``upper``
+        or ``allow_empty``.
     """
     from neurospatial.decoding import _ROW_SUM_TOLERANCE
 
@@ -297,68 +300,67 @@ def _probability_rows(
     negative = finite & (values < 0).any(axis=1)
     checked = finite & ~negative
     row_sums = values.sum(axis=1)
-    problems = []
-    if sums in ("at_most_one", "at_most_one_or_zero"):
-        empty = checked & (row_sums <= 0) & (sums == "at_most_one")
-        excess = checked & (row_sums > 1.0 + _ROW_SUM_TOLERANCE)
-        bad = ~finite | negative | empty | excess
+    has_mass = row_sums != 0
+    empty = checked & ~has_mass & (not allow_empty)
+    if upper == "one":
+        unnormalized = (
+            checked & has_mass & (np.abs(row_sums - 1.0) > _ROW_SUM_TOLERANCE)
+        )
     else:
-        unnormalized = checked & (np.abs(row_sums - 1.0) > _ROW_SUM_TOLERANCE)
-        if sums == "one_or_zero":
-            unnormalized &= row_sums != 0
-        bad = ~finite | negative | unnormalized
+        unnormalized = checked & (row_sums > 1.0 + _ROW_SUM_TOLERANCE)
+    bad = ~finite | negative | empty | unnormalized
     if not np.any(bad):
         return values
-    if np.any(~finite):
-        problems.append(f"{int(np.sum(~finite))} contain NaN or Inf")
-    if np.any(negative):
-        problems.append(f"{int(np.sum(negative))} have negative entries")
-    if sums == "at_most_one":
-        if np.any(empty):
-            problems.append(f"{int(np.sum(empty))} have no mass")
-        if np.any(excess):
-            problems.append(
-                f"{int(np.sum(excess))} sum to more than 1 (largest "
-                f"{float(np.max(row_sums[excess])):.6g})"
-            )
-        share = ", or one template's share of one,"
-        why = (
-            "a row without mass, or with NaN, has no decoded position, and a "
-            "row summing to more than 1 is not a probability"
+    worst = (
+        row_sums[unnormalized][np.argmax(np.abs(row_sums[unnormalized] - 1.0))]
+        if np.any(unnormalized)
+        else np.nan
+    )
+    share = upper == "at_most_one"
+    # Each kind of bad row: which rows, what is wrong with them, and why it matters.
+    kinds = [
+        (
+            ~finite,
+            "contain NaN or Inf",
+            "a row with NaN has no decoded position"
+            + ("" if share else " but would be read as the track start (bin 0)"),
+        ),
+        (negative, "have negative entries", "a negative entry is not a probability"),
+        (empty, "have no mass", "a row without mass has no decoded position"),
+        (
+            unnormalized,
+            ("sum to more than 1" if share else "do not sum to 1")
+            + f" (worst row sums to {worst:.6g}, |row sum - 1| = "
+            f"{abs(worst - 1.0):.2g})",
+            "a row summing to more than 1 is not a probability"
+            if share
+            else "a row that does not sum to 1 weighs its time bin more or "
+            "less than the others (a sampled fit draws the missing mass at the "
+            "track start)",
+        ),
+    ]
+    found = [(rows, problem, why) for rows, problem, why in kinds if np.any(rows)]
+    fix = (
+        "drop undecodable time bins together with their times, keep = "
+        "np.isfinite(posterior).all(axis=1)"
+        + ("" if allow_empty else " & (posterior.sum(axis=1) > 0)")
+        + "; posterior, times = posterior[keep], times[keep]"
+        + (
+            "; renormalize rows that only lack mass with posterior / "
+            "posterior.sum(axis=1, keepdims=True)"
+            if upper == "one"
+            else ""
         )
-        fix = (
-            "drop undecodable time bins together with their times, keep = "
-            "np.isfinite(posterior).all(axis=1) & (posterior.sum(axis=1) > 0); "
-            "posterior, times = posterior[keep], times[keep]"
-        )
-    else:
-        if np.any(unnormalized):
-            worst = row_sums[unnormalized][
-                np.argmax(np.abs(row_sums[unnormalized] - 1.0))
-            ]
-            problems.append(
-                f"{int(np.sum(unnormalized))} do not sum to 1 (worst row sums "
-                f"to {worst:.6g}, |row sum - 1| = {abs(worst - 1.0):.2g})"
-            )
-        share = ","
-        why = (
-            "a row with NaN has no decoded position but would be read as the "
-            "track start (bin 0), and a row that does not sum to 1 weighs its "
-            "time bin more or less than the others (a sampled fit draws the "
-            "missing mass at the track start)"
-        )
-        fix = (
-            "drop undecodable time bins together with their times, keep = "
-            "np.isfinite(posterior).all(axis=1); posterior, times = "
-            "posterior[keep], times[keep]; renormalize rows that only lack "
-            "mass with posterior / posterior.sum(axis=1, keepdims=True)"
-        )
+    )
     raise ValueError(
         _format_error(
             f"{operation} needs each posterior row to be a probability mass "
-            f"over the bins{share} but {int(np.sum(bad))} of {len(values)} "
-            f"rows are not: {'; '.join(problems)}.",
-            why=why,
+            "over the bins"
+            + (", or one template's share of one," if share else ",")
+            + f" but {int(np.sum(bad))} of {len(values)} rows are not: "
+            + "; ".join(f"{int(np.sum(rows))} {problem}" for rows, problem, _ in found)
+            + ".",
+            why="; ".join(why for _, _, why in found),
             fix=fix,
         )
     )

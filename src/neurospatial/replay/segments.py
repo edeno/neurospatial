@@ -292,8 +292,9 @@ def replay_segments(
     this order:
 
     1. **Reject time bins** marked invalid in ``valid_time_bins``, whose
-       posterior spread is not below ``max_spread``, or whose peak
-       probability is not above ``min_peak_probability``.
+       posterior row has no mass, whose posterior spread is not below
+       ``max_spread``, or whose peak probability is not above
+       ``min_peak_probability``.
     2. **Split at jumps.** A jump is the distance between the decoded
        positions of consecutive time bins ``t - 1`` and ``t``; a jump not
        below ``max_jump`` separates them. ``jump_rule`` sets whether a bin
@@ -324,7 +325,12 @@ def replay_segments(
         share of a joint decode, ``result.joint(name)``; positions, jumps
         and spread then use each row rescaled to sum to 1, and the peak
         probability uses the mass as given, as in
-        :func:`trajectory_metrics`.
+        :func:`trajectory_metrics`. A row may have no mass: in a share, a
+        time bin where the template's probability underflowed to 0, as one
+        or two spikes of a cell silent on the template make it. Such a time
+        bin has no position on the template and is treated as invalid (see
+        ``valid_time_bins``); a row with any mass, however small, keeps its
+        position.
     times : NDArray[np.float64], shape (n_time_bins,)
         Center time of each posterior row, in seconds, increasing.
     max_jump : float
@@ -385,12 +391,13 @@ def replay_segments(
         False for time bins that must not be part of a trajectory, such as
         bins with too few active cells (Carey et al. 2019: fewer than 4) or
         while the animal runs (Widloski & Foster 2022: 5 cm/s or faster).
-        They are rejected like a blurred bin: they split segments, and
-        merging may bridge them. With ``jump_rule="drop_earlier"``, the bin
-        before an invalid bin is rejected too, because its jump to the next
-        position is undefined. None treats every time bin as valid. Keep the
-        rows in ``posterior`` rather than deleting them: deleting rows makes
-        their neighbors consecutive and measures a jump across them.
+        Rows of ``posterior`` without mass are invalid too. Invalid bins are
+        rejected like a blurred bin: they split segments, and merging may
+        bridge them. With ``jump_rule="drop_earlier"``, the bin before an
+        invalid bin is rejected too, because its jump to the next position
+        is undefined. None treats every time bin with mass as valid. Keep
+        the rows in ``posterior`` rather than deleting them: deleting rows
+        makes their neighbors consecutive and measures a jump across them.
     metric : {"geodesic", "euclidean"} or None, default=None
         Distance between MAP bins, as in :func:`trajectory_metrics`: None
         uses geodesic on a track or 1-D environment and Euclidean in an
@@ -410,8 +417,8 @@ def replay_segments(
         options; if a threshold is out of range; if only one of the merge
         thresholds is given; if ``valid_time_bins`` is not one boolean per
         row; if ``posterior`` does not have one column per
-        bin, or a row has NaN, Inf or negative entries, no mass, or more
-        than 1; or if ``times`` does not have one finite, increasing value
+        bin, or a row has NaN, Inf or negative entries or sums to more than
+        1; or if ``times`` does not have one finite, increasing value
         per row.
     CartesianOnlyError
         If ``env`` is an egocentric polar environment.
@@ -600,6 +607,7 @@ def replay_segments(
         spike_counts=None,
         metric=metric,
         operation=_OPERATION,
+        massless_rows=True,
     )
     times = _posterior_times(
         times, metrics.n_time_bins, _OPERATION, why=_STEP_WHY, increasing=True
@@ -608,11 +616,11 @@ def replay_segments(
     distance = _distance_function(metrics, method, map_distances)
     jumps = metrics.map_jumps if method == "map" else metrics.mean_jumps
 
-    valid = (
-        np.ones(n_time_bins, dtype=bool)
-        if valid_time_bins is None
-        else _valid_time_bins(valid_time_bins, n_time_bins)
-    )
+    # A row without mass has no position (its peak, the row's largest
+    # entry, is 0), so its metrics are never read: it is invalid.
+    valid = metrics.peak_probability > 0
+    if valid_time_bins is not None:
+        valid &= _valid_time_bins(valid_time_bins, n_time_bins)
     accepted = _accepted_time_bins(metrics, jumps, valid, checked)
     bounds, lone, on_trajectory = _pieces(
         accepted, distance, max_jump=max_jump, max_gap_bins=checked["max_gap_bins"]

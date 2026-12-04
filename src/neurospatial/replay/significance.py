@@ -474,8 +474,11 @@ def replay_significance(
         rows summing to 1 sees the posterior given the template: decoded
         again when a null that decodes again runs, otherwise the share
         divided by its row sums, which leaves a row empty where the
-        template's probability underflowed to 0. ``detect_replay`` given
-        the joint decode itself always uses its exact conditional posterior.
+        template's probability underflowed to 0, as in a time bin without
+        spikes; a ``UserWarning`` says so when such a row's time bin has
+        spikes (or when ``spike_counts`` is not given). ``detect_replay``
+        given the joint decode itself always uses its exact conditional
+        posterior.
     pseudo_event_pool : NDArray[np.float64] or None, shape (n_pool, n_bins)
         Posterior rows of the session's candidate events, stacked, for the
         pseudo-event null. Each pseudo-event draws its time bins at random,
@@ -521,6 +524,13 @@ def replay_significance(
         The event's score result, one shuffle test per null run, and the
         largest of their p-values; for separately decoded templates, also
         the template with the largest score.
+
+    Warns
+    -----
+    UserWarning
+        If ``posterior`` is a template's share, no null that decodes again
+        runs, and a share row has no mass in a time bin with spikes (or in
+        any time bin, without ``spike_counts``); see ``template``.
 
     Raises
     ------
@@ -696,12 +706,14 @@ def replay_significance(
     conditional = template is not None and not _uses_joint_weights(score, options)
     if conditional and decoder is not None:
         # Decoded again, the posterior given the template is exact even where
-        # the share underflows to 0; the decode is checked against the share
-        # before any null runs.
+        # the share underflows to 0. _null_scores checks that the decode
+        # gives back the share before any null that decodes again runs (the
+        # column cycle, which does not decode, may run first).
         posterior = decoder.decode(spike_counts, conditional=True)
         if empty_time_bins == "zero":
             posterior = _zeroed_event_rows(posterior, spike_counts)
     elif conditional:
+        _warn_massless_share_rows(decoded_posterior, spike_counts, template)
         posterior = _conditional_rows(posterior)
     scorer = _scorer_for(score, track_env, posterior, times, options)
     options_of = _checked_null_options(null_options, run, _OPERATION)
@@ -1014,7 +1026,9 @@ class _EventShuffles:
     counts : NDArray[np.int64] or None, shape (n_time_bins, n_neurons)
         The event's spike counts, for the nulls that decode again.
     conditional : bool
-        Whether a shuffle's decoded posterior is conditioned on the template.
+        Whether a shuffle's decoded posterior is the posterior given the
+        template rather than its share. Nulls decode through
+        :meth:`decode` and :meth:`decode_each`, which apply it.
     zero_empty : bool
         Whether a shuffle's decoded time bins without spikes are zeroed.
     """
@@ -1036,19 +1050,31 @@ class _EventShuffles:
         assert self.counts is not None
         return self.decoder, self.counts
 
-    def finish(self, decoded: Any, event_counts: Any) -> Any:
+    def _finish(self, decoded: Any, counts: Any) -> Any:
         """A shuffle's decoded posterior, zeroed as the event's."""
         if self.zero_empty:
-            return _zero_empty_rows(decoded, np.asarray(event_counts))
+            return _zero_empty_rows(decoded, np.asarray(counts))
         return decoded
 
-    def decode_each(self, shuffled_counts: Iterable[Any]) -> Iterator[Any]:
-        """Decode shuffled counts as the posterior was decoded."""
+    def decode(self, counts: Any, models: Any = None) -> Any:
+        """A shuffle's posterior, scored as the event's is.
+
+        ``counts`` decoded with ``models`` replacing the rate maps (see
+        :meth:`_EventDecoder.decode`): given the template when
+        ``conditional``, and with its time bins without spikes zeroed when
+        ``zero_empty``.
+        """
         decoder, _ = self.decoding()
-        for decoded, event_counts in decoder.decode_each(
+        decoded = decoder.decode(counts, models, conditional=self.conditional)
+        return self._finish(decoded, counts)
+
+    def decode_each(self, shuffled_counts: Iterable[Any]) -> Iterator[Any]:
+        """Each shuffled count array's posterior, as :meth:`decode` gives it."""
+        decoder, _ = self.decoding()
+        for decoded, counts in decoder.decode_each(
             shuffled_counts, conditional=self.conditional
         ):
-            yield self.finish(decoded, event_counts)
+            yield self._finish(decoded, counts)
 
 
 def _null_scores(
@@ -1141,9 +1167,7 @@ def _place_field_circular_shuffles(
     """The event decoded with each cell's rate map shifted along the track."""
     decoder, counts = event.decoding()
     return (
-        event.finish(
-            decoder.decode(counts, models, conditional=event.conditional), counts
-        )
+        event.decode(counts, models)
         for models in decoder.shifted_models(event.n_shuffles, event.generator)
     )
 
@@ -1748,8 +1772,8 @@ class _EventDecoder:
     """Decodes an event's counts the way its posterior was decoded.
 
     One set of rate maps decodes with :func:`decode_position`; a mapping of
-    templates decodes with :func:`decode_jointly` and keeps ``template``'s
-    share.
+    templates decodes with :func:`decode_jointly` and returns ``template``'s
+    share, or, with ``conditional=True``, its posterior given the template.
     """
 
     # Posterior entries of the shuffles decoded together by decode_each
@@ -2024,9 +2048,11 @@ def _validated_pool(pool: Any, env: Environment) -> NDArray[np.float64]:
         )
     shared = _CHECKED_POOL.get()
     if shared is None or shared.pool is not pool:
-        return _probability_rows(rows, _OPERATION, sums="one")
+        return _probability_rows(rows, _OPERATION, upper="one", allow_empty=False)
     if shared.rows is None:
-        shared.rows = _probability_rows(rows, _OPERATION, sums="one")
+        shared.rows = _probability_rows(
+            rows, _OPERATION, upper="one", allow_empty=False
+        )
     return shared.rows
 
 
@@ -2061,13 +2087,15 @@ def _uses_joint_weights(score: Callable[..., Any], options: Mapping[str, Any]) -
     """Whether a score reads a template's joint weights rather than its rows.
 
     The weighted correlation with ``row_normalization="none"`` weighs each
-    time bin by the template's share of it (Tirole et al. 2022). Every other
-    score needs rows that sum to 1.
+    time bin by the template's share of it (Tirole et al. 2022), and
+    :func:`detect_replay`'s segment detection compares the share's peak
+    probabilities with chance over every template's bins. Every other score
+    needs rows that sum to 1.
     """
     spec = _score_specs().get(score)
     return (
         spec is not None
-        and bool(spec.joint_weights)
+        and spec.joint_weights is not None
         and all(
             options.get(name) == value for name, value in spec.joint_weights.items()
         )
@@ -2077,7 +2105,8 @@ def _uses_joint_weights(score: Callable[..., Any], options: Mapping[str, Any]) -
 def _conditional_rows(posterior: NDArray[np.float64]) -> NDArray[np.float64]:
     """Rows divided by their sums: the posterior given the template.
 
-    A row without mass (a time bin zeroed for having no spikes) stays zero.
+    A row without mass stays zero: a time bin zeroed for having no spikes,
+    or one where the template's probability underflowed to 0 in its share.
     """
     posterior = np.asarray(posterior, dtype=np.float64)
     sums = posterior.sum(axis=1, keepdims=True)
@@ -2085,6 +2114,45 @@ def _conditional_rows(posterior: NDArray[np.float64]) -> NDArray[np.float64]:
         posterior, sums, out=np.zeros_like(posterior), where=sums > 0
     )
     return conditional
+
+
+def _warn_massless_share_rows(
+    share: NDArray[np.float64], spike_counts: Any, template: str | None
+) -> None:
+    """Warn when a share row has no mass but its time bin may have spikes.
+
+    Dividing the share by its row sums leaves such a row empty, which the
+    score cannot tell from a time bin without spikes. Without
+    ``spike_counts`` every row without mass is suspect.
+    """
+    massless = np.asarray(share, dtype=np.float64).sum(axis=1) == 0
+    if spike_counts is not None:
+        counts = np.asarray(spike_counts)
+        if counts.ndim == 2 and len(counts) == len(massless):
+            massless &= counts.sum(axis=1) > 0
+    n_rows = int(np.sum(massless))
+    if n_rows == 0:
+        return
+    spiking = (
+        "with spikes " if spike_counts is not None else "(spike_counts not given) "
+    )
+    warnings.warn(
+        _format_error(
+            f"{_OPERATION}: {n_rows} of {len(massless)} time bins {spiking}"
+            f"have no mass in the share of template {template!r}, so the "
+            "posterior given the template, the share divided by its row sums, "
+            "is empty there, as in a time bin without spikes.",
+            why="the template's probability underflowed to 0 in those time "
+            "bins, as when a cell silent on the template spikes; the share "
+            "cannot give back their posterior given the template",
+            fix="pass spike_counts and dt with every template's rate maps and "
+            "run a null that decodes again (the default nulls do when all "
+            "three are given), so the posterior given the template is decoded "
+            "exactly; or pass the joint decode itself to detect_replay",
+        ),
+        UserWarning,
+        stacklevel=_external_stacklevel(),
+    )
 
 
 def _takes_rng(score: Callable[..., Any]) -> bool:
@@ -2129,9 +2197,10 @@ class _ScoreSpec:
         value is tested by default.
     undefined : str
         When the score is undefined, for the refusal of such an event.
-    joint_weights : Mapping[str, Any]
+    joint_weights : Mapping[str, Any] or None
         Options under which the score reads a template's share of a joint
-        decode as weights, rather than rows that sum to 1.
+        decode as weights, rather than rows that sum to 1: an empty mapping
+        under any options, None under none.
     moment_tables : Mapping[str, Any] or None
         Options, with their defaults, under which :func:`dataset_values`
         measures the score from moment tables; None when it cannot.
@@ -2140,9 +2209,7 @@ class _ScoreSpec:
     scorer: Callable[..., _Scorer]
     signed: bool = False
     undefined: str = ""
-    joint_weights: Mapping[str, Any] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    joint_weights: Mapping[str, Any] | None = None
     moment_tables: Mapping[str, Any] | None = None
 
 
@@ -2154,6 +2221,12 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
         _CircularSequenceScorer,
         fit_circular_sequence,
     )
+    from neurospatial.replay.methods import _segment_detected
+
+    def segment_scorer(
+        env: Environment, posterior: Any, times: Any, **options: Any
+    ) -> _Scorer:
+        return _CallScorer(_segment_detected, env, posterior, times, options)
 
     return MappingProxyType(
         {
@@ -2168,6 +2241,11 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
             ),
             regression_line_score: _ScoreSpec(_RegressionLineScorer),
             fit_circular_sequence: _ScoreSpec(_CircularSequenceScorer),
+            # Its shuffles of a share are shares too: a time bin where the
+            # template's probability underflows to 0 is invalid in both.
+            _segment_detected: _ScoreSpec(
+                segment_scorer, joint_weights=MappingProxyType({})
+            ),
         }
     )
 
@@ -2386,7 +2464,9 @@ class _RegressionLineScorer(_Scorer):
         batch: list[NDArray[np.float64]] = []
         filled = 0
         for shuffled in posteriors:
-            rows = _probability_rows(shuffled, _OPERATION, sums="one_or_zero")
+            rows = _probability_rows(
+                shuffled, _OPERATION, upper="one", allow_empty=True
+            )
             batch.append(rows[:, self.order])
             if len(batch) == self._BATCH:
                 out[filled : filled + len(batch)] = self._score_batch(batch)
