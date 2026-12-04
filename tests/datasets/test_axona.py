@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from dataset_helpers import axona_file, axona_spike
 
 from neurospatial.datasets._axona import (
     DATA_END,
@@ -18,13 +19,6 @@ from neurospatial.datasets._axona import (
     read_tetrode,
     tetrode_channels,
 )
-
-
-def _file(*lines: str, data: bytes = b"", end: bytes = DATA_END) -> bytes:
-    """An Axona data file: CRLF header lines, data_start, the data, data_end."""
-    head = "".join(f"{line}\r\n" for line in lines).encode("latin-1")
-    return head + b"data_start" + data + end
-
 
 _TRIAL = ("trial_date Sunday, 1 Nov 2015", "trial_time 09:30:49", "duration 2")
 
@@ -43,15 +37,6 @@ def _tetrode_lines(n_spikes: int, n_samples: int = 50) -> tuple[str, ...]:
     )
 
 
-def _spike(stamp: int, samples: np.ndarray, stamps: tuple[int, ...] = ()) -> bytes:
-    """One spike: per channel a big-endian timestamp then its signed bytes."""
-    stamps = stamps or (stamp,) * 4
-    return b"".join(
-        int(s).to_bytes(4, "big", signed=True) + samples[k].astype("i1").tobytes()
-        for k, s in enumerate(stamps)
-    )
-
-
 @pytest.fixture
 def tetrode(tmp_path):
     """Three spikes of 50 samples, the third with each channel's extremes."""
@@ -59,9 +44,11 @@ def tetrode(tmp_path):
     waves = rng.integers(-128, 128, size=(3, 4, 50))
     waves[2, :, 0] = [-128, 127, 0, -1]
     stamps = [96_000, 144_000, 959_999]  # 1 s, 1.5 s and just under 10 s
-    data = b"".join(_spike(s, w) for s, w in zip(stamps, waves, strict=True))
+    data = b"".join(
+        axona_spike(w, (s,) * 4) for s, w in zip(stamps, waves, strict=True)
+    )
     path = tmp_path / "trial.10"
-    path.write_bytes(_file(*_tetrode_lines(3), data=data))
+    path.write_bytes(axona_file(*_tetrode_lines(3), data=data))
     return path, waves, stamps
 
 
@@ -87,7 +74,7 @@ def test_tetrode_with_unequal_channel_timestamps_is_refused(tmp_path):
     waves = np.zeros((4, 50))
     path = tmp_path / "trial.1"
     path.write_bytes(
-        _file(*_tetrode_lines(1), data=_spike(0, waves, stamps=(10, 10, 11, 10)))
+        axona_file(*_tetrode_lines(1), data=axona_spike(waves, (10, 10, 11, 10)))
     )
     with pytest.raises(ValueError, match="different timestamps per channel"):
         read_tetrode(path)
@@ -96,14 +83,16 @@ def test_tetrode_with_unequal_channel_timestamps_is_refused(tmp_path):
 def test_tetrode_cut_short_is_refused(tmp_path):
     waves = np.zeros((4, 50))
     path = tmp_path / "trial.1"
-    path.write_bytes(_file(*_tetrode_lines(2), data=_spike(0, waves)))
+    path.write_bytes(axona_file(*_tetrode_lines(2), data=axona_spike(waves, (0,) * 4)))
     with pytest.raises(ValueError, match="the header's counts give 432 data bytes"):
         read_tetrode(path)
 
 
 def test_tetrode_without_data_end_is_refused(tmp_path):
     path = tmp_path / "trial.1"
-    whole = _file(*_tetrode_lines(1), data=_spike(0, np.zeros((4, 50))), end=b"")
+    whole = axona_file(
+        *_tetrode_lines(1), data=axona_spike(np.zeros((4, 50)), (0,) * 4), end=b""
+    )
     path.write_bytes(whole)
     expected = len(whole) + len(DATA_END)
     with pytest.raises(
@@ -140,9 +129,9 @@ def test_tetrode_zero_filled_then_junk_is_refused(tmp_path):
     file is longer than its header says, so it is refused, naming both sizes.
     """
     waves = np.ones((4, 50))
-    data = b"".join(_spike(96_000 * (k + 1), waves) for k in range(3))
+    data = b"".join(axona_spike(waves, (96_000 * (k + 1),) * 4) for k in range(3))
     zeros = bytes(2 * 216 + len(DATA_END))
-    head = _file(*_tetrode_lines(5), data=b"", end=b"")
+    head = axona_file(*_tetrode_lines(5), data=b"", end=b"")
     path = tmp_path / "zero_then_junk.1"
     path.write_bytes(head + data + zeros + b"junk")
     expected = len(head) + 5 * 216 + len(DATA_END)
@@ -200,7 +189,7 @@ def test_tetrode_in_another_layout_is_refused(tmp_path):
         for line in _tetrode_lines(0)
     ]
     path = tmp_path / "trial.1"
-    path.write_bytes(_file(*lines))
+    path.write_bytes(axona_file(*lines))
     with pytest.raises(ValueError, match=r"\['bytes_per_sample'\]"):
         read_tetrode(path)
 
@@ -237,7 +226,7 @@ def _position_file(path, rows: np.ndarray, counter: np.ndarray) -> None:
         int(c).to_bytes(4, "big") + row.astype(">u2").tobytes()
         for c, row in zip(counter, rows, strict=True)
     )
-    path.write_bytes(_file(*lines, data=data))
+    path.write_bytes(axona_file(*lines, data=data))
 
 
 def test_position_words_frame_times_and_scale(tmp_path):
@@ -273,7 +262,7 @@ def test_eeg_is_signed_bytes(tmp_path):
     path = tmp_path / "trial.eeg"
     values = np.array([-128, -1, 0, 1, 127], dtype="i1")
     path.write_bytes(
-        _file(
+        axona_file(
             *_TRIAL,
             "num_chans 1",
             "sample_rate 250.0 hz",
@@ -291,7 +280,7 @@ def test_egf_is_little_endian_int16(tmp_path):
     path = tmp_path / "trial.egf2"
     values = np.array([-32768, -2, 256, 32767], dtype="<i2")
     path.write_bytes(
-        _file(
+        axona_file(
             *_TRIAL,
             "num_chans 1",
             "sample_rate 4800 Hz",

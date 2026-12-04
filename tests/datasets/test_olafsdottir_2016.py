@@ -7,10 +7,11 @@ import hashlib
 
 import numpy as np
 import pytest
+from dataset_helpers import axona_file, axona_spike
 
 from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets import olafsdottir_2016
-from neurospatial.datasets._axona import DATA_END, microvolts_per_unit
+from neurospatial.datasets._axona import microvolts_per_unit
 from neurospatial.datasets._catalog import Member, sessions
 from neurospatial.datasets._checks import run_checks
 from neurospatial.datasets._lfp import LFPFile
@@ -29,11 +30,6 @@ def _z_nodes() -> np.ndarray:
         [[np.cos(ANGLE), -np.sin(ANGLE)], [np.sin(ANGLE), np.cos(ANGLE)]]
     )
     return local @ rotation.T + np.array([60.0, 30.0])
-
-
-def _file(*lines: str, data: bytes) -> bytes:
-    head = "".join(f"{line}\r\n" for line in lines).encode("latin-1")
-    return head + b"data_start" + data + DATA_END
 
 
 def _common(stem: str, start: str, duration: int) -> tuple[str, ...]:
@@ -61,7 +57,7 @@ def _write_pos(path, start: str, duration: int, pixels: np.ndarray) -> None:
         for k, row in enumerate(words)
     )
     path.write_bytes(
-        _file(
+        axona_file(
             *_common(path.stem, start, duration),
             "timebase 50 hz",
             "bytes_per_timestamp 4",
@@ -77,14 +73,11 @@ def _write_pos(path, start: str, duration: int, pixels: np.ndarray) -> None:
 
 def _write_tetrode(path, start: str, duration: int, stamps, waves) -> None:
     data = b"".join(
-        b"".join(
-            int(stamp).to_bytes(4, "big", signed=True) + wave[k].astype("i1").tobytes()
-            for k in range(4)
-        )
+        axona_spike(wave, (stamp,) * 4)
         for stamp, wave in zip(stamps, waves, strict=True)
     )
     path.write_bytes(
-        _file(
+        axona_file(
             *_common(path.stem, start, duration),
             "num_chans 4",
             "timebase 96000 hz",
@@ -110,7 +103,7 @@ def _write_cut(path, trial: str, clusters) -> None:
 
 def _write_egf(path, start: str, duration: int, values: np.ndarray) -> None:
     path.write_bytes(
-        _file(
+        axona_file(
             *_common(path.stem, start, duration),
             "num_chans 1",
             "sample_rate 4800 Hz",

@@ -15,6 +15,7 @@ import struct
 
 import numpy as np
 import pytest
+from dataset_helpers import meets
 from scipy.io import savemat
 
 from neurospatial._intervals import times_in_intervals
@@ -308,8 +309,8 @@ def test_a_candidate_overlaps_strictly_and_the_other_side_also_by_a_touch():
     """IntersectIV takes a strict overlap; DifferenceIV counts shared ends."""
     rows = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
     others = np.array([[2.0, 3.0], [5.5, 5.6]])
-    assert _meets(rows, others).tolist() == [False, False, True]
-    assert _meets(rows, others, closed=True).tolist() == [True, True, True]
+    assert meets(rows, others).tolist() == [False, False, True]
+    assert meets(rows, others, closed=True).tolist() == [True, True, True]
 
 
 def test_a_left_arm_on_the_right_of_travel_is_named_mirrored(session):
@@ -667,21 +668,13 @@ def _scan(model, trains) -> np.ndarray:
     return _sequences_in(model, *_summed_counts(chosen, start, stop))
 
 
-def _meets(rows, others, *, closed=False) -> np.ndarray:
-    """Which (n, 2) ``rows`` overlap any of ``others``; ``closed`` counts a touch."""
-    before, after = ("right", "left") if closed else ("left", "right")
-    started = np.searchsorted(np.sort(others[:, 0]), rows[:, 1], side=before)
-    ended = np.searchsorted(np.sort(others[:, 1]), rows[:, 0], side=after)
-    return started > ended
-
-
 def _eligible(sequences, events) -> np.ndarray:
     """getEligibleSequences.m's first steps: overlap with a candidate, then 50 ms."""
     from neurospatial.replay.methods import CAREY_2019
 
     (criterion,) = CAREY_2019.criteria
     lasting = sequences[:, 1] - sequences[:, 0] >= criterion.threshold - 1e-9
-    return sequences[_meets(sequences, events) & lasting]
+    return sequences[meets(sequences, events) & lasting]
 
 
 def _judged(rec, events, *, fit_on=None, decode=None):
@@ -697,10 +690,10 @@ def _judged(rec, events, *, fit_on=None, decode=None):
         _eligible(_scan(_rates_on_side(rec, side, fit_on), decode), events)
         for side in ("left", "right")
     )
-    hit_left, hit_right = _meets(events, left), _meets(events, right)
+    hit_left, hit_right = meets(events, left), meets(events, right)
     return {
-        "left": int(np.sum(~_meets(left, right, closed=True))),
-        "right": int(np.sum(~_meets(right, left, closed=True))),
+        "left": int(np.sum(~meets(left, right, closed=True))),
+        "right": int(np.sum(~meets(right, left, closed=True))),
         "events": int(np.sum(hit_left | hit_right)),
         "events_left": int(np.sum(hit_left & ~hit_right)),
         "events_right": int(np.sum(hit_right & ~hit_left)),

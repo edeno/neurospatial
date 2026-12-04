@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from dataset_helpers import meets
 
 from neurospatial.datasets import tirole_2022
 
@@ -487,16 +488,6 @@ def detect(session: str, speed: str) -> np.ndarray:
     return run_method("tirole_2022", signals)[["start_time", "end_time"]].to_numpy()
 
 
-def overlapping(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Whether each row of ``a`` overlaps a row of ``b`` (closed intervals)."""
-    if len(a) == 0 or len(b) == 0:
-        return np.zeros(len(a), bool)
-    b = b[np.argsort(b[:, 0])]
-    latest_end = np.maximum.accumulate(b[:, 1])
-    before = np.searchsorted(b[:, 0], a[:, 1], side="right") - 1
-    return (before >= 0) & (latest_end[np.maximum(before, 0)] >= a[:, 0])
-
-
 # ---------------------------------------------------------------- the checks
 
 
@@ -600,8 +591,8 @@ def detection_agreement(speed: str) -> dict[str, tuple[int, int, int, int]]:
         table[session] = (
             len(mine),
             len(theirs),
-            int(overlapping(theirs, mine).sum()),
-            int(overlapping(mine, theirs).sum()),
+            int(meets(theirs, mine, closed=True).sum()),
+            int(meets(mine, theirs, closed=True).sum()),
         )
     table["all"] = tuple(int(sum(row[i] for row in table.values())) for i in range(4))
     return table
