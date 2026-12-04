@@ -76,6 +76,7 @@ def _every_field_method() -> ReplayMethod:
         n_shuffles=49,
         alpha=0.01,
         p_count="k/n",
+        p_ties="exclude",
         p_comparison="<=",
         alternative="two-sided",
         use_absolute=True,
