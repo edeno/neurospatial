@@ -274,7 +274,7 @@ def test_trajectory_environment_runs_from_the_stem_to_the_arms_end():
     ("arms", "bad", "left", "right"),
     [
         ("LRLR", [], [0, 2], [1, 3]),
-        ("LRRRL", [2], [0, 4], [2, 3]),  # bad trial 2 is row 1
+        ("LRRRRL", [2], [0, 5], [2, 4]),  # bad trial 2 is row 1
         ("RRLLLL", [], [2, 3], [0, 1]),  # the nearest left trials to rows 0 and 1
         ("LLLR", [], [2], [3]),
         ("LRL", [], [2], [1]),  # rows 0 and 2 are as near row 1: the later one
@@ -282,6 +282,23 @@ def test_trajectory_environment_runs_from_the_stem_to_the_arms_end():
     ],
 )
 def test_matched_trials_take_the_nearest_of_the_commoner_side(arms, bad, left, right):
+    matched = carey_2019.matched_trials(
+        np.array(list(arms), dtype=object), np.array(bad, dtype=int)
+    )
+    assert matched[0].tolist() == left
+    assert matched[1].tolist() == right
+
+
+@pytest.mark.parametrize(
+    ("arms", "bad", "left", "right"),
+    [
+        ("LRLRL", [5], [0, 2, 4], [1, 3]),  # bad row 4 is kept: 3 left, 2 right
+        ("LRRRL", [2], [0, 4], [1, 2, 3]),
+        ("RLRL", [1, 4], [1, 3], [0, 2]),
+    ],
+)
+def test_equal_good_counts_keep_every_trial_as_the_code(arms, bad, left, right):
+    """GetMatchedTrials.m returns trial_iv_L and trial_iv_R whole on equal good counts."""
     matched = carey_2019.matched_trials(
         np.array(list(arms), dtype=object), np.array(bad, dtype=int)
     )

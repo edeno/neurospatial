@@ -62,7 +62,10 @@ and dispenser events, named as the lab's `getEvents_Tmaze.m` names them, and
 80 ms each. `rec.params["restriction"]` says what was withheld that day,
 `"layout"` where the food was, and `"in_paper"` whether the paper used the session.
 `rec.epochs["matched_left"]` and `["matched_right"]` are equal numbers of each
-side without the bad trials, the paper's rule.
+side without the bad trials, by the paper's code (`GetMatchedTrials.m`). When
+both sides have the same number of good trials, the code keeps every trial of
+each side, bad ones included, and so does the loader. In the 24 sessions this
+happens only on R042-2013-08-18, which has no bad trials.
 
 Sources read: the paper and its supplement (Nature Neuroscience 22, 1450-1459);
 the archive's `README.txt` and `datapackage.json`; the files; the paper's code

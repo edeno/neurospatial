@@ -612,7 +612,7 @@ def trajectory_environment(
 def matched_trials(
     arms: NDArray[Any], bad: NDArray[np.intp]
 ) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
-    """Equal numbers of left and right trials, nearest in order, as the paper's.
+    """Equal numbers of left and right trials, nearest in order, as the paper's code.
 
     ``GetMatchedTrials.m``: bad trials are left out; each trial of the rarer
     side, in order, takes the nearest unused trial of the other by trial
@@ -620,12 +620,18 @@ def matched_trials(
     paper: "(1) the number of left and right trials was equal and (2) the
     time difference between the left and right trials was minimized".
 
+    When both sides have the same number of good trials, the code returns
+    ``trial_iv_L`` and ``trial_iv_R`` whole, so every trial of each side is
+    kept, bad ones included, and the two sides can then differ in number.
+    This follows the code. In the 24 sessions only R042-2013-08-18 has equal
+    counts, and it has no bad trials.
+
     Parameters
     ----------
     arms : ndarray of str, shape (n_trials,)
         ``"L"`` or ``"R"``.
     bad : ndarray of int, shape (n_bad,)
-        1-based trial numbers to leave out, as ``keys.m`` lists them.
+        1-based numbers of the bad trials, as ``keys.m`` lists them.
 
     Returns
     -------
@@ -634,16 +640,22 @@ def matched_trials(
 
     Examples
     --------
-    >>> left, right = matched_trials(np.array(list("LRRRL")), np.array([2]))
+    >>> left, right = matched_trials(np.array(list("LRRRRL")), np.array([2]))
     >>> left.tolist(), right.tolist()
-    ([0, 4], [2, 3])
+    ([0, 5], [2, 4])
+
+    Two good trials on each side: every trial is returned, the bad one too.
+
+    >>> left, right = matched_trials(np.array(list("LRLRL")), np.array([5]))
+    >>> left.tolist(), right.tolist()
+    ([0, 2, 4], [1, 3])
     """
     usable = np.ones(arms.size, dtype=bool)
     usable[np.asarray(bad, dtype=np.intp) - 1] = False
     left = np.flatnonzero((arms == "L") & usable)
     right = np.flatnonzero((arms == "R") & usable)
     if left.size == right.size:
-        return left, right
+        return np.flatnonzero(arms == "L"), np.flatnonzero(arms == "R")
     few, many = (left, right) if left.size < right.size else (right, left)
     pool = many.tolist()
     chosen = []
@@ -893,6 +905,7 @@ def _watch_outs(
     off_track: NDArray[np.bool_],
     units: Any,
     graph: nx.Graph,
+    matched: tuple[NDArray[np.intp], NDArray[np.intp]],
 ) -> tuple[str, ...]:
     """The findings this session's files give, each with its numbers."""
     n_lost = int(np.sum(~tracked_mask(positions)))
@@ -934,10 +947,17 @@ def _watch_outs(
             f"file names {paper}, so rec.lfp.ripple_channels starts with {paper}."
         )
     if bad:
+        kept_bad = np.isin(np.asarray(bad) - 1, np.concatenate(matched))
+        handled = (
+            "keep them: both sides have the same number of good trials, and "
+            "GetMatchedTrials.m then returns every trial of each side"
+            if kept_bad.any()
+            else "leave them out, as the paper's code does"
+        )
         notes.append(
             f"Trials {bad} are keys.m's badTrials, where the rat was interfered "
             "with; rec.trials.bad marks them, and epochs['matched_left'] and "
-            "['matched_right'] leave them out, as the paper's code does."
+            f"['matched_right'] {handled}."
         )
     if entry.session not in PAPER_SESSIONS:
         notes.append(
@@ -1105,6 +1125,7 @@ def load_session(
                 distance > width / 2,
                 units,
                 graph,
+                matched,
             ),
         ),
         lfp=_lfp_source(entry, keys, folder),
