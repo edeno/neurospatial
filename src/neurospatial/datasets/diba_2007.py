@@ -76,6 +76,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial.datasets import _pickled
 from neurospatial.datasets._checks import _count
 from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._neuroscope import (
@@ -84,7 +85,12 @@ from neurospatial.datasets._neuroscope import (
     read_res_clu,
 )
 from neurospatial.datasets._params import alternating_blocks
-from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
+from neurospatial.datasets._pickled import (
+    inert_fields,
+    nelpy_signal,
+    nelpy_support,
+    read_dill_pickle,
+)
 from neurospatial.datasets._recording import Conversion, Recording, tracked_mask
 from neurospatial.datasets._tracks import (
     end_to_end_runs,
@@ -145,23 +151,12 @@ POSITION_SESSION = "2006-6-7_16-40-19"
 POSITION_FILE = "fig1.nel"
 _POSITION_KEY = "16-40-19"
 #: The nelpy classes the file pickles, each read as an inert container.
-NELPY_CLASSES = frozenset(
-    {
-        "hmmlearn.base.ConvergenceMonitor",
-        "nelpy.auxiliary._results.ResultsContainer",
-        "nelpy.auxiliary._tuningcurve.TuningCurve1D",
-        "nelpy.core._analogsignalarray.AnalogSignalArray",
-        "nelpy.core._analogsignalarray.EpochSignalSlicer",
-        "nelpy.core._epocharray.EpochArray",
-        "nelpy.core._spiketrain.BinnedSpikeTrainArray",
-        "nelpy.core._spiketrain.EpochUnitSlicer",
-        "nelpy.core._spiketrain.ItemGetter_iloc",
-        "nelpy.core._spiketrain.ItemGetter_loc",
-        "nelpy.core._spiketrain.SpikeTrainArray",
-        "nelpy.hmmutils.PoissonHMM",
-        "scipy.interpolate.interpolate.interp1d",
-    }
-)
+NELPY_CLASSES = _pickled.NELPY_CLASSES | {
+    "hmmlearn.base.ConvergenceMonitor",
+    "nelpy.auxiliary._tuningcurve.TuningCurve1D",
+    "nelpy.hmmutils.PoissonHMM",
+    "scipy.interpolate.interpolate.interp1d",
+}
 #: Functions, types, containers and module namespaces the file names (in its
 #: HMM and tuning-curve objects), each read as an inert stand-in.
 STAND_INS = frozenset(
@@ -814,15 +809,11 @@ def _position_file(path: Path) -> dict[str, Any]:
         msg = f"{path.name}: expected one session {_POSITION_KEY!r}, found {list(sessions)}"
         raise ValueError(msg)
     session = sessions[_POSITION_KEY]
-    position = inert_fields(session["pos2d"])
-    times = np.asarray(position["_time"], dtype=np.float64)
-    positions = np.asarray(position["_ydata"], dtype=np.float64)
+    times, positions = nelpy_signal(session["pos2d"])
     if positions.shape != (2, times.size):
         msg = f"{path.name}: pos2d has shape {positions.shape}, not (2, {times.size})"
         raise ValueError(msg)
-    support = np.asarray(
-        inert_fields(position["_support"])["_time"], dtype=np.float64
-    ).reshape(-1, 2)
+    support = nelpy_support(session["pos2d"])
     return {"times": times, "positions": positions.T, "support": support}
 
 

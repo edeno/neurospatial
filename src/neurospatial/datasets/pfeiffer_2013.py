@@ -81,7 +81,13 @@ from neurospatial.datasets._arenas import PLACEMENT_TRIM, fitted_rectangle
 from neurospatial.datasets._catalog import SessionEntry
 from neurospatial.datasets._checks import _count, gap_stats
 from neurospatial.datasets._params import alternating_blocks
-from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
+from neurospatial.datasets._pickled import (
+    NELPY_CLASSES,
+    inert_fields,
+    nelpy_signal,
+    nelpy_support,
+    read_dill_pickle,
+)
 from neurospatial.datasets._recording import Conversion, Recording, tracked_mask
 
 if TYPE_CHECKING:
@@ -127,20 +133,6 @@ BLOCK = 60.0
 #: file's own support of the position signal breaks at every such interval.
 GAP_PERIODS = 2.0
 
-#: The ``nelpy`` classes the file pickles, each read as an inert container.
-NELPY_CLASSES = frozenset(
-    {
-        "nelpy.auxiliary._results.ResultsContainer",
-        "nelpy.core._analogsignalarray.AnalogSignalArray",
-        "nelpy.core._analogsignalarray.EpochSignalSlicer",
-        "nelpy.core._epocharray.EpochArray",
-        "nelpy.core._spiketrain.BinnedSpikeTrainArray",
-        "nelpy.core._spiketrain.EpochUnitSlicer",
-        "nelpy.core._spiketrain.ItemGetter_iloc",
-        "nelpy.core._spiketrain.ItemGetter_loc",
-        "nelpy.core._spiketrain.SpikeTrainArray",
-    }
-)
 #: The file's key for the one session it holds.
 _RAT_DAY = ("Rat1", "Day1")
 
@@ -621,7 +613,6 @@ def load_session(
 
     session = _session(Path(path_or_stream))
     trains_obj = inert_fields(_named(session, "st"))
-    position = inert_fields(_named(session, "pos"))
     unit_ids = [int(unit) for unit in trains_obj["_unit_ids"]]
     trains = tuple(
         np.asarray(train, dtype=np.float64).ravel() for train in trains_obj["_time"]
@@ -635,8 +626,8 @@ def load_session(
         {"brain_region": ["dorsal CA1"] * len(unit_ids), "label": labels},
         index=pd.Index(unit_ids, name="unit_id"),
     )
-    times = np.asarray(position["_time"], dtype=np.float64)
-    positions = np.asarray(position["_ydata"], dtype=np.float64).T
+    times, positions = nelpy_signal(_named(session, "pos"))
+    positions = positions.T
     windows = np.asarray(
         inert_fields(_named(session, "BradRippleStartEndTimes"))["_time"],
         dtype=np.float64,
@@ -644,9 +635,7 @@ def load_session(
     significant = _significant(
         len(windows), np.asarray(_named(session, "BradSignificantRippleIDs"))
     )
-    support = np.asarray(
-        inert_fields(trains_obj["_support"])["_time"], dtype=np.float64
-    ).reshape(-1, 2)
+    support = nelpy_support(_named(session, "st"))
     env, placement = _declared_square(positions)
     span = np.ptp(positions[tracked_mask(positions)], axis=0)
     train, test = alternating_blocks(float(support[0, 0]), float(support[-1, 1]), BLOCK)
