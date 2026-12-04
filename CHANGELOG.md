@@ -50,6 +50,12 @@
   changed, so every pinned agreement stands. `tests/data/tirole_2022/ours.npz`
   holds the re-judged tables. The segment-detection test of `IGATA_2021` reads its
   shuffles decoded again as shares, as it reads the event.
+- A tested trajectory quantity (`tested_quantities`) on a template of a joint
+  decode reads the template's share as its criterion and `trajectory_metrics`
+  do, in the event and in its shuffles. `mean_peak_probability` was read from
+  the posterior given the template, so its tested value could differ from the
+  same quantity as a criterion; the other testable quantities read positions
+  and were already the same. No preset tests `mean_peak_probability`.
 - `replay_significance`'s observed score no longer depends on which nulls run:
   it is always read from the joint decode, and decoding again must reproduce it.
 - A bare share is refused: `trajectory_metrics`, `replay_segments`,

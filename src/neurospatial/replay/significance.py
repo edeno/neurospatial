@@ -2195,12 +2195,17 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
         _CircularSequenceScorer,
         fit_circular_sequence,
     )
-    from neurospatial.replay.methods import _segment_detected
+    from neurospatial.replay.methods import _segment_detected, _trajectory_quantity
 
     def segment_scorer(
         env: Environment, posterior: Any, times: Any, **options: Any
     ) -> _Scorer:
         return _CallScorer(_segment_detected, env, posterior, times, options)
+
+    def quantity_scorer(
+        env: Environment, posterior: Any, times: Any, **options: Any
+    ) -> _Scorer:
+        return _CallScorer(_trajectory_quantity, env, posterior, times, options)
 
     return MappingProxyType(
         {
@@ -2223,6 +2228,11 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
             # share, in the event and in its shuffles.
             _segment_detected: _ScoreSpec(
                 segment_scorer, reads_share=lambda _: "share"
+            ),
+            # Tested trajectory quantities read a share as the criteria and
+            # trajectory_metrics do: peaks from the share.
+            _trajectory_quantity: _ScoreSpec(
+                quantity_scorer, reads_share=lambda _: "share"
             ),
         }
     )

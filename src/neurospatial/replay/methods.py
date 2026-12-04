@@ -3137,15 +3137,27 @@ def _segment_rows(
 
 def _trajectory_quantity(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     *,
     quantity: str,
 ) -> SimpleNamespace:
-    """One scalar of :func:`trajectory_metrics`, as a score to test."""
-    from neurospatial.replay.criteria import trajectory_metrics
+    """One scalar of :func:`trajectory_metrics`, as a score to test.
 
-    metrics = trajectory_metrics(env, posterior, times)
+    A template's share of a joint decode is read as the criteria and
+    :func:`trajectory_metrics` read it: positions given the template, peak
+    probabilities from the share.
+    """
+    from neurospatial.replay.criteria import _trajectory_metrics
+
+    metrics, _ = _trajectory_metrics(
+        env,
+        posterior,
+        times,
+        spike_counts=None,
+        metric=None,
+        operation="trajectory_metrics()",
+    )
     return SimpleNamespace(score=float(getattr(metrics, quantity)))
 
 
