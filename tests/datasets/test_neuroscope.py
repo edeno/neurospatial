@@ -102,3 +102,17 @@ def test_whl_keeps_the_frames_as_stored(tmp_path):
     (tmp_path / "t.whl").write_text("1 2 3\n")
     with pytest.raises(ValueError, match="pairs"):
         read_whl(tmp_path / "t.whl")
+
+
+@pytest.mark.parametrize("text", ["", "\n  \n"], ids=["empty", "blank lines"])
+def test_whl_without_frames_is_refused_as_empty(tmp_path, text):
+    (tmp_path / "s.whl").write_text(text)
+    with pytest.raises(ValueError, match=r"s\.whl: holds no frames; the file is empty"):
+        read_whl(tmp_path / "s.whl")
+
+
+def test_res_clu_with_an_empty_clu_is_refused(tmp_path):
+    write_session(tmp_path, "s", shanks={1: ([5, 9, 30], [2, 0, 3], 4)})
+    (tmp_path / "s.clu.1").write_text("")
+    with pytest.raises(ValueError, match=r"s\.clu\.1: empty; a \.clu file opens"):
+        read_res_clu(tmp_path / "s.res.1", tmp_path / "s.clu.1")
