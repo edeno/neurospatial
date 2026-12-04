@@ -7,7 +7,8 @@ the number of clusters on its first line, then one cluster per spike of the
 the acquisition parameters (wideband and LFP rates, channel count, voltage
 range and amplification); ``<base>.eeg``, the LFP, little-endian int16
 samples interleaved over every channel; and, where the session was tracked,
-``<base>.whl``, one video frame per line. Each function reads one file and
+``<base>.whl``, one video frame per line. Each function reads one file, or
+for :func:`read_res_clu` the ``.res`` and ``.clu`` pair of one shank, and
 returns what it stores: choosing units, scales or rules for missing samples
 is the loader's.
 """
@@ -62,6 +63,15 @@ class Acquisition(NamedTuple):
 def read_acquisition(path: str | os.PathLike[str]) -> Acquisition:
     """The acquisition parameters of a NeuroSuite ``.xml`` file.
 
+    Parameters
+    ----------
+    path : str or path
+        The session's ``<base>.xml``.
+
+    Returns
+    -------
+    Acquisition
+
     Raises
     ------
     ValueError
@@ -104,6 +114,14 @@ def read_res_clu(
 ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
     """Spike samples and cluster ids of one shank, one entry per detected spike.
 
+    Parameters
+    ----------
+    res_path : str or path
+        The shank's ``<base>.res.<shank>``: one wideband sample per line.
+    clu_path : str or path
+        The shank's ``<base>.clu.<shank>``: the cluster count, then one
+        cluster per spike of the ``.res`` file.
+
     Returns
     -------
     samples : ndarray of int64, shape (n_spikes,)
@@ -114,11 +132,16 @@ def read_res_clu(
     Raises
     ------
     ValueError
-        If the two files hold different numbers of spikes, or the ``.clu``
-        file uses a cluster at or above the count on its first line.
+        If the ``.clu`` file is empty, the two files hold different numbers
+        of spikes, or the ``.clu`` file uses a cluster at or above the count
+        on its first line.
     """
+    clu_text = Path(clu_path).read_text(encoding="latin-1").split()
+    if not clu_text:
+        msg = f"{Path(clu_path).name}: empty; a .clu file opens with its cluster count"
+        raise ValueError(msg)
+    clu = np.array(clu_text, dtype=np.int64)
     samples = np.loadtxt(res_path, dtype=np.int64, ndmin=1)
-    clu = np.loadtxt(clu_path, dtype=np.int64, ndmin=1)
     n_clusters, clusters = int(clu[0]), clu[1:]
     if clusters.shape != samples.shape:
         msg = (
@@ -140,6 +163,19 @@ def read_eeg(
 ) -> NDArray[np.int16]:
     """Chosen channels of a ``.eeg`` file, as stored, shape (n_time, n_chosen).
 
+    Parameters
+    ----------
+    path : str or path
+        The session's ``<base>.eeg``.
+    n_channels : int
+        The channels interleaved in the file (:attr:`Acquisition.n_channels`).
+    channels : tuple of int
+        The channels to read, from 0, in the order of the returned columns.
+
+    Returns
+    -------
+    ndarray of int16, shape (n_time, n_chosen)
+
     Raises
     ------
     ValueError
@@ -160,13 +196,27 @@ def read_eeg(
 def read_whl(path: str | os.PathLike[str]) -> NDArray[np.float64]:
     """The frames of a ``.whl`` file as stored, shape (n_frames, n_columns).
 
+    Parameters
+    ----------
+    path : str or path
+        The session's ``<base>.whl``: one frame per line, x and y of each
+        tracked light.
+
+    Returns
+    -------
+    ndarray, shape (n_frames, n_columns)
+
     Raises
     ------
     ValueError
-        If the file is empty or its columns are not (x, y) pairs.
+        If the file holds no frames or its columns are not (x, y) pairs.
     """
-    frames = np.loadtxt(path, dtype=np.float64, ndmin=2)
-    if frames.size == 0 or frames.shape[1] % 2:
+    lines = Path(path).read_text(encoding="latin-1").splitlines()
+    if not any(line.strip() for line in lines):
+        msg = f"{Path(path).name}: holds no frames; the file is empty"
+        raise ValueError(msg)
+    frames = np.loadtxt(lines, dtype=np.float64, ndmin=2)
+    if frames.shape[1] % 2:
         msg = f"{Path(path).name}: {frames.shape[1]} columns, not (x, y) pairs"
         raise ValueError(msg)
     return frames

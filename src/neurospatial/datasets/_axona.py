@@ -124,14 +124,28 @@ def _number(header: dict[str, str], key: str, path: str | os.PathLike[str]) -> f
 
 
 def _data(path: str | os.PathLike[str], offset: int, n_bytes: int) -> bytes:
-    """``n_bytes`` of data from ``offset``, checked to end with ``data_end``."""
+    """``n_bytes`` of data from ``offset``, checked to end the file with ``data_end``.
+
+    The file must be exactly its header, ``n_bytes`` and the end marker long:
+    bytes past the marker, or fewer data bytes, mean the header does not
+    describe the file.
+    """
+    expected = offset + n_bytes + len(DATA_END)
+    actual = Path(path).stat().st_size
+    if actual != expected:
+        msg = (
+            f"{Path(path).name}: the header's counts give {n_bytes} data bytes, so "
+            f"with its header and end marker the file should be {expected} bytes, "
+            f"but it is {actual}"
+        )
+        raise ValueError(msg)
     with Path(path).open("rb") as stream:
         stream.seek(offset)
         data = stream.read(n_bytes + len(DATA_END))
-    if len(data) < n_bytes or data[n_bytes:] != DATA_END:
+    if data[n_bytes:] != DATA_END:
         msg = (
-            f"{Path(path).name}: the header's counts give {n_bytes} data bytes, but "
-            f"the file holds {len(data) - len(DATA_END)} before its end marker"
+            f"{Path(path).name}: the file is the length its header gives, but its "
+            f"last {len(DATA_END)} bytes are not the end marker 'data_end'"
         )
         raise ValueError(msg)
     return data[:n_bytes]
@@ -142,13 +156,16 @@ def _records_before_zeros(
 ) -> bytes | None:
     """The whole records before a zero-filled end, or None if the file has none.
 
-    A zero-filled end: the file is as long as ``n_records`` and its end marker
-    give, and its bytes are zero from some point on, the marker's included;
-    the bytes from there were lost and the file filled to its length. The
-    record the zeros begin inside is left out with the lost ones, since its
-    zero bytes cannot be told from lost ones.
+    A zero-filled end: the file is exactly as long as its header,
+    ``n_records`` and its end marker give, and its bytes are zero from some
+    point to its end, the marker's included; the bytes from there were lost
+    and the file filled to its length. The record the zeros begin inside is
+    left out with the lost ones, since its zero bytes cannot be told from
+    lost ones.
     """
     n_bytes = n_records * record_bytes
+    if Path(path).stat().st_size != offset + n_bytes + len(DATA_END):
+        return None
     with Path(path).open("rb") as stream:
         stream.seek(offset)
         data = stream.read(n_bytes + len(DATA_END))
@@ -211,9 +228,10 @@ def read_tetrode(path: str | os.PathLike[str]) -> AxonaSpikes:
     ValueError
         If the header does not describe that layout (4 channels, 4-byte
         timestamps, 1-byte samples, ``spike_format t,ch1,t,ch2,t,ch3,t,ch4``),
-        the data do not hold ``num_spikes`` spikes before ``data_end`` and are
-        not zero-filled from some point to the file's end, or the four
-        channels of a spike carry different timestamps.
+        the file is not exactly its header, ``num_spikes`` spikes and
+        ``data_end`` long, its ``data_end`` is missing and its bytes are not
+        zero from some point to its end, or the four channels of a spike
+        carry different timestamps.
     """
     header, offset = read_header(path)
     layout = {
@@ -308,8 +326,8 @@ def read_position(path: str | os.PathLike[str]) -> PositionTrack:
     ------
     ValueError
         If the header does not describe 4-byte frame counters and 2-byte
-        words, or the data do not hold ``num_pos_samples`` records before
-        ``data_end``.
+        words, or the file is not exactly its header, ``num_pos_samples``
+        records and ``data_end``.
     """
     header, offset = read_header(path)
     if (
@@ -359,8 +377,8 @@ def read_continuous(
     Raises
     ------
     ValueError
-        If ``bytes_per_sample`` is neither 1 nor 2, or the data do not hold the
-        header's sample count before ``data_end``.
+        If ``bytes_per_sample`` is neither 1 nor 2, or the file is not
+        exactly its header, the header's sample count and ``data_end``.
     """
     header, offset = read_header(path)
     width = int(_number(header, "bytes_per_sample", path))
@@ -395,27 +413,36 @@ def read_cut(path: str | os.PathLike[str]) -> tuple[NDArray[np.int64], str]:
     Raises
     ------
     ValueError
-        If the file has no ``Exact_cut_for:`` line or holds a different number
-        of ids from the count it states.
+        If the file has no ``Exact_cut_for:`` line, that line is not
+        ``Exact_cut_for: <trial> spikes: <n>`` with an integer ``n``, an id is
+        not an integer, or the file holds a different number of ids from the
+        count it states.
     """
+    name = Path(path).name
     tokens = Path(path).read_text(encoding="latin-1").split()
-    try:
-        at = tokens.index("Exact_cut_for:")
-        trial, label, count = tokens[at + 1 : at + 4]
-    except ValueError as exc:
-        msg = f"{Path(path).name}: no 'Exact_cut_for:' line; not a Tint cut file"
-        raise ValueError(msg) from exc
-    if label != "spikes:":
+    if "Exact_cut_for:" not in tokens:
+        msg = f"{name}: no 'Exact_cut_for:' line; not a Tint cut file"
+        raise ValueError(msg)
+    at = tokens.index("Exact_cut_for:")
+    line = tokens[at + 1 : at + 4]
+    if len(line) < 3 or line[1] != "spikes:":
         msg = (
-            f"{Path(path).name}: 'Exact_cut_for: {trial}' is not followed by 'spikes:'"
+            f"{name}: 'Exact_cut_for: {' '.join(line)}' is not "
+            "'Exact_cut_for: <trial> spikes: <n>'"
         )
         raise ValueError(msg)
-    clusters = np.array(tokens[at + 4 :], dtype=np.int64)
-    if clusters.size != int(count):
+    trial, _, count = line
+    try:
+        n_stated = int(count)
+        clusters = np.array(tokens[at + 4 :], dtype=np.int64)
+    except ValueError as exc:
         msg = (
-            f"{Path(path).name}: states {count} spikes but holds {clusters.size} "
-            "cluster ids"
+            f"{name}: after 'Exact_cut_for: {trial} spikes:' the count and the "
+            f"cluster ids must be integers ({exc})"
         )
+        raise ValueError(msg) from exc
+    if clusters.size != n_stated:
+        msg = f"{name}: states {n_stated} spikes but holds {clusters.size} cluster ids"
         raise ValueError(msg)
     return clusters, trial
 
@@ -436,12 +463,20 @@ def read_clu(path: str | os.PathLike[str]) -> NDArray[np.int64]:
     Raises
     ------
     ValueError
-        If any id exceeds the count on the first line.
+        If the file is empty, or an id is negative or exceeds the count on
+        the first line.
     """
+    name = Path(path).name
     values = np.array(Path(path).read_text(encoding="latin-1").split(), dtype=np.int64)
+    if values.size == 0:
+        msg = f"{name}: empty; a .clu file opens with its cluster count"
+        raise ValueError(msg)
     n_clusters, clusters = int(values[0]), values[1:]
-    if clusters.size and (clusters.min() < 0 or clusters.max() > n_clusters):
-        msg = f"{Path(path).name}: ids run to {clusters.max()}, past its {n_clusters}"
+    if clusters.size and clusters.min() < 0:
+        msg = f"{name}: holds negative cluster ids (lowest {clusters.min()})"
+        raise ValueError(msg)
+    if clusters.size and clusters.max() > n_clusters:
+        msg = f"{name}: ids run to {clusters.max()}, past its {n_clusters}"
         raise ValueError(msg)
     return clusters
 

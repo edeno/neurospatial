@@ -483,7 +483,8 @@ def _session(path: Path) -> dict[str, Any]:
     rat, day = _RAT_DAY
     days = _named(root, "data")
     if list(days) != [rat] or list(days[rat]) != [day]:
-        msg = f"expected one session {rat}/{day}; the file holds {root['ratdays']}"
+        held = {name: sorted(days[name]) for name in sorted(days)}
+        msg = f"expected one session {rat}/{day}; the file's 'data' holds {held}"
         raise ValueError(msg)
     session: dict[str, Any] = days[rat][day]
     return session
@@ -708,7 +709,7 @@ def load_session(
                 "seconds",
                 "inferred",
                 "nelpy stores times in seconds; the position samples are a "
-                f"median {1e3 / entry.info.stated.sampling_rate:.1f} ms apart "
+                f"median {1e3 / entry.stated.sampling_rate:.1f} ms apart "
                 f"(the paper's camera ran at 60 Hz) and the spikes, the position "
                 "and the 322 windows lie within one span, "
                 f"{support[0, 0]:.1f} to {support[-1, 1]:.1f} s",

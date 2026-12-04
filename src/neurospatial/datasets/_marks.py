@@ -76,8 +76,12 @@ class SpikeMarks:
     Raises
     ------
     InputError
-        If the arrays disagree in length or shape, times are not sorted and
-        finite, or ``basis`` is not a Conversion.
+        Listing every problem at once: no electrodes, or one named twice;
+        another number of ``times``, ``amplitudes`` or ``clusters`` arrays
+        than electrodes; an electrode's times not a sorted, finite 1-D array;
+        its amplitudes not of shape ``(n_spikes, n_channels)`` or its clusters
+        not of shape ``(n_spikes,)``; ``regions`` naming an electrode not in
+        ``electrodes``; an empty ``unit``; or ``basis`` not a Conversion.
     """
 
     electrodes: tuple[str, ...]
@@ -157,30 +161,40 @@ class SpikeMarks:
         return self.electrodes.index(electrode)
 
     def select(
-        self, electrode: str, intervals: NDArray[np.float64] | None = None
+        self, electrode: str, intervals: Any = None
     ) -> tuple[NDArray[np.float64], NDArray[np.float32]]:
         """One electrode's spike times and amplitudes, within ``intervals``.
 
         Parameters
         ----------
         electrode : str
-        intervals : ndarray, shape (n, 2), optional
-            Sorted, disjoint ``[start, stop)`` rows, seconds; every spike by
-            default.
+        intervals : (start, stop), array-like of shape (n, 2), Intervals, \
+IntervalSet, or None, optional
+            Half-open ``[start, stop)`` windows in seconds, read as every
+            analysis's ``epochs=`` (:func:`~neurospatial.behavior.in_epochs`):
+            rows in any order, overlapping or touching rows merged. Every
+            spike by default.
 
         Returns
         -------
         times : ndarray, shape (n_kept,)
         amplitudes : ndarray, shape (n_kept, n_channels)
+
+        Raises
+        ------
+        InputError
+            If ``electrode`` is not one of ``electrodes``.
+        ValueError
+            If ``intervals`` has a row with a non-finite bound or ``stop <=
+            start``, or another shape than ``(n, 2)``.
         """
+        from neurospatial.behavior import in_epochs
+
         k = self._index(electrode)
         times, amplitudes = self.times[k], self.amplitudes[k]
         if intervals is None:
             return times, amplitudes
-        rows = np.asarray(intervals, dtype=np.float64).reshape(-1, 2)
-        row = np.searchsorted(rows[:, 0], times, side="right") - 1
-        kept = row >= 0
-        kept[kept] = times[kept] < rows[row[kept], 1]
+        kept = in_epochs(times, intervals)
         return times[kept], amplitudes[kept]
 
     def waveforms(self, electrode: str) -> NDArray[np.float32]:
@@ -198,17 +212,23 @@ class SpikeMarks:
         Raises
         ------
         InputError
-            If ``electrode`` is unknown.
-        ValueError
-            If the reader returns another number of spikes or channels.
+            If ``electrode`` is unknown, or the reader returns another number
+            of spikes or channels.
         """
         k = self._index(electrode)
         waves = np.asarray(self.reader(self.folder, electrode), dtype=np.float32)
         expected = (self.times[k].size, self.amplitudes[k].shape[1])
         if waves.ndim != 3 or waves.shape[:2] != expected:
-            msg = (
-                f"waveforms of {electrode}: shape {waves.shape}, not "
-                f"({expected[0]}, {expected[1]}, n_samples)"
+            raise InputError(
+                _format_error(
+                    f"The waveforms read for {electrode} have shape "
+                    f"{waves.shape}, not ({expected[0]}, {expected[1]}, n_samples).",
+                    why="each waveform must pair with one spike of "
+                    f"rec.marks.times[{electrode!r}], in order, and the channels "
+                    "of its amplitudes.",
+                    fix="the dataset's waveform reader and its spike times "
+                    "disagree; check that the fetched files are the session's "
+                    "and report it if they are.",
+                )
             )
-            raise ValueError(msg)
         return waves

@@ -277,6 +277,18 @@ def test_fetch_all_refuses_without_room(synthetic, monkeypatch):
     assert not (synthetic.cache / DATASET).exists()
 
 
+def test_fetch_all_refuses_a_stream_only_session_before_downloading(synthetic):
+    """A session too large to download refuses fetch_all, which downloads nothing."""
+    synthetic.registry["archive"]["stream_only"] = "each file is 40 GB"
+    synthetic.registry_path.write_text(json.dumps(synthetic.registry))
+    with pytest.raises(
+        InputError,
+        match=r"cannot download 2 of its sessions \(s1, clock_off\): each file is 40 GB",
+    ):
+        fetch_all(DATASET, cache=synthetic.cache)
+    assert not (synthetic.cache / DATASET).exists()
+
+
 @pytest.fixture
 def zipped(synthetic):
     """A session read from two of the three members of a local zip."""

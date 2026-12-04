@@ -659,6 +659,25 @@ def _headings(
     return np.asarray(np.angle(np.exp(1j * angle)), dtype=np.float64)
 
 
+def _light_bearing(trial: _Trial) -> float:
+    """The big LED's ``lightBearing_1`` from the trial's ``.set``, degrees.
+
+    The angle of the light from the head's axis, which :func:`_headings`
+    takes for the heading watch-out. dacqUSB writes it in every two-spot
+    ``.set`` file; a file without it is refused rather than read as 0, which
+    would turn the light's mounting into a heading error.
+    """
+    try:
+        return float(trial.settings["lightBearing_1"].split()[0])
+    except (KeyError, IndexError, ValueError) as exc:
+        value = trial.settings.get("lightBearing_1")
+        msg = (
+            f"{trial.stem}.set: lightBearing_1 is {value!r}, not an angle in "
+            "degrees; the LEDs' direction cannot be compared with the head's"
+        )
+        raise ValueError(msg) from exc
+
+
 def z_track_graph(nodes: NDArray[np.float64]) -> nx.Graph:
     """The Z-track as a graph of its four ends and corners.
 
@@ -1277,9 +1296,16 @@ def _lfp_source(
         name = Path(file.path).name
         stem, _, suffix = name.partition(".egf")
         trial = next(t for t in trials if t.stem == stem)
-        channel = _egf_channel(trial.settings, int(suffix or 1))
+        slot = int(suffix or 1)
+        channel = _egf_channel(trial.settings, slot)
         if channel is None:
-            continue
+            msg = (
+                f"{name}: {stem}.set does not save EEG slot {slot} on a channel "
+                f"(saveEEG_ch_{slot} {trial.settings.get(f'saveEEG_ch_{slot}')!r}, "
+                f"EEG_ch_{slot} {trial.settings.get(f'EEG_ch_{slot}')!r}), so the "
+                "channel this .egf holds is unknown"
+            )
+            raise ValueError(msg)
         label = _channel_name(channel)
         layout[name] = (label, trial.start, channel)
         files.append(
@@ -1511,8 +1537,10 @@ def load_session(
     ------
     ValueError
         If a trial lacks its ``.set`` or ``.pos``, two trials overlap, a cut
-        file is for another trial or another number of spikes, or a file
-        breaks its format.
+        file is for another trial or another number of spikes, the track
+        trial's ``.set`` has no ``lightBearing_1`` angle, an ``.egf`` file's
+        slot is not saved on a channel in its ``.set``, or a file breaks its
+        format.
 
     Warns
     -----
@@ -1532,7 +1560,7 @@ def load_session(
     times = track.times
     positions = _positions_cm(track, 0)
     little = _positions_cm(track, 1)
-    bearing = float(track_trial.settings.get("lightBearing_1", "0"))
+    bearing = _light_bearing(track_trial)
     headings = _headings(positions, little, bearing)
     env, nodes, width, placement = _declared_track(times, positions, entry.session)
     linear, distance = _linear(positions, nodes)

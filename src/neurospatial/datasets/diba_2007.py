@@ -70,8 +70,9 @@ import io
 import itertools
 import os
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -440,8 +441,9 @@ def load_session(
     ------
     ValueError
         If the ``.xml`` states another wideband rate than 32,552 Hz, the
-        metadata tables do not list the session, or the position file holds
-        another session or layout.
+        metadata tables do not list the session, the cell table gives a unit
+        a cellType other than ``p``, ``i`` or ``n``, or the position file
+        holds another session or layout.
     pickle.UnpicklingError
         If the position file names a global outside the allow-list.
     """
@@ -477,13 +479,26 @@ def load_session(
             )
             ids.append(f"{shank}.{cluster}")
             label = tables.cell_types.get((topdir, shank, cluster))
+            if label and label not in _LABELS:
+                msg = (
+                    f"{session}: hc-3's cell table gives unit {shank}.{cluster} "
+                    f"cellType {label!r}, not one of {sorted(_LABELS)}"
+                )
+                raise ValueError(msg)
             rows.append(
                 {
-                    "brain_region": regions[shank - 1],
-                    "label": _LABELS.get(label, np.nan) if label else np.nan,
+                    "brain_region": _shank_region(regions, shank),
+                    "label": _LABELS[label] if label else np.nan,
                 }
             )
     units = pd.DataFrame(rows, index=pd.Index(ids, name="unit_id"))
+    unplaced = sorted(
+        {
+            int(uid.split(".")[0])
+            for uid, row in zip(ids, rows, strict=True)
+            if row["brain_region"] is None
+        }
+    )
     listed = {key for key in tables.cell_types if key[0] == topdir}
     seen = {
         (topdir, int(shank), int(cluster))
@@ -497,7 +512,7 @@ def load_session(
         **entry.identity(folder),
         "animal": f"rat {animal}",
         "apparatus": _BEHAVIOR.get(behavior, behavior),
-        "brain_regions": tuple(dict.fromkeys(regions)),
+        "brain_regions": tuple(dict.fromkeys(r for r in regions if r is not None)),
         "spike_times": tuple(trains),
         "units": units,
         "lfp": lfp,
@@ -533,6 +548,15 @@ def load_session(
                 "the day's sorting covers every session of the day."
             ]
             if absent
+            else []
+        ),
+        *(
+            [
+                f"hc-3's electrode table gives no region for "
+                f"{_count(len(unplaced), 'shank')} ({', '.join(map(str, unplaced))}): "
+                "their units' brain_region is missing."
+            ]
+            if unplaced
             else []
         ),
         *(
@@ -622,6 +646,19 @@ def _paper_link(session: str) -> str:
     )
 
 
+class _SessionRow(NamedTuple):
+    """One row of hc-3's session table."""
+
+    topdir: str
+    behavior: str
+    duration: float
+
+
+def _shank_region(regions: tuple[str | None, ...], shank: int) -> str | None:
+    """The region of ``shank`` (from 1) in hc-3's electrode table; None where blank."""
+    return regions[shank - 1] if shank <= len(regions) else None
+
+
 class _Tables:
     """hc-3's metadata tables, for Diba's three rats."""
 
@@ -636,14 +673,15 @@ class _Tables:
                     if row and row[1].split("-", 1)[0] in _ANIMALS
                 ]
 
-            #: session -> (topdir, behaviour, duration in s)
+            #: session -> its topdir, behaviour and duration in s
             self.sessions = {
-                row[2]: (row[1], row[3], float(row[5]))
+                row[2]: _SessionRow(row[1], row[3], float(row[5]))
                 for row in rows("hc3-session.csv")
             }
-            #: topdir -> region of each shank
+            #: topdir -> region of each shank, by position (shank 1 first);
+            #: None where the table leaves the shank's cell blank
             self.regions = {
-                row[0]: tuple(region for region in row[2:] if region)
+                row[0]: tuple(region or None for region in row[2:])
                 for row in csv.reader(
                     io.StringIO(
                         archive.read("hc3-metadata-tables/hc3-epos.csv").decode()
@@ -713,7 +751,7 @@ def _lfp_source(
     entry: SessionEntry,
     folder: Path,
     acquisition: Any,
-    regions: tuple[str, ...],
+    regions: tuple[str | None, ...],
 ) -> LFPSource:
     """The session's ``.eeg``, fetched from its archive on request."""
     shank_of = {
@@ -723,8 +761,12 @@ def _lfp_source(
     }
     channels = {
         f"ch{channel}": (
-            f"shank {shank_of[channel]}, {regions[shank_of[channel] - 1]}"
-            if channel in shank_of and shank_of[channel] <= len(regions)
+            f"shank {shank_of[channel]}, "
+            + (
+                _shank_region(regions, shank_of[channel])
+                or "no region in hc-3's electrode table"
+            )
+            if channel in shank_of
             else "not in an electrode group of the .xml"
         )
         for channel in range(acquisition.n_channels)
@@ -908,26 +950,17 @@ def _with_positions(
     )
 
 
+@dataclass(frozen=True)
 class _InferredTrack:
     """A straight track along the long segment's samples, and how it was placed."""
 
-    def __init__(
-        self,
-        env: Environment,
-        start: NDArray[np.float64],
-        axis: NDArray[np.float64],
-        source: str,
-        conversions: tuple[Conversion, ...],
-        width_quantile: float | None,
-        spans: dict[str, float],
-    ) -> None:
-        self.env = env
-        self.start = start
-        self.axis = axis
-        self.source = source
-        self.conversions = conversions
-        self.width_quantile = width_quantile
-        self.spans = spans
+    env: Environment
+    start: NDArray[np.float64]
+    axis: NDArray[np.float64]
+    source: str
+    conversions: tuple[Conversion, ...]
+    width_quantile: float | None
+    spans: dict[str, float]
 
     def along(self, points: NDArray[np.float64]) -> NDArray[np.float64]:
         """Each point's position along the track from its start, cm."""

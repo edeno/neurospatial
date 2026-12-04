@@ -177,10 +177,12 @@ class SessionEntry:
     citation : str
         The paper's citation, then the citation of the session's archive.
     members : tuple of Member
-        For a session read from members of a remote zip (``url``), the
-        members fetched, each by byte range; for a session of several files,
+        For a session read from members of a remote archive (``url``), the
+        members fetched: from a zip each by byte range, from a CRCNS
+        ``.tar.gz`` by reading the archive from its start until every
+        missing member is written; for a session of several files,
         those files; empty for one whole file. The session's ``sha256`` and
-        ``size_bytes`` are then the zip's, or for several files the SHA-256
+        ``size_bytes`` are then the archive's, or for several files the SHA-256
         of their checksums in order, one per line, and their total size.
     videos : tuple of VideoAsset
         The session's video files, fetched only on request; empty where the
@@ -434,10 +436,11 @@ def _entry(
 
     A row from an archive other than the dataset's gives its own
     ``license`` and ``data_citation``; a row with its own ``stated`` block
-    replaces those entries of the dataset's ``stated``; a row read from zip
-    members gives
-    ``members``, each with ``path``, ``sha256`` and ``size_bytes``, and a
-    member that is a file of its own also its ``url``. A row with
+    replaces those entries of the dataset's ``stated``; a row read from
+    members of the archive at its ``url`` (a zip, read by byte range, or a
+    CRCNS ``.tar.gz``, read from its start) gives ``members``, each with
+    ``path``, ``sha256`` and ``size_bytes``, and a member that is a file of
+    its own also its ``url``. A row with
     an LFP gives ``lfp_files``, each an :class:`LFPFile`'s fields, located at
     the row's own ``url`` or ``asset_id`` unless it names another.
     """

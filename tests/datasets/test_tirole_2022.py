@@ -72,14 +72,15 @@ def _clusters():
     }
 
 
-def _write(folder, info, *, n_tracks=2):
+def _write(folder, info, *, n_tracks=2, clusters=None):
     folder.mkdir(parents=True, exist_ok=True)
     savemat(
         folder / f"{info.spikes_file}_extracted_position.mat",
         {"position": _position(n_tracks)},
     )
     savemat(
-        folder / f"{info.spikes_file}_extracted_clusters.mat", {"clusters": _clusters()}
+        folder / f"{info.spikes_file}_extracted_clusters.mat",
+        {"clusters": _clusters() if clusters is None else clusters},
     )
     return folder
 
@@ -160,6 +161,18 @@ def test_units_keep_the_authors_ids_tetrodes_and_clusters(tmp_path, session_entr
         np.testing.assert_array_equal(
             train, stored["spike_times"][stored["spike_id"] == unit]
         )
+
+
+def test_spikes_of_an_id_without_a_unit_are_refused(tmp_path, session_entry):
+    """A spike_id missing from id_conversion is refused, not dropped uncounted."""
+    clusters = _clusters()
+    clusters["spike_id"][:3] = 7
+    with pytest.raises(
+        ValueError,
+        match=r"rat3_session2: 3 spikes carry spike_id \[7\], which id_conversion "
+        "does not list",
+    ):
+        _load(tmp_path, session_entry, clusters=clusters)
 
 
 def test_crossed_labels_and_a_removed_first_track_are_reported(tmp_path, session_entry):
