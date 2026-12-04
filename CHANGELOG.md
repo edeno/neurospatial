@@ -171,26 +171,29 @@
   spikes overlaps 272 of his 322 windows and 291 of its 402 overlap his (the
   LFP detectors cannot run: the file has no LFP). On his windows, with
   place fields made as code by Pfeiffer's collaborators on his data makes
-  them (Maboudi et al. 2018 through `nelpy`; Krause & Drugowitsch 2022):
-  spike counts divided by occupancy, unvisited bins 0 Hz, the rate smoothed
-  with a 4 cm Gaussian, every bin decoded, and the 202 of 203 excitatory
-  units whose field peaks above 1 Hz, `PFEIFFER_FOSTER_2015` agrees with his
-  labels on 83.2% (kappa 0.595) and `PFEIFFER_FOSTER_2013` on 64.3% (kappa
-  0.152). `compute_spatial_rates` cannot build these fields itself
+  them (Maboudi et al. 2018 through `nelpy` 0.1.2; Krause & Drugowitsch
+  2022): spike counts divided by occupancy, unvisited bins 0 Hz, every bin
+  raised to at least `nelpy`'s 0.01 Hz, the rate smoothed with a 4 cm
+  Gaussian, every bin decoded, and the 202 of 203 excitatory units whose
+  field peaks above 1 Hz, `PFEIFFER_FOSTER_2015` agrees with his labels on
+  83.9% (kappa 0.610) and `PFEIFFER_FOSTER_2013` on 64.3% (kappa 0.168).
+  `compute_spatial_rates` cannot build these fields itself
   (`method="binned"` smooths the rate with the diffusion kernel over visited
   bins); the tests use `Environment.compute_gaussian_kernel`. The worked
-  result's criterion, fixed beforehand (80% agreement and kappa 0.6), is not
-  met: not by the run fixed beforehand (diffusion-smoothed rate, 82.0%, kappa
-  0.569), nor by these fields, which were chosen after the earlier results
-  were seen. Counts and occupancy smoothed apart, then divided
-  (`method="gaussian_kde"`, 84.2%, kappa 0.624, which meets it, tried after
-  the first result was seen; 65.5%, kappa 0.208 for the 2013 preset), was
-  recorded earlier as "the papers' order"; the papers do not state an
-  order, and those results are kept beside the new ones. The
-  status stays "not possible yet". A `realdata` test pins kappa for nine
-  readings of the place fields (0.557 to 0.624) and shows the order of
-  smoothing moves kappa by 0.005 (Gaussian) to 0.027 (diffusion kernel),
-  less than the kernel or decoding the unvisited bins does; the dataset's
+  result's criterion, fixed beforehand (80% agreement and kappa 0.6), was
+  not met by the run fixed beforehand (diffusion-smoothed rate, 82.0%, kappa
+  0.569). Three later readings, each chosen after the earlier results were
+  seen, are kept beside it: counts and occupancy smoothed apart, then
+  divided (`method="gaussian_kde"`, 84.2%, kappa 0.624, met; 65.5%, kappa
+  0.208 for the 2013 preset), first recorded as "the papers' order", which
+  the papers do not state; the collaborators' route without the floor
+  (83.2%, kappa 0.595, not met); and with it (83.9%, kappa 0.610, met). The
+  status stays "not possible yet": the criterion is met only after post-hoc
+  changes, and whether kappa clears 0.6 turns on choices neither paper
+  reports. A `realdata` test pins kappa for eleven readings of the place
+  fields (0.569 to 0.624) and the effect of each choice: the order of
+  smoothing 0.005 to 0.027, the floor -0.035 to +0.015, decoding unvisited
+  bins -0.024 to +0.026; the dataset's
   page gives these numbers. Maboudi et al.'s `Figure6.ipynb` shows the 110
   labels are counted toward P&F 2015's 815 trajectory events, and
   `PFEIFFER_FOSTER_2013`'s notes now state the two candidate steps it does

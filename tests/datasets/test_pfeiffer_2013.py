@@ -509,6 +509,23 @@ def _decode_and_judge(rec, trains, rates, *, prior=None, presets=None):
     return verdicts, maps
 
 
+#: nelpy 0.1.2's TuningCurve2D floors its rate map at minbgrate, default 0.01 Hz
+#: ("background firing rate"), when it is built and before ``.smooth``
+#: (nelpy/auxiliary/_tuningcurve.py at tag 0.1.2, lines 112-113 and 150).
+NELPY_MIN_RATE = 0.01
+
+
+def _unsmoothed_rate(unsmoothed, floor=NELPY_MIN_RATE):
+    """Spike counts over occupancy, (n_units, n_bins), as nelpy builds it.
+
+    Unvisited bins are NaN in ``unsmoothed``; nelpy divides by 1 where the
+    occupancy is 0 (Krause's code: nan_to_num), so they are 0, and then every
+    bin below ``floor`` Hz is raised to it.
+    """
+    rate = np.nan_to_num(np.asarray(unsmoothed.firing_rates))
+    return np.maximum(rate, floor)
+
+
 def _gaussian_smoothed_rate(rec, rate):
     """``rate`` (n_units, n_bins) smoothed with the 4 cm Gaussian.
 
@@ -526,9 +543,9 @@ def judged():
     The place fields JUDGING_CHECK records, as in code by Pfeiffer's
     collaborators on his data (Maboudi et al. 2018 through nelpy; Krause &
     Drugowitsch 2022): spike counts divided by occupancy, unvisited bins 0,
-    then the rate smoothed with a 4 cm Gaussian, and all bins decoded. The
-    papers' rule then keeps the excitatory units whose field peaks above
-    1 Hz.
+    every bin floored at nelpy's 0.01 Hz, then the rate smoothed with a 4 cm
+    Gaussian, and all bins decoded. The papers' rule then keeps the
+    excitatory units whose field peaks above 1 Hz.
     """
     from neurospatial import compute_spatial_rates
 
@@ -548,10 +565,7 @@ def judged():
         bandwidth=None,
         min_speed=params["min_speed"],
     )
-    # Unvisited bins are NaN here; their code holds 0 there (Krause's
-    # nan_to_num; nelpy divides by 1 where the occupancy is 0).
-    rate = np.nan_to_num(np.asarray(unsmoothed.firing_rates))
-    rates = _gaussian_smoothed_rate(rec, rate)
+    rates = _gaussian_smoothed_rate(rec, _unsmoothed_rate(unsmoothed))
     placed = rates.max(axis=1) > pfeiffer_2013.MIN_PEAK_RATE
     kept = [train for train, keep in zip(trains, placed, strict=True) if keep]
     verdicts, maps = _decode_and_judge(rec, kept, rates[placed])
@@ -578,22 +592,29 @@ def test_presets_against_his_labels(judged):
 def test_worked_result_criterion(judged):
     """Fixed before any window was decoded: 80% agreement and kappa >= 0.6.
 
-    Not met with the recorded place fields, nor by the run fixed beforehand;
-    met with counts and occupancy smoothed apart, a reading tried after the
-    first result was seen (``test_kernel_sensitivity`` pins both).
+    Met with the recorded place fields, a reading chosen after three others
+    had been seen; the run fixed beforehand was not (``test_kernel_sensitivity``
+    pins every reading), so the status stays "not possible yet".
     """
     rec, _, _, _, _, verdicts, _ = judged
     labels = rec.params["significant"]
     is_replay = np.array([r.is_replay for r in verdicts["pfeiffer_foster_2015"]])
     measured = _agreement(is_replay, labels)
     exact = _agreement(is_replay, labels, digits=None)
-    assert (exact["agreement"] >= 0.8 and exact["kappa"] >= 0.6) is False
+    assert (exact["agreement"] >= 0.8 and exact["kappa"] >= 0.6) is True
+    assert f"kappa {exact['kappa']:.4f}" in pfeiffer_2013.WORKED_RESULT["why"]
     record = pfeiffer_2013.WORKED_RESULT
     assert record["status"] == "not possible yet"
     assert record["attempted"]["value"] == measured["agreement"]
     criterion = record["attempted"]["criterion"]
     sensitivity = pfeiffer_2013.JUDGING_CHECK["kernel_sensitivity_2015"]
-    for row in (measured, sensitivity["binned"], sensitivity["gaussian_kde"]):
+    readings = (
+        sensitivity["binned"],
+        sensitivity["gaussian_kde"],
+        sensitivity["rate_gaussian_all_bins_no_floor"],
+        measured,
+    )
+    for row in readings:
         assert f"{row['agreement']:.1%}, kappa {row['kappa']}" in criterion
 
 
@@ -663,20 +684,21 @@ def _grid_smoothed(rec, values, *, mode):
 
 @pytest.mark.realdata
 def test_kernel_sensitivity(judged):
-    """PFEIFFER_FOSTER_2015 against his labels with nine readings of the place fields.
+    """PFEIFFER_FOSTER_2015 against his labels with eleven readings of the place fields.
 
     All use 5 cm/s and 4 cm, and the units whose field peaks above 1 Hz: all
     203 excitatory units in ``binned`` and the counts-and-occupancy rows, 202
     in the ``rate_`` rows. Rate smoothed after dividing: ``binned`` (the run
     fixed beforehand: the package's diffusion kernel, averaged over visited
     bins), ``rate_gaussian`` (the recorded fields, from the ``judged``
-    fixture) and ``rate_truncated_gaussian`` (scipy's ``gaussian_filter``
-    with its defaults, the call in Pfeiffer's collaborators' code). Counts
+    fixture; ``_no_floor`` without nelpy's 0.01 Hz floor) and
+    ``rate_truncated_gaussian`` (scipy's ``gaussian_filter`` with its
+    defaults, the call in Pfeiffer's collaborators' code). Counts
     and occupancy smoothed apart, then divided: ``gaussian_kde``,
     ``diffusion_kde`` and scipy's ``truncated_gaussian``. ``_all_bins`` rows
     decode the unvisited bins too; the others leave them out of the prior.
-    Also pins both presets under ``gaussian_kde`` (recorded earlier) and the
-    kappa differences the docs give.
+    Also pins both presets under ``gaussian_kde`` and without the floor
+    (recorded earlier) and the kappa differences the docs give.
     """
     from neurospatial import compute_spatial_rates
     from neurospatial.replay.methods import PFEIFFER_FOSTER_2015
@@ -715,8 +737,9 @@ def test_kernel_sensitivity(judged):
         return np.array([r.is_replay for r in found[PFEIFFER_FOSTER_2015.name]])
 
     occupancy = np.asarray(unsmoothed.occupancy)
-    rate = np.nan_to_num(np.asarray(unsmoothed.firing_rates))
-    spikes = rate * occupancy
+    unfloored = _unsmoothed_rate(unsmoothed, floor=0.0)
+    rate = _unsmoothed_rate(unsmoothed)
+    spikes = unfloored * occupancy
     np.testing.assert_allclose(spikes, np.round(spikes), atol=1e-9)
     truncated = _grid_smoothed(rec, spikes, mode="constant") / _grid_smoothed(
         rec, occupancy, mode="constant"
@@ -735,9 +758,17 @@ def test_kernel_sensitivity(judged):
         )[0]
     )
     assert gaussian_kde == record["presets_gaussian_kde"]
-    rate_truncated_out = judged_2015(
-        np.where(visited, rate_truncated, 0.0), out, units=kept
+    no_floor = _gaussian_smoothed_rate(rec, unfloored[placed])
+    # Without the floor, the papers' 1 Hz rule keeps the same units.
+    assert np.all(
+        (
+            _gaussian_smoothed_rate(rec, unfloored).max(axis=1)
+            > pfeiffer_2013.MIN_PEAK_RATE
+        )
+        == placed
     )
+    no_floor_presets = tables(_decode_and_judge(rec, kept, no_floor)[0])
+    assert no_floor_presets == record["presets_no_floor"]
     measured = {
         "binned": _agreement(
             judged_2015(place_fields("binned", params["bandwidth"])), labels
@@ -746,7 +777,14 @@ def test_kernel_sensitivity(judged):
             judged_2015(np.where(visited, rates, 0.0), out, units=kept), labels
         ),
         "rate_gaussian_all_bins": tables(verdicts)[PFEIFFER_FOSTER_2015.name],
-        "rate_truncated_gaussian": _agreement(rate_truncated_out, labels),
+        "rate_gaussian_no_floor": _agreement(
+            judged_2015(np.where(visited, no_floor, 0.0), out, units=kept), labels
+        ),
+        "rate_gaussian_all_bins_no_floor": no_floor_presets[PFEIFFER_FOSTER_2015.name],
+        "rate_truncated_gaussian": _agreement(
+            judged_2015(np.where(visited, rate_truncated, 0.0), out, units=kept),
+            labels,
+        ),
         "rate_truncated_gaussian_all_bins": _agreement(
             judged_2015(rate_truncated, units=kept), labels
         ),
@@ -760,15 +798,14 @@ def test_kernel_sensitivity(judged):
         "truncated_gaussian_all_bins": _agreement(judged_2015(truncated), labels),
     }
     assert measured == record["kernel_sensitivity_2015"]
-    # Its kappa, 0.600 to three places, is below the 0.6 the criterion needs.
-    assert _agreement(rate_truncated_out, labels, digits=None)["kappa"] < 0.6
 
     def kappa(name):
         return measured[name]["kappa"]
 
     effects = {
-        # The same kernel and unvisited bins, the order of smoothing changed.
-        "order_gaussian": kappa("gaussian_kde") - kappa("rate_gaussian"),
+        # The same kernel and unvisited bins, no floor, the order of smoothing
+        # changed.
+        "order_gaussian": kappa("gaussian_kde") - kappa("rate_gaussian_no_floor"),
         "order_diffusion": kappa("diffusion_kde") - kappa("binned"),
         # The same rate fields, the unvisited bins decoded too.
         "unvisited_decoded_gaussian": (
@@ -777,5 +814,13 @@ def test_kernel_sensitivity(judged):
         "unvisited_decoded_truncated_gaussian": (
             kappa("rate_truncated_gaussian_all_bins") - kappa("rate_truncated_gaussian")
         ),
+        "unvisited_decoded_gaussian_no_floor": (
+            kappa("rate_gaussian_all_bins_no_floor") - kappa("rate_gaussian_no_floor")
+        ),
+        # The same rate fields and units, nelpy's 0.01 Hz floor added.
+        "floor_gaussian_all_bins": (
+            kappa("rate_gaussian_all_bins") - kappa("rate_gaussian_all_bins_no_floor")
+        ),
+        "floor_gaussian": kappa("rate_gaussian") - kappa("rate_gaussian_no_floor"),
     }
     assert {k: round(v, 3) for k, v in effects.items()} == record["kappa_effects_2015"]
