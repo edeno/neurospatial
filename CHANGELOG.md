@@ -343,9 +343,12 @@
   for the script. The differences come from its sampling and the random
   draws; the recipe's +1 in the p-value changes no verdict at 1,500
   shuffles.
-- `datasets.load` works under pandas 3 with warnings as errors: mat-io's
-  import sets pandas' deprecated `future.infer_string` option, which pandas 3
-  ignores, and its deprecation warning is no longer raised.
+- `datasets.load` works under pandas 3.1 with warnings as errors: pandas 3.1
+  deprecates the `future.infer_string` option that mat-io's import sets, and
+  the guard that restores it no longer raises that deprecation warning. The
+  caller's setting is still restored on every pandas version (pandas 3.0 and
+  3.1 still let it be turned off), so loading a dataset does not turn string
+  inference on.
 
 ### Environment: bin sequences, region subsets and the cost of smoothing
 

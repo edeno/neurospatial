@@ -5,35 +5,49 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+import warnings
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.io as sio
 
-# pandas 3 always infers str and deprecates the option it used to turn on.
-PANDAS_3 = int(pd.__version__.split(".")[0]) >= 3
+# pandas 3.1 deprecates the option and warns whenever it is read or set.
+DEPRECATED = "The 'future.infer_string' option is deprecated"
 
 PROBE = """
 import sys
+import warnings
 
 import pandas as pd
 
-pd.options.future.infer_string = {setting}
+DEPRECATED = {deprecated!r}
+
+
+def option():
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=DEPRECATED)
+        return pd.options.future.infer_string
+
+
+with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", message=DEPRECATED)
+    pd.options.future.infer_string = {setting}
 from neurospatial.datasets._load import _require
 from neurospatial.datasets._matio import load_mat
 
+warnings.filterwarnings("error", message=DEPRECATED)
 {first_import}
-assert pd.options.future.infer_string is {setting}
+assert option() is {setting}
 assert load_mat(sys.argv[1])["x"].ravel().tolist() == [1.0, 2.0]
-assert pd.options.future.infer_string is {setting}
+assert option() is {setting}
 """
 
 
 @pytest.mark.skipif(
     importlib.util.find_spec("matio") is None, reason="needs the datasets extra"
 )
-@pytest.mark.skipif(PANDAS_3, reason="pandas 3 cannot turn string inference off")
 @pytest.mark.parametrize("setting", [False, True])
 @pytest.mark.parametrize(
     "first_import",
@@ -45,7 +59,8 @@ def test_first_import_keeps_pandas_string_inference(tmp_path, setting, first_imp
 
     ``load`` imports matio to check the extra before any file is read, and a
     direct ``load_session`` meets it at the first read. A subprocess, since the
-    import acts once and only on a fresh interpreter.
+    import acts once and only on a fresh interpreter. The option's pandas 3.1
+    deprecation warning is an error there, so the guard must not raise it.
     """
     path = tmp_path / "small.mat"
     sio.savemat(path, {"x": np.array([1.0, 2.0])})
@@ -53,7 +68,9 @@ def test_first_import_keeps_pandas_string_inference(tmp_path, setting, first_imp
         [
             sys.executable,
             "-c",
-            PROBE.format(setting=setting, first_import=first_import),
+            PROBE.format(
+                setting=setting, first_import=first_import, deprecated=DEPRECATED
+            ),
             str(path),
         ],
         capture_output=True,
@@ -63,16 +80,24 @@ def test_first_import_keeps_pandas_string_inference(tmp_path, setting, first_imp
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.skipif(
-    not PANDAS_3,
-    reason="the option is deprecated only from pandas 3",
-)
-def test_a_reader_setting_the_deprecated_option_imports_under_pandas_3(
-    tmp_path, monkeypatch
-):
-    """From pandas 3 mat-io's setting changes nothing, so its warning is silenced."""
-    import warnings
+@contextmanager
+def _option_warning_silenced():
+    """Read or set the option without its pandas 3.1 deprecation warning."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=DEPRECATED)
+        yield
 
+
+@pytest.mark.parametrize("setting", [False, True])
+def test_a_reader_setting_the_option_keeps_the_callers_setting(
+    tmp_path, monkeypatch, setting
+):
+    """A reader that turns string inference on leaves the caller's setting.
+
+    With warnings as errors, on every pandas version: pandas 3.0 and 3.1
+    both still let the option be turned off, and 3.1 warns that it is
+    deprecated whenever it is read or set, which the guard silences.
+    """
     from neurospatial.datasets import _load
 
     (tmp_path / "sets_infer_string.py").write_text(
@@ -80,8 +105,17 @@ def test_a_reader_setting_the_deprecated_option_imports_under_pandas_3(
     )
     monkeypatch.syspath_prepend(tmp_path)
     monkeypatch.delitem(sys.modules, "sets_infer_string", raising=False)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        _load._require("sets_infer_string", "a dataset")
-    sys.modules.pop("sets_infer_string", None)
+    with _option_warning_silenced():
+        before = pd.options.future.infer_string
+        pd.options.future.infer_string = setting
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _load._require("sets_infer_string", "a dataset")
+        assert "sets_infer_string" in sys.modules
+        with _option_warning_silenced():
+            assert pd.options.future.infer_string is setting
+    finally:
+        with _option_warning_silenced():
+            pd.options.future.infer_string = before
+        sys.modules.pop("sets_infer_string", None)
