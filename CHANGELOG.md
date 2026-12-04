@@ -129,20 +129,35 @@
   `ripple_detection`'s `pfeiffer_2013` population-burst detector on the
   spikes overlaps 272 of his 322 windows and 291 of its 402 overlap his (the
   LFP detectors cannot run: the file has no LFP). On his windows, with
-  place fields smoothed in the papers' order (spike counts and occupancy
-  smoothed with a 4 cm Gaussian, then divided: `method="gaussian_kde"`),
-  `PFEIFFER_FOSTER_2015` agrees with his labels on 84.2% (kappa 0.624) and
-  `PFEIFFER_FOSTER_2013` on 65.5% (kappa 0.208). The worked result's
-  criterion, fixed beforehand (80% agreement and kappa 0.6), was not met by
-  the run fixed beforehand, which smoothed the rate (82.0%, kappa 0.569); it
-  is met in the papers' order, a change made after that result was seen, but
-  a reflecting diffusion kernel of the same width gives kappa 0.596, so the
-  status stays "not possible yet". A `realdata` test pins kappa for five
-  readings of the place fields (0.569 to 0.624); the page and the presets'
-  notes give these numbers. Maboudi et al.'s `Figure6.ipynb` shows the 110
+  place fields made as code by Pfeiffer's collaborators on his data makes
+  them (Maboudi et al. 2018 through `nelpy`; Krause & Drugowitsch 2022):
+  spike counts divided by occupancy, unvisited bins 0 Hz, the rate smoothed
+  with a 4 cm Gaussian, every bin decoded, and the 202 of 203 excitatory
+  units whose field peaks above 1 Hz, `PFEIFFER_FOSTER_2015` agrees with his
+  labels on 83.2% (kappa 0.595) and `PFEIFFER_FOSTER_2013` on 64.3% (kappa
+  0.152). `compute_spatial_rates` cannot build these fields itself
+  (`method="binned"` smooths the rate with the diffusion kernel over visited
+  bins); the tests use `Environment.compute_gaussian_kernel`. The worked
+  result's criterion, fixed beforehand (80% agreement and kappa 0.6), is not
+  met: not by the run fixed beforehand (diffusion-smoothed rate, 82.0%, kappa
+  0.569), nor by these fields, which were chosen after the earlier results
+  were seen. Counts and occupancy smoothed apart, then divided
+  (`method="gaussian_kde"`, 84.2%, kappa 0.624, which meets it, tried after
+  the first result was seen; 65.5%, kappa 0.208 for the 2013 preset), was
+  recorded earlier as "the papers' order"; the papers do not state an
+  order, and those results are kept beside the new ones. The
+  status stays "not possible yet". A `realdata` test pins kappa for nine
+  readings of the place fields (0.557 to 0.624) and shows the order of
+  smoothing moves kappa by 0.005 (Gaussian) to 0.027 (diffusion kernel),
+  less than the kernel or decoding the unvisited bins does; the dataset's
+  page gives these numbers. Maboudi et al.'s `Figure6.ipynb` shows the 110
   labels are counted toward P&F 2015's 815 trajectory events, and
   `PFEIFFER_FOSTER_2013`'s notes now state the two candidate steps it does
   not apply (bounds trimmed to 2 spikes, at least 10% of units).
+- `PFEIFFER_FOSTER_2015`'s notes say that Fig. S9's "total distance
+  traversed" of 50 cm is ambiguous (start to end, or path length) and how
+  to build either reading with `dataclasses.replace`, and describe the place
+  fields as the papers and the collaborators' code do.
 - A file holding another session is refused with the rats and days its
   `data` holds (it could raise `KeyError` instead), and the times evidence
   uses a session row's own `stated` rate where it has one.

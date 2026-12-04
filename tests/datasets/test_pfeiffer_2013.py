@@ -337,8 +337,11 @@ def test_loads_default_session(session_entry, assert_default_session):
     assert np.all(rec.env.bin_at(rec.positions) >= 0)
 
 
-def _agreement(verdicts, labels):
-    """The confusion counts, agreement and Cohen's kappa, computed here by hand."""
+def _agreement(verdicts, labels, *, digits=3):
+    """The confusion counts, agreement and Cohen's kappa, computed here by hand.
+
+    Agreement and kappa are rounded to ``digits``, or exact when it is None.
+    """
     both = int(np.sum(verdicts & labels))
     ours_only = int(np.sum(verdicts & ~labels))
     his_only = int(np.sum(~verdicts & labels))
@@ -349,14 +352,17 @@ def _agreement(verdicts, labels):
         (both + ours_only) * (both + his_only)
         + (his_only + neither) * (ours_only + neither)
     ) / n**2
+    kappa = (agreement - chance) / (1 - chance)
+    if digits is not None:
+        agreement, kappa = round(agreement, digits), round(kappa, digits)
     return {
         "judged": int(verdicts.sum()),
         "both": both,
         "ours_only": ours_only,
         "his_only": his_only,
         "neither": neither,
-        "agreement": round(agreement, 3),
-        "kappa": round((agreement - chance) / (1 - chance), 3),
+        "agreement": agreement,
+        "kappa": kappa,
     }
 
 
@@ -462,35 +468,21 @@ def test_his_missed_windows_are_not_population_bursts(detected):
     )
 
 
-@pytest.fixture(scope="module")
-def judged():
-    """Each of the 322 windows decoded once and judged by both presets (about 2 min)."""
-    from neurospatial import compute_spatial_rates
+def _decode_and_judge(rec, trains, rates, *, prior=None, presets=None):
+    """Decode each of the 322 windows with ``rates``; judge it by each preset.
+
+    Returns the verdicts by preset name and, per window, each row's MAP bin
+    and its posterior mass.
+    """
     from neurospatial.datasets._ripple import event_rows
     from neurospatial.decoding import decode_position
     from neurospatial.replay import detect_replay
     from neurospatial.replay.methods import PFEIFFER_FOSTER_2013, PFEIFFER_FOSTER_2015
 
-    rec = load("pfeiffer_2013")
     params = rec.params
-    trains = [
-        train
-        for train, label in zip(rec.spike_times, rec.units["label"], strict=True)
-        if label == "excitatory"
-    ]
-    # The papers' order: spike counts and occupancy each smoothed with a 4 cm
-    # Gaussian kernel, then divided.
-    rates = compute_spatial_rates(
-        rec.env,
-        trains,
-        rec.times,
-        rec.positions,
-        method="gaussian_kde",
-        bandwidth=params["bandwidth"],
-        min_speed=params["min_speed"],
-    )
-    verdicts = {"pfeiffer_foster_2013": [], "pfeiffer_foster_2015": []}
-    # Each row's MAP bin and its posterior mass, all the cause test needs.
+    if presets is None:
+        presets = (PFEIFFER_FOSTER_2013, PFEIFFER_FOSTER_2015)
+    verdicts = {method.name: [] for method in presets}
     maps = []
     for start, stop in rec.events["ripples"]:
         counts, centres = event_rows(
@@ -501,31 +493,82 @@ def judged():
             step=params["event_time_step"],
         )
         decoded = decode_position(
-            rec.env, counts, rates, dt=params["event_time_bin"], times=centres
+            rec.env,
+            counts,
+            rates,
+            dt=params["event_time_bin"],
+            times=centres,
+            prior=prior,
         )
-        for name, method in (
-            ("pfeiffer_foster_2013", PFEIFFER_FOSTER_2013),
-            ("pfeiffer_foster_2015", PFEIFFER_FOSTER_2015),
-        ):
-            verdicts[name].append(
+        for method in presets:
+            verdicts[method.name].append(
                 detect_replay(rec.env, decoded.posterior, centres, replay_method=method)
             )
         posterior = np.asarray(decoded.posterior)
         maps.append((posterior.argmax(axis=1), posterior.max(axis=1)))
-    return rec, trains, rates, verdicts, maps
+    return verdicts, maps
+
+
+def _gaussian_smoothed_rate(rec, rate):
+    """``rate`` (n_units, n_bins) smoothed with the 4 cm Gaussian.
+
+    ``Environment.compute_gaussian_kernel``'s weights, each bin's renormalized
+    to sum to 1 over the arena's bins: no rate is taken from beyond the walls.
+    """
+    weights = rec.env.compute_gaussian_kernel(bandwidth=rec.params["bandwidth"])
+    return (rate @ weights.T) / weights.sum(axis=1)
+
+
+@pytest.fixture(scope="module")
+def judged():
+    """Each of the 322 windows decoded once and judged by both presets (about 1 min).
+
+    The place fields JUDGING_CHECK records, as in code by Pfeiffer's
+    collaborators on his data (Maboudi et al. 2018 through nelpy; Krause &
+    Drugowitsch 2022): spike counts divided by occupancy, unvisited bins 0,
+    then the rate smoothed with a 4 cm Gaussian, and all bins decoded. The
+    papers' rule then keeps the excitatory units whose field peaks above
+    1 Hz.
+    """
+    from neurospatial import compute_spatial_rates
+
+    rec = load("pfeiffer_2013")
+    params = rec.params
+    trains = [
+        train
+        for train, label in zip(rec.spike_times, rec.units["label"], strict=True)
+        if label == "excitatory"
+    ]
+    unsmoothed = compute_spatial_rates(
+        rec.env,
+        trains,
+        rec.times,
+        rec.positions,
+        method="binned",
+        bandwidth=None,
+        min_speed=params["min_speed"],
+    )
+    # Unvisited bins are NaN here; their code holds 0 there (Krause's
+    # nan_to_num; nelpy divides by 1 where the occupancy is 0).
+    rate = np.nan_to_num(np.asarray(unsmoothed.firing_rates))
+    rates = _gaussian_smoothed_rate(rec, rate)
+    placed = rates.max(axis=1) > pfeiffer_2013.MIN_PEAK_RATE
+    kept = [train for train, keep in zip(trains, placed, strict=True) if keep]
+    verdicts, maps = _decode_and_judge(rec, kept, rates[placed])
+    return rec, trains, placed, unsmoothed, rates[placed], verdicts, maps
 
 
 @pytest.mark.realdata
 def test_presets_against_his_labels(judged):
     """The confusion tables JUDGING_CHECK records, for both presets."""
-    rec, _, rates, verdicts, _ = judged
+    rec, trains, _, unsmoothed, rates, verdicts, _ = judged
     record = pfeiffer_2013.JUDGING_CHECK
     labels = rec.params["significant"]
-    peaks = np.nanmax(np.asarray(rates.firing_rates), axis=1)
-    assert np.all(peaks > pfeiffer_2013.MIN_PEAK_RATE)
-    assert len(peaks) == record["n_units"]
-    supported = int(np.isfinite(np.asarray(rates.firing_rates)[0]).sum())
-    assert (supported, rec.env.n_bins) == record["supported_bins"]
+    assert (len(rates), len(trains)) == record["n_units"]
+    # Every bin is decoded, the 3,679 the rat never visited above 5 cm/s too.
+    assert np.all(np.isfinite(rates))
+    visited = int(np.sum(np.asarray(unsmoothed.occupancy) > 0))
+    assert (visited, rec.env.n_bins) == record["visited_bins"]
     for name, results in verdicts.items():
         is_replay = np.array([result.is_replay for result in results])
         assert _agreement(is_replay, labels) == record["presets"][name], name
@@ -535,27 +578,29 @@ def test_presets_against_his_labels(judged):
 def test_worked_result_criterion(judged):
     """Fixed before any window was decoded: 80% agreement and kappa >= 0.6.
 
-    Met with the papers' smoothing order; the run fixed beforehand, which
-    smoothed the rate, was not (``test_kernel_sensitivity`` pins it).
+    Not met with the recorded place fields, nor by the run fixed beforehand;
+    met with counts and occupancy smoothed apart, a reading tried after the
+    first result was seen (``test_kernel_sensitivity`` pins both).
     """
-    rec, _, _, verdicts, _ = judged
+    rec, _, _, _, _, verdicts, _ = judged
+    labels = rec.params["significant"]
     is_replay = np.array([r.is_replay for r in verdicts["pfeiffer_foster_2015"]])
-    measured = _agreement(is_replay, rec.params["significant"])
+    measured = _agreement(is_replay, labels)
+    exact = _agreement(is_replay, labels, digits=None)
+    assert (exact["agreement"] >= 0.8 and exact["kappa"] >= 0.6) is False
     record = pfeiffer_2013.WORKED_RESULT
-    met = measured["agreement"] >= 0.8 and measured["kappa"] >= 0.6
-    assert met is True
     assert record["status"] == "not possible yet"
     assert record["attempted"]["value"] == measured["agreement"]
     criterion = record["attempted"]["criterion"]
-    assert f"{measured['agreement']:.1%}, kappa {measured['kappa']}" in criterion
-    first = pfeiffer_2013.JUDGING_CHECK["kernel_sensitivity_2015"]["binned"]
-    assert f"{first['agreement']:.1%}, kappa {first['kappa']}" in criterion
+    sensitivity = pfeiffer_2013.JUDGING_CHECK["kernel_sensitivity_2015"]
+    for row in (measured, sensitivity["binned"], sensitivity["gaussian_kde"]):
+        assert f"{row['agreement']:.1%}, kappa {row['kappa']}" in criterion
 
 
 @pytest.mark.realdata
 def test_his_labels_we_reject_decode_to_short_paths(judged):
     """What JUDGING_CHECK finds: those paths are short by the mean and by the MAP."""
-    rec, _, _, verdicts, maps = judged
+    rec, _, _, _, _, verdicts, maps = judged
     record = pfeiffer_2013.JUDGING_CHECK["his_only_2015"]
     labels = rec.params["significant"]
     centers = rec.env.bin_centers
@@ -579,20 +624,24 @@ def test_his_labels_we_reject_decode_to_short_paths(judged):
         ends = centers[map_bins[[first, stop - 1]]]
         map_distance.append(float(np.linalg.norm(ends[1] - ends[0])))
         mean_distance.append(float(segments.start_to_end_distances[result.segment]))
-    assert short_distance == record["short_of_80_cm"]
-    assert short_length == record["short_of_11_bins"]
-    assert round(float(np.median(map_distance)), 1) == record["map_distance_median"]
-    assert int(np.sum(np.array(map_distance) >= 80.0)) == record["map_reaching_80_cm"]
-    assert round(float(np.median(mean_distance)), 1) == record["mean_distance_median"]
-    assert round(float(np.median(peak_his_only)), 3) == record["peak_posterior_median"]
-    assert round(float(np.median(peak_both)), 3) == record["peak_posterior_median_both"]
+    measured = {
+        "short_of_80_cm": short_distance,
+        "short_of_11_bins": short_length,
+        "mean_distance_median": round(float(np.median(mean_distance)), 1),
+        "map_distance_median": round(float(np.median(map_distance)), 1),
+        "map_reaching_80_cm": int(np.sum(np.array(map_distance) >= 80.0)),
+        "peak_posterior_median": round(float(np.median(peak_his_only)), 3),
+        "peak_posterior_median_both": round(float(np.median(peak_both)), 3),
+    }
+    assert measured == record
 
 
-def _grid_smoothed(rec, values):
+def _grid_smoothed(rec, values, *, mode):
     """``values`` (..., n_bins) smoothed on the arena's 2 cm lattice by scipy.
 
-    ``gaussian_filter`` with its default truncation at 4 SD, zero beyond the
-    arena: the sampled, truncated kernel a MATLAB or SciPy user would write.
+    ``gaussian_filter`` with its default truncation at 4 SD; lattice cells
+    outside the arena hold 0, and ``mode`` sets what lies beyond the lattice.
+    The sampled, truncated kernel a MATLAB or SciPy user would write.
     """
     from scipy.ndimage import gaussian_filter
 
@@ -607,34 +656,39 @@ def _grid_smoothed(rec, values):
     grid[..., index[:, 0], index[:, 1]] = values
     sigma = params["bandwidth"] / params["bin_size"]
     lead = (0.0,) * (values.ndim - 1)
-    return gaussian_filter(grid, (*lead, sigma, sigma), mode="constant")[
+    return gaussian_filter(grid, (*lead, sigma, sigma), mode=mode)[
         ..., index[:, 0], index[:, 1]
     ]
 
 
 @pytest.mark.realdata
 def test_kernel_sensitivity(judged):
-    """PFEIFFER_FOSTER_2015 against his labels with five readings of the place fields.
+    """PFEIFFER_FOSTER_2015 against his labels with nine readings of the place fields.
 
-    All use the same 203 units, 5 cm/s and 4 cm: the pre-registered run
-    (``binned``: divide, then smooth the rate) and four in the papers' order
-    (smooth counts and occupancy, then divide): ``gaussian_kde`` (the route,
-    an untruncated Gaussian over the arena's bins, from the ``judged``
-    fixture), ``diffusion_kde`` (a heat kernel that reflects at the walls),
-    and scipy's truncated Gaussian with unvisited bins left out or decoded.
+    All use 5 cm/s and 4 cm, and the units whose field peaks above 1 Hz: all
+    203 excitatory units in ``binned`` and the counts-and-occupancy rows, 202
+    in the ``rate_`` rows. Rate smoothed after dividing: ``binned`` (the run
+    fixed beforehand: the package's diffusion kernel, averaged over visited
+    bins), ``rate_gaussian`` (the recorded fields, from the ``judged``
+    fixture) and ``rate_truncated_gaussian`` (scipy's ``gaussian_filter``
+    with its defaults, the call in Pfeiffer's collaborators' code). Counts
+    and occupancy smoothed apart, then divided: ``gaussian_kde``,
+    ``diffusion_kde`` and scipy's ``truncated_gaussian``. ``_all_bins`` rows
+    decode the unvisited bins too; the others leave them out of the prior.
+    Also pins both presets under ``gaussian_kde`` (recorded earlier) and the
+    kappa differences the docs give.
     """
     from neurospatial import compute_spatial_rates
-    from neurospatial.datasets._ripple import event_rows
-    from neurospatial.decoding import decode_position
-    from neurospatial.replay import detect_replay
     from neurospatial.replay.methods import PFEIFFER_FOSTER_2015
 
-    rec, trains, _, verdicts, _ = judged
+    rec, trains, placed, unsmoothed, rates, verdicts, _ = judged
+    kept = [train for train, keep in zip(trains, placed, strict=True) if keep]
     params = rec.params
     labels = params["significant"]
+    record = pfeiffer_2013.JUDGING_CHECK
 
     def place_fields(method, bandwidth):
-        return compute_spatial_rates(
+        fields = compute_spatial_rates(
             rec.env,
             trains,
             rec.times,
@@ -643,53 +697,85 @@ def test_kernel_sensitivity(judged):
             bandwidth=bandwidth,
             min_speed=params["min_speed"],
         )
+        # Every unit peaks above 1 Hz in these fields: the papers' rule keeps all.
+        peaks = np.nanmax(np.asarray(fields.firing_rates), axis=1)
+        assert np.all(peaks > pfeiffer_2013.MIN_PEAK_RATE)
+        return fields
 
-    def judged_2015(rates, prior=None):
-        is_replay = []
-        for start, stop in rec.events["ripples"]:
-            counts, centres = event_rows(
-                trains,
-                float(start),
-                float(stop),
-                time_bin=params["event_time_bin"],
-                step=params["event_time_step"],
-            )
-            decoded = decode_position(
-                rec.env,
-                counts,
-                rates,
-                dt=params["event_time_bin"],
-                times=centres,
-                prior=prior,
-            )
-            is_replay.append(
-                detect_replay(
-                    rec.env,
-                    decoded.posterior,
-                    centres,
-                    replay_method=PFEIFFER_FOSTER_2015,
-                ).is_replay
-            )
-        return _agreement(np.array(is_replay), labels)
+    def tables(found):
+        return {
+            name: _agreement(np.array([r.is_replay for r in results]), labels)
+            for name, results in found.items()
+        }
 
-    unsmoothed = place_fields("binned", None)
+    def judged_2015(rates, prior=None, units=trains):
+        found, _ = _decode_and_judge(
+            rec, units, rates, prior=prior, presets=(PFEIFFER_FOSTER_2015,)
+        )
+        return np.array([r.is_replay for r in found[PFEIFFER_FOSTER_2015.name]])
+
     occupancy = np.asarray(unsmoothed.occupancy)
-    spikes = np.nan_to_num(np.asarray(unsmoothed.firing_rates)) * occupancy
+    rate = np.nan_to_num(np.asarray(unsmoothed.firing_rates))
+    spikes = rate * occupancy
     np.testing.assert_allclose(spikes, np.round(spikes), atol=1e-9)
-    truncated = _grid_smoothed(rec, spikes) / _grid_smoothed(rec, occupancy)
+    truncated = _grid_smoothed(rec, spikes, mode="constant") / _grid_smoothed(
+        rec, occupancy, mode="constant"
+    )
     assert np.all(np.isfinite(truncated))
+    assert np.all(truncated.max(axis=1) > pfeiffer_2013.MIN_PEAK_RATE)
+    # The rate rows decode the units the recorded fields keep.
+    rate_truncated = _grid_smoothed(rec, rate[placed], mode="reflect")
+    assert np.all(rate_truncated.max(axis=1) > pfeiffer_2013.MIN_PEAK_RATE)
     visited = occupancy > 0
-    route = np.array([r.is_replay for r in verdicts["pfeiffer_foster_2015"]])
+    # Unvisited bins out of the prior, as the rate results' support is.
+    out = visited * rec.env.bin_sizes
+    gaussian_kde = tables(
+        _decode_and_judge(
+            rec, trains, place_fields("gaussian_kde", params["bandwidth"])
+        )[0]
+    )
+    assert gaussian_kde == record["presets_gaussian_kde"]
+    rate_truncated_out = judged_2015(
+        np.where(visited, rate_truncated, 0.0), out, units=kept
+    )
     measured = {
-        "binned": judged_2015(place_fields("binned", params["bandwidth"])),
-        "gaussian_kde": _agreement(route, labels),
-        "diffusion_kde": judged_2015(
-            place_fields("diffusion_kde", params["bandwidth"])
+        "binned": _agreement(
+            judged_2015(place_fields("binned", params["bandwidth"])), labels
         ),
-        # Unvisited bins out of the prior, as the rate results' support is.
-        "truncated_gaussian": judged_2015(
-            np.where(visited, truncated, 0.0), prior=visited * rec.env.bin_sizes
+        "rate_gaussian": _agreement(
+            judged_2015(np.where(visited, rates, 0.0), out, units=kept), labels
         ),
-        "truncated_gaussian_all_bins": judged_2015(truncated),
+        "rate_gaussian_all_bins": tables(verdicts)[PFEIFFER_FOSTER_2015.name],
+        "rate_truncated_gaussian": _agreement(rate_truncated_out, labels),
+        "rate_truncated_gaussian_all_bins": _agreement(
+            judged_2015(rate_truncated, units=kept), labels
+        ),
+        "gaussian_kde": gaussian_kde[PFEIFFER_FOSTER_2015.name],
+        "diffusion_kde": _agreement(
+            judged_2015(place_fields("diffusion_kde", params["bandwidth"])), labels
+        ),
+        "truncated_gaussian": _agreement(
+            judged_2015(np.where(visited, truncated, 0.0), out), labels
+        ),
+        "truncated_gaussian_all_bins": _agreement(judged_2015(truncated), labels),
     }
-    assert measured == pfeiffer_2013.JUDGING_CHECK["kernel_sensitivity_2015"]
+    assert measured == record["kernel_sensitivity_2015"]
+    # Its kappa, 0.600 to three places, is below the 0.6 the criterion needs.
+    assert _agreement(rate_truncated_out, labels, digits=None)["kappa"] < 0.6
+
+    def kappa(name):
+        return measured[name]["kappa"]
+
+    effects = {
+        # The same kernel and unvisited bins, the order of smoothing changed.
+        "order_gaussian": kappa("gaussian_kde") - kappa("rate_gaussian"),
+        "order_diffusion": kappa("diffusion_kde") - kappa("binned"),
+        # The same rate fields, the unvisited bins decoded too.
+        "unvisited_decoded_gaussian": (
+            kappa("rate_gaussian_all_bins") - kappa("rate_gaussian")
+        ),
+        "unvisited_decoded_truncated_gaussian": (
+            kappa("rate_truncated_gaussian_all_bins") - kappa("rate_truncated_gaussian")
+        ),
+    }
+    assert {k: round(v, 3) for k, v in effects.items()} == record["kappa_effects_2015"]

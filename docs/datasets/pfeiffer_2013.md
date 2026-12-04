@@ -27,6 +27,8 @@ sessions[["session", "n_units", "size_bytes", "verified", "license"]]
 
 <!-- docs-test: skip needs a download -->
 ```python
+import numpy as np
+
 from neurospatial import compute_spatial_rates
 from neurospatial.datasets import load
 
@@ -36,16 +38,26 @@ excitatory = [
     for train, label in zip(rec.spike_times, rec.units["label"])
     if label == "excitatory"
 ]
-rates = compute_spatial_rates(
+# Spike counts divided by occupancy (above 5 cm/s), no smoothing yet.
+unsmoothed = compute_spatial_rates(
     rec.env,
     excitatory,
     rec.times,
     rec.positions,
-    # The papers' order: spike counts and occupancy smoothed, then divided.
-    method="gaussian_kde",
-    bandwidth=rec.params["bandwidth"],  # the papers' 4 cm Gaussian
-    min_speed=rec.params["min_speed"],  # 5 cm/s
+    method="binned",
+    min_speed=rec.params["min_speed"],
 )
+# As the collaborators' code does: unvisited bins count as 0 Hz, then the
+# rate is smoothed with the 4 cm Gaussian (weights renormalized in the arena).
+rate = np.nan_to_num(np.asarray(unsmoothed.firing_rates))
+weights = rec.env.compute_gaussian_kernel(bandwidth=rec.params["bandwidth"])
+rates = rate @ weights.T / weights.sum(axis=1)
+# The papers keep units whose field peaks above 1 Hz: 202 of the 203.
+placed = rates.max(axis=1) > rec.params["min_peak_rate"]
+rates = rates[placed]
+# decode_position(rec.env, counts, rates, ...) with no prior decodes all
+# 10,000 bins, as their code does. To leave out the bins the rat never
+# visited, pass prior=(np.asarray(unsmoothed.occupancy) > 0) * rec.env.bin_sizes.
 windows = rec.events["ripples"]  # Pfeiffer's 322 candidate windows
 labels = rec.params["significant"]  # his 110 significant ones, as a mask
 ```
@@ -102,7 +114,7 @@ yourself.
 | What the loader did | Basis | Evidence |
 | --- | --- | --- |
 | times, spike times, windows: the nelpy objects' times, in seconds | inferred | nelpy stores seconds; position samples are a median 17.4 ms apart (a 60 Hz camera), and spikes, positions and windows share one span, 2572.0 to 4759.0 s |
-| positions: x and y as stored, in cm | inferred | No source read states the unit; the samples span 198.6 x 191.6 in the stated 2 x 2 m arena |
+| positions: x and y as stored, in cm | inferred | The file does not state the unit. The samples span 198.6 x 191.6 in the stated 2 x 2 m arena, and Krause & Drugowitsch (2022)'s code names Pfeiffer's MATLAB position columns `pos_xy_cm` and bins them over 0 to 200 cm. This file's x runs from 91 to 290 (Maboudi's notebook bins x over 90 to 290), so its x origin is not the one Krause's grid assumes |
 | unit labels: `ExcitatoryNeuronIDs` and `InhibitoryNeuronIDs`, read as the file's unit ids (1 to 212) | inferred | The two lists are disjoint and together hold every id once; Krause & Drugowitsch (2022)'s code subtracts 1 from the MATLAB lists for its 0-based arrays |
 | significant windows: `BradSignificantRippleIDs` as 0-based indices into the 322 | inferred | Krause & Drugowitsch's code loads MATLAB's `SignificantRipples - 1`; only offset 0 lines up with Maboudi's HMM significance per event |
 | environment: the stated 200 x 200 cm arena on the samples' minimum rotated rectangle, 2 cm bins | inferred | The file states no origin or rotation; the fit is centred at (188.8, 99.7) cm, rotated 1.9 degrees, close to the x 90-290, y 0-200 extent Maboudi's notebook bins over |
@@ -149,19 +161,38 @@ which fits windows found from the ripple envelope (see Watch out for
 Maboudi's counts). `pfeiffer_2013_ripples` and `pfeiffer_2015` need that LFP,
 which the file does not hold, and no proxy is made from spikes.
 
-**Judging.** Each of the 322 windows is decoded with place fields of the 203
-excitatory units (2 cm bins, speed above 5 cm/s; every unit peaks above 1 Hz)
-in 20 ms windows advanced 5 ms, then judged by the package's presets,
-unmodified. The place fields follow the papers' wording, a "smoothed
-(Gaussian kernel, standard deviation of 4 cm) histogram of firing activity
-normalized by the time spent per bin": spike counts and occupancy are each
-smoothed with a 4 cm Gaussian, then divided (`method="gaussian_kde"`), and
-bins with no time above 5 cm/s are left out.
+**Judging.** Each of the 322 windows is decoded in 20 ms windows advanced
+5 ms, then judged by the package's presets, unmodified. Both papers describe
+the place fields only as the "smoothed (Gaussian kernel, standard deviation
+of 4 cm) histogram of firing activity normalized by the time spent per bin"
+(2 cm bins, speed above 5 cm/s), and published no code. Two codebases that use
+Pfeiffer's data divide first and smooth the rate: Maboudi et al. (2018), with
+Pfeiffer and Foster as co-authors, whose `Figure6.ipynb` says "Brad smoothed
+position estimates with SD of 4 cm" and calls `nelpy` 0.1.2's
+`TuningCurve2D.smooth`; and Krause & Drugowitsch (2022), whose
+`ratday_preprocessing.py` divides spike counts by occupancy and then calls
+`gaussian_filter`. Both set unvisited bins to 0 Hz before smoothing and decode
+over every bin of their grid. The place fields here do the same (the code above): the rate is
+smoothed with `Environment.compute_gaussian_kernel`, renormalized within the
+arena, which stands in for the reflection at the grid's edges in their
+`gaussian_filter` call (this arena is turned 1.9 degrees on its 2 cm lattice).
+Not copied: `nelpy`'s 0.01 Hz floor on every bin, and the Gamma prior Krause
+adds to the fields he decodes with. `compute_spatial_rates` cannot build these
+fields on its own: `method="binned"` with a bandwidth smooths the rate with
+the package's diffusion kernel, averaging over visited bins only. The papers'
+rule then keeps excitatory units whose field peaks above 1 Hz: 202 of the 203
+(one peaks at 0.85 Hz).
 
 | Preset | Judged | Both | Ours only | His only | Neither | Agreement | Kappa |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `PFEIFFER_FOSTER_2015` | 81 | 70 | 11 | 40 | 201 | 84.2% | 0.624 |
-| `PFEIFFER_FOSTER_2013` | 95 | 47 | 48 | 63 | 164 | 65.5% | 0.208 |
+| `PFEIFFER_FOSTER_2015` | 74 | 65 | 9 | 45 | 203 | 83.2% | 0.595 |
+| `PFEIFFER_FOSTER_2013` | 81 | 38 | 43 | 72 | 169 | 64.3% | 0.152 |
+
+Recorded earlier, with all 203 units and spike counts and occupancy each
+smoothed with the 4 cm Gaussian, then divided (`method="gaussian_kde"`):
+84.2% and kappa 0.624 for `PFEIFFER_FOSTER_2015`, 65.5% and 0.208 for
+`PFEIFFER_FOSTER_2013`. That order was called "the papers' order" here; the
+papers do not state it, and their words fit either order.
 
 The 2015 rule fits his labels far better than the 2013 rule, as expected if
 they are 2015's. `PFEIFFER_FOSTER_2013` is also run on his windows as given:
@@ -170,35 +201,44 @@ the 2013 Methods moved each candidate's bounds inward until the first and last
 10% of the units took part. Those steps make candidates, so the preset does
 not apply them; `ripple_detection`'s `pfeiffer_2013` detector does.
 
-The 2015 rule's misses are of one kind: 39 of the 40 windows he labels and it
-rejects decode here to a path shorter than 80 cm (a median 53.9 cm between the
-first and last posterior means). Their posteriors are broader (a median 0.044
-of the mass in the peak bin, against 0.058 where we agree), which pulls a mean
+The 2015 rule's misses are of one kind: 43 of the 45 windows he labels and it
+rejects decode here to a path shorter than 80 cm (a median 63.3 cm between the
+first and last posterior means). Their posteriors are broader (a median 0.052
+of the mass in the peak bin, against 0.069 where we agree), which pulls a mean
 toward the arena's centre, but that is not all of it: over the same segment
-the most likely (MAP) position runs a median 70.7 cm, and reaches 80 cm in
-only 17 of the 40.
+the most likely (MAP) position runs a median 75.9 cm, and reaches 80 cm in
+only 18 of the 43.
 
-**How much the place fields matter.** The papers fix the order (smooth, then
-divide) and the kernel's width, but not how the kernel is cut at its tails or
-at the arena's walls, nor what happens in unvisited bins. Each reading below
-uses the same 203 units, 5 cm/s, 4 cm and 6,321 supported bins, and
-`PFEIFFER_FOSTER_2015` unmodified:
+**How much the place fields matter.** Neither the papers nor the code above
+settle every choice. Each reading below uses 5 cm/s and 4 cm and
+`PFEIFFER_FOSTER_2015` unmodified, with the units whose field peaks above
+1 Hz (202 in the rate-smoothed rows, all 203 in the others). "Unvisited out"
+leaves the 3,679 bins with no time above 5 cm/s out of the prior; "all bins"
+decodes all 10,000.
 
-| Place fields | Agreement | Kappa |
-| --- | --- | --- |
-| Rate smoothed after dividing (`method="binned"`; the run fixed beforehand) | 82.0% | 0.569 |
-| Counts and occupancy smoothed, untruncated Gaussian (`gaussian_kde`; used above) | 84.2% | 0.624 |
-| Counts and occupancy smoothed, Gaussian cut at 4 SD (scipy `gaussian_filter`) | 83.5% | 0.607 |
-| The same, unvisited bins decoded too | 82.9% | 0.600 |
-| Counts and occupancy smoothed, diffusion kernel that reflects at the walls (`diffusion_kde`) | 82.9% | 0.596 |
+| Place fields | Unvisited bins | Agreement | Kappa |
+| --- | --- | --- | --- |
+| Rate smoothed, Gaussian, unvisited as 0 (used above) | all bins | 83.2% | 0.595 |
+| The same | out | 84.2% | 0.619 |
+| Rate smoothed, scipy `gaussian_filter` with its defaults (their call; cut at 4 SD, 0 past the walls) | all bins | 81.7% | 0.557 |
+| The same | out | 83.5% | 0.600 |
+| Rate smoothed, diffusion kernel averaged over visited bins (`method="binned"`; the run fixed beforehand) | out | 82.0% | 0.569 |
+| Counts and occupancy smoothed, Gaussian (`gaussian_kde`; recorded earlier) | out | 84.2% | 0.624 |
+| Counts and occupancy smoothed, scipy `gaussian_filter` cut at 4 SD | out | 83.5% | 0.607 |
+| The same | all bins | 82.9% | 0.600 |
+| Counts and occupancy smoothed, diffusion kernel that reflects at the walls (`diffusion_kde`) | out | 82.9% | 0.596 |
 
-Smoothing in the papers' order raises kappa by 0.03 to 0.06, and the choice of
-kernel within that order moves it by 0.03. So in the papers' order, whether
-kappa reaches the 0.6 the worked result needs depends only on how the kernel
-is implemented. Neither paper says how unvisited bins, speed or the kernel's edges were
-handled, and no code was published, so what made his decoded paths longer is
-not known. Both presets follow their papers' Methods as written, and their
-notes give these numbers. The `realdata` tests in
+The order of smoothing matters little. With the same kernel, smoothing counts
+and occupancy apart instead of the rate raises kappa by 0.005 with the
+Gaussian and by 0.027 with the package's diffusion kernel. What moves kappa
+more is the kernel and the unvisited bins. Smoothing the rate with the
+diffusion kernel over visited bins gives 0.569, with a Gaussian that counts
+unvisited bins as 0 gives 0.619, and decoding the unvisited bins too lowers
+the rate-smoothed fields' kappa by 0.024 (that Gaussian) to 0.043 (scipy's). The 0.600 of scipy's
+rate-smoothed fields with unvisited bins out is 0.59997, just below 0.6.
+Neither paper says how unvisited bins or speed were handled, and no code of
+theirs was published, so what made his decoded paths longer is not known.
+Both presets follow their papers' Methods as written. The `realdata` tests in
 `tests/datasets/test_pfeiffer_2013.py` compute every number here.
 
 ## Worked result
@@ -207,17 +247,21 @@ notes give these numbers. The `realdata` tests in
 
 The test, fixed in writing before any window was decoded: `PFEIFFER_FOSTER_2015`
 agrees with Pfeiffer's labels on at least 80% of the 322 windows and Cohen's
-kappa is at least 0.6.
+kappa is at least 0.6. Three readings of the place fields have been recorded,
+each after the one before it had been seen:
 
-- **The run fixed beforehand** smoothed the rate after dividing: 82.0%, kappa
-  0.569. Not met.
-- **In the papers' order**, changed after that result was seen: 84.2%, kappa
-  0.624. Met.
+- **The run fixed beforehand** smoothed the rate with the package's diffusion
+  kernel: 82.0%, kappa 0.569. Not met.
+- **Counts and occupancy smoothed apart**, then divided (`gaussian_kde`),
+  tried after that result was seen and called the papers' order at the time:
+  84.2%, kappa 0.624. Met.
+- **As the collaborators' code does** (decided after both results were seen):
+  the rate divided first, then smoothed with the 4 cm Gaussian, unvisited bins
+  decoded: 83.2%, kappa 0.595. Not met.
 
-It is not counted as reproduced. The change came after the first result was
-seen, and the verdict depends on how the 4 cm kernel is built, which the
-papers do not state: a diffusion kernel of the same width gives kappa 0.596,
-below 0.6 (table above).
+It is not counted as reproduced. The fields their code makes do not meet it,
+and across the readings in the table above kappa runs from 0.557 to 0.624,
+either side of 0.6.
 
 P&F 2013 reports 144 to 373 trajectory events per session (25.3% to 43.9% of
 candidates), 274 for R1 D1. Those come from its own population-burst
