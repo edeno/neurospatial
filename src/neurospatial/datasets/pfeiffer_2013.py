@@ -79,6 +79,7 @@ from numpy.typing import NDArray
 
 from neurospatial.datasets._arenas import PLACEMENT_TRIM, fitted_rectangle
 from neurospatial.datasets._catalog import SessionEntry
+from neurospatial.datasets._checks import _count, gap_stats
 from neurospatial.datasets._params import alternating_blocks
 from neurospatial.datasets._pickled import inert_fields, read_dill_pickle
 from neurospatial.datasets._recording import Conversion, Recording, tracked_mask
@@ -574,18 +575,14 @@ def _gap_watch_out(times: NDArray[np.float64]) -> str | None:
     """How many position intervals exceed ``GAP_PERIODS`` median intervals."""
     steps = np.diff(times)
     limit = GAP_PERIODS * float(np.median(steps))
-    long = steps[steps > limit]
-    if not long.size:
+    if (gaps := gap_stats(times, limit)) is None:
         return None
-    count = (
-        "1 position interval is"
-        if long.size == 1
-        else f"{long.size} position intervals are"
-    )
+    n, total, longest = gaps
     return (
-        f"{count} longer than {GAP_PERIODS:g} median "
-        f"intervals ({limit * 1e3:.1f} ms), {long.sum():.1f} s in all, the "
-        f"longest {long.max():.3f} s: samples missing from the file, where its "
+        f"{_count(n, 'position interval')} {'is' if n == 1 else 'are'} longer "
+        f"than {GAP_PERIODS:g} median intervals ({limit * 1e3:.1f} ms), "
+        f"{total:.1f} s in all, the "
+        f"longest {longest:.3f} s: samples missing from the file, where its "
         "own support of the position signal breaks. Intervals also vary "
         f"between samples ({np.percentile(steps, 1) * 1e3:.1f} to "
         f"{np.percentile(steps, 99) * 1e3:.1f} ms, 1st to 99th percentile), "
