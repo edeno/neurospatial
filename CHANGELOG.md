@@ -158,8 +158,7 @@
   direction. The docs page says which of the paper's sessions each day may be,
   and that all of the paper's replay is from the rest, none from the track.
 - Readers for Axona dacqUSB files (tetrode spike files, `.pos`, `.eeg`/`.egf`,
-  `.set`) and Tint `.cut` and KlustaKwik `.clu` files, from Axona's
-  file-format document.
+  `.set`) and Tint `.cut` files, from Axona's file-format document.
 - `Recording.marks` (`SpikeMarks`): for a dataset that keeps every detected
   spike's waveform, each electrode's spike times, peak amplitude on each
   channel in microvolts, and the authors' cluster, the inputs of a clusterless
@@ -181,9 +180,8 @@
 - Axona data files must be exactly their header, stated data and `data_end`
   long; a file with bytes after its end, or a zero-filled end followed by
   more bytes, is refused naming both sizes instead of loading. All 482
-  cached Axona data files meet the rule. `.cut` and `.clu` errors now name
-  a malformed `Exact_cut_for:` line, a non-integer count, an empty file and
-  negative ids.
+  cached Axona data files meet the rule. `.cut` errors now name a malformed
+  `Exact_cut_for:` line and a non-integer count.
 - An `.egf` file whose `.set` slot is not saved is refused instead of
   skipped, and a track `.set` without `lightBearing_1` is refused instead of
   read as 0 degrees. Every registered day states both.
@@ -258,7 +256,7 @@
   the archive's size only when a member is missing. A row can state its own
   checked facts (`stated`), for a session tracked by other means than the
   rest of its dataset.
-- Readers for NeuroSuite `.xml`, `.res`/`.clu`, `.eeg` and `.whl` files, and
+- Readers for NeuroSuite `.xml`, `.res`/`.clu` and `.eeg` files, and
   inert stand-ins for the functions, types and deques a `dill` pickle holds,
   so nelpy objects with HMMs and tuning curves can be read without running
   them. A pickle may call the functions the readers allow but not change
@@ -282,8 +280,8 @@
   missing (`brain_region` None, with a watch-out) instead of shifting every
   later shank's region; no session of Diba's rats has a blank interior
   shank. A cell-table `cellType` other than `p`, `i` or `n` is refused
-  instead of becoming a missing label. An empty `.whl` or `.clu` file is
-  reported as empty.
+  instead of becoming a missing label. An empty `.clu` file is reported as
+  empty.
 
 ### Datasets: Shin et al. (2019), W-maze learning with CA1 and prefrontal cortex
 
