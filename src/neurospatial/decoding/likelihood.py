@@ -75,8 +75,9 @@ def log_poisson_likelihood(
         Rate floor in Hz. The default, the smallest normal double (about
         2.2e-308), is a numerical guard only: it replaces zero and subnormal
         rates so ``log(0)`` is never taken, and every normal rate is decoded
-        as given. Float32 rates are floored at float32's smallest normal
-        number, about 1.2e-38, when that is larger. Each spike from a neuron
+        as given. Float32 and float16 rates are floored at float32's
+        smallest normal number, about 1.2e-38, when that is larger
+        (float16 rates are decoded in float32). Each spike from a neuron
         whose rate is zero in a bin then makes that bin about ``exp(-708)``
         times (float32 rates: ``exp(-87)``) less likely than a bin where the
         neuron fires at 1 Hz, which rules it out in practice. A larger floor
@@ -167,8 +168,8 @@ class _PoissonRates:
     Attributes
     ----------
     log_expected : NDArray[np.float64], shape (n_neurons, n_bins)
-        ``log(max(rate, min_rate, finfo(dtype).tiny) * dt)``, with
-        ``dtype`` the rates' float dtype (at least float32).
+        ``log(max(rate, min_rate, finfo(dtype).tiny) * dt)``, computed in
+        ``dtype``: the rates' float dtype, or float32 for float16 rates.
     expected_total : NDArray[np.float64], shape (n_bins,)
         Expected spike count of the population in each bin.
     """
@@ -186,10 +187,12 @@ class _PoissonRates:
     ) -> _PoissonRates:
         """Build from finite, non-negative ``(n_neurons, n_bins)`` rates in Hz."""
         # A float32 map would round the float64 floor to 0; floor it at
-        # float32's smallest normal number instead.
+        # float32's smallest normal number instead. Float16 rates are cast
+        # to float32 first: float16 cannot hold that floor either.
         dtype = np.result_type(encoding_models, np.float32)
         floor = max(min_rate, float(np.finfo(dtype).tiny))
-        expected_counts = np.maximum(encoding_models, floor) * dt
+        rates = np.asarray(encoding_models, dtype=dtype)
+        expected_counts = np.maximum(rates, floor) * dt
         return cls(np.log(expected_counts), expected_counts.sum(axis=0))
 
     def log_likelihood(

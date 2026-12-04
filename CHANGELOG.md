@@ -16,6 +16,9 @@
   A spike from a neuron whose rate is zero in a bin still rules that bin out
   in practice. Decoded positions change wherever rate maps go below 1e-10 Hz.
   `min_rate=1e-10` restores the old floor in `log_poisson_likelihood`.
+- Float16 rate maps are decoded in float32 and floored at float32's smallest
+  normal number. Before, the floor was rounded to 0 in float16, so a zero
+  rate still took `log(0)`.
 
 ### Replay: one template of a joint decode is read from the joint decode itself
 
