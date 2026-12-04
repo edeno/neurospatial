@@ -54,9 +54,11 @@ anything but `ExpKeys` assignments, because the authors' code runs it.
   R050-2014-03-29 no sequence was removed (one detection would have removed one).
 - **The time grid.** Octave on arm64 builds `firstSpike:dt:lastSpike+dt` element
   by element as `fma(k, dt, first)` (0 mismatches over ~1 M rows); MATLAB builds
-  it from both ends with plain arithmetic (MathWorks' `colonop.m`). The 50 ms
-  length test sees the last bit: with MATLAB's grid the total is 3,660.
-- **Unexplained:** the remaining 3% (3,660 against 3,780). Each rat's paper
+  it from both ends with plain arithmetic (MathWorks' `colonop.m`), so its
+  times can differ in the last bit, and the 50 ms length test sees the last
+  bit. Whether MATLAB's grid changes the total is not checked: no MATLAB run
+  was made, and the port builds only Octave's grid.
+- **Unexplained:** the remaining 3% (3,657 against 3,780). Each rat's paper
   count lies between our strict count and the count that accepts every
   exactly-50 ms sequence (3,887), but no step of the code was found to explain
   it. A MATLAB run would settle whether it is the environment or the data.

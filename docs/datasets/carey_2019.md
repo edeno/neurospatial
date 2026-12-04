@@ -62,7 +62,10 @@ and dispenser events, named as the lab's `getEvents_Tmaze.m` names them, and
 80 ms each. `rec.params["restriction"]` says what was withheld that day,
 `"layout"` where the food was, and `"in_paper"` whether the paper used the session.
 `rec.epochs["matched_left"]` and `["matched_right"]` are equal numbers of each
-side without the bad trials, the paper's rule.
+side without the bad trials, by the paper's code (`GetMatchedTrials.m`). When
+both sides have the same number of good trials, the code keeps every trial of
+each side, bad ones included, and so does the loader. In the 24 sessions this
+happens only on R042-2013-08-18, which has no bad trials.
 
 Sources read: the paper and its supplement (Nature Neuroscience 22, 1450-1459);
 the archive's `README.txt` and `datapackage.json`; the files; the paper's code
@@ -267,7 +270,11 @@ and a test pins the observed ones. They were measured again when the rate maps c
 to smooth counts and occupancy apart and R044's attached time to follow `TSDtoIV.m`.
 Before that they were 3,661 in all, z = -2.76, and 17 of 20 null draws reached the
 observed difference; the reading below did not change. R042's bins lie up to 4.0 bins
-from the code's (see the analysis choices).
+from the code's (see the analysis choices). On R064-2015-04-23 the 5 ms grid starts at
+each side's first spike. The code's starts at 0 s, because `LoadSpikes.m` reads that
+session's 48 64-bit spike files as 32-bit and adds a spike at 0 s before each; that
+misread is not copied here. With the code's phase the session gives 133 left and 192
+right sequences instead of 132 and 186.
 
 | | R042 | R044 | R050 | R064 |
 | --- | --- | --- | --- | --- |
@@ -323,12 +330,16 @@ count there is only the tail of the 2 ms spike density, a median of 1e-87 (left)
 3e-67 (right). `DecodeZ.m` raises the rate to the count, and `0 ^ 1e-87` is 0, so
 that bin is ruled out. In the Poisson likelihood a
 count that small adds almost nothing, and neurospatial decodes it that way. On this
-session the sequence step agrees too: `replay_segments` and `DecSeqDetectZ.m` find
-the same sequences of 50 ms or more on the same MAP.
+session the sequence step agrees too. On neurospatial's MAP, `replay_segments` finds
+171 left and 295 right sequences and `DecSeqDetectZ.m` 109 and 194, but every one
+that differs is under 50 ms: both find the same 100 left and 182 right sequences of
+50 ms or more.
 
 `decode_position` used to raise every rate below 1e-10 Hz to 1e-10 Hz. That changed
 39% of the left tuning curves' cell-bin rates on this session and 35% of the right,
-since a Gaussian-smoothed field falls far below 1e-10 Hz away from its peak. With that floor, the last row was 3,307 sequences,
+since a Gaussian-smoothed field falls far below 1e-10 Hz away from its peak, and it
+moved the MAP bin in 1,736 of 31,439 decoded rows (5.5%) left and 2,314 of 45,495
+(5.1%) right. With that floor, the last row was 3,307 sequences,
 1,699 identical and 63% overlapped. Now the floor only replaces exact zeros, so the
 decoder uses the rates it is given.
 

@@ -43,6 +43,18 @@ DEFAULT_ROWS = {
     "left": (31439, 0.9755, 769, 1.27e-87, 0.391),
     "right": (45495, 0.9803, 897, 2.9e-67, 0.35),
 }
+#: R050-2014-03-29: decoded rows whose MAP bin the old 1e-10 Hz rate floor
+#: moves, per side and as a share of both sides' 76,934 rows.
+OLD_FLOOR_MOVES = {"left": 1736, "right": 2314}
+OLD_FLOOR_SHARE = 0.0526
+#: R050-2014-03-29, on neurospatial's MAP: raw sequences of DecSeqDetectZ.m
+#: and of replay_segments; then those of 50 ms or more by
+#: getEligibleSequences.m's comparison, and all of 50 ms or more, each as
+#: (DecSeqDetectZ.m's, replay_segments', identical).
+SEGMENTS = {
+    "left": ((109, 171), (93, 93, 93), (100, 100, 100)),
+    "right": ((194, 295), (169, 169, 169), (182, 182, 182)),
+}
 
 
 def _reference() -> dict[tuple[str, str], np.ndarray]:
@@ -163,8 +175,14 @@ def test_the_tie_free_code_and_neurospatial_on_the_default_session(decoder):
     assert (counts, identical) == DEFAULT_ROUTES[decoder]
 
 
+@pytest.fixture(scope="module")
+def default_rows():
+    """``against_authors.py rows`` on R050-2014-03-29, about 4 minutes."""
+    return _against_authors().map_rows("R050-2014-03-29")
+
+
 @pytest.mark.realdata
-def test_where_neurospatial_and_the_tie_free_code_differ():
+def test_where_neurospatial_and_the_tie_free_code_differ(default_rows):
     """R050-2014-03-29: every differing MAP is the code's veto of a zero rate.
 
     In each row where the two decoders' MAP bins differ, an active cell has an
@@ -172,7 +190,7 @@ def test_where_neurospatial_and_the_tie_free_code_differ():
     density's tail as its count there. ``DecodeZ.m`` raises the rate to that
     count, and 0 to any power is 0, so the code rules the bin out.
     """
-    seen = _against_authors().map_rows("R050-2014-03-29")
+    seen = default_rows
     for side, (rows, agrees, differ, median, below) in DEFAULT_ROWS.items():
         assert seen[side]["decoded_rows"] == rows
         assert seen[side]["map_agrees"] == agrees
@@ -182,6 +200,35 @@ def test_where_neurospatial_and_the_tie_free_code_differ():
             median, rel=0.01
         )
         assert seen[side]["cell_bin_rates_below_1e-10"] == below
+
+
+@pytest.mark.realdata
+def test_the_old_rate_floor_moves_the_map_in_some_rows(default_rows):
+    """R050-2014-03-29: decoded rows whose MAP bin the old 1e-10 Hz floor moves.
+
+    The CHANGELOG's record of the floor: ``decode_position`` on the port's
+    tuning curves as given, against the same with every rate below 1e-10 Hz
+    raised to it.
+    """
+    seen = {side: default_rows[side]["old_floor_moves_map"] for side in DEFAULT_ROWS}
+    assert seen == OLD_FLOOR_MOVES
+    assert default_rows["old_floor_moves_map"] == OLD_FLOOR_SHARE
+
+
+@pytest.mark.realdata
+def test_replay_segments_finds_the_codes_sequences_of_50_ms(default_rows):
+    """R050-2014-03-29: on neurospatial's MAP, ``replay_segments`` and ``DecSeqDetectZ.m``.
+
+    Their raw sequences differ in number, all below 50 ms; those of 50 ms or
+    more are the same, by ``getEligibleSequences.m``'s comparison and counting
+    every sequence of exactly 50 ms.
+    """
+    for side, (raw, long, all_long) in SEGMENTS.items():
+        seen = default_rows[side]
+        assert seen["raw_sequences_detect_and_segments"] == raw
+        assert seen["of_50_ms_detect_segments_identical"] == long
+        assert seen["all_of_50_ms_detect_segments_identical"] == all_long
+        assert len(set(long)) == len(set(all_long)) == 1  # the same sequences
 
 
 @pytest.mark.realdata

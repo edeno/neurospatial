@@ -11,8 +11,9 @@
   rate from taking `log(0)`. The old floor gave every bin below 1e-10 Hz the
   same rate, which threw away the tails of smoothed fields, where rates still
   rank positions by distance from the field. On Carey et al.'s (2019) tuning
-  curves, 35% to 39% of cell-bin rates were below it, and it changed the decoded
-  position in 8% of time bins on R050-2014-03-29.
+  curves, 35% to 39% of cell-bin rates were below it, and it moved the decoded
+  position (MAP bin) in 5.3% of decoded time bins on R050-2014-03-29 (5.5% left,
+  5.1% right; `scripts/reproductions/carey_2019/against_authors.py rows`).
   A spike from a neuron whose rate is zero in a bin still rules that bin out
   in practice. Decoded positions change wherever rate maps go below 1e-10 Hz.
   `min_rate=1e-10` restores the old floor in `log_poisson_likelihood`.
@@ -1494,6 +1495,11 @@ give the measured rates:
   page does not assess the paper's own finding. Every number of the records and
   the page comes from a realdata test or from a script under
   `scripts/reproductions/carey_2019`.
+- The MClust reader `carey_2019` uses gives a spike's time as ticks / 10,000, as
+  MClust and the lab's `LoadSpikes.m` compute it, not ticks times 1e-4, which
+  binary floating point cannot hold exactly. A spike time changes by at most one
+  bit. The bit matters for a spike on a time-bin edge: with it, the port of
+  Carey et al.'s route reproduces the authors' Octave run exactly.
 - Epochs a file lists past the end of its data are clipped to the recording
   (its first to last sample or spike) by one rule for every loader, when
   they overhang by more than the clock check allows; a row wholly outside is

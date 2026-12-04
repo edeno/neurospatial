@@ -28,8 +28,14 @@ decoded rows whose MAP agrees between ``authors_no_tie`` and ``neurospatial``;
 for the rows that differ, whether an active cell has an exactly zero rate at
 neurospatial's MAP bin and the median smoothed count of those cells there; and
 the share of the tuning curves' cell-bin rates (occupied bins) below 1e-10 Hz,
-per side and over both.
-About 3 minutes.
+per side and over both. Also, per side and over both, the decoded rows whose
+MAP bin ``neurospatial_floor`` moves (the CHANGELOG's record of the old
+floor); and on neurospatial's MAP, the raw sequences of ``DecSeqDetectZ.m``
+(the port's ``detect_sequences``) and of ``replay_segments``, those of 50 ms
+or more by ``getEligibleSequences.m``'s comparison and all of them (within
+1e-9 s, as the worked route counts them), and how many of those are identical
+(start and end equal to 6 decimals).
+About 4 minutes.
 
 Run::
 
@@ -152,6 +158,10 @@ def map_rows(session: str) -> dict[str, Any]:
     tracked = np.isfinite(rec.positions).all(axis=1)
     result: dict[str, Any] = {}
     below, occupied = 0, 0
+    moved, rows = 0, 0
+    max_jump = round(
+        port.MAX_JUMP_CM / (float(rec.params["pathlength"]) / port.N_EDGES)
+    )
     for side in ("left", "right"):
         args = (
             spikes,
@@ -167,8 +177,25 @@ def map_rows(session: str) -> dict[str, Any]:
         )
         code = port.decode_side(*args, decoder="authors_no_tie")
         ours = port.decode_side(*args, decoder="neurospatial")
+        floored = port.decode_side(*args, decoder="neurospatial_floor")
         decoded = np.flatnonzero(~np.isnan(code.map_z))
         assert np.array_equal(decoded, np.flatnonzero(~np.isnan(ours.map_z)))
+        assert np.array_equal(decoded, np.flatnonzero(~np.isnan(floored.map_z)))
+        floor_moves = int(np.sum(floored.map_z[decoded] != ours.map_z[decoded]))
+        moved += floor_moves
+        rows += decoded.size
+        detected = port.detect_sequences(
+            ours.times, ours.map_z, max_jump=max_jump, min_length=port.MIN_SEQ_LENGTH
+        )
+        # getEligibleSequences.m's comparison, and every sequence of 50 ms or
+        # more (the worked route's, which keeps all of exactly 50 ms).
+        long, all_long = (
+            [
+                _rounded(x[(x[:, 1] - x[:, 0]) >= port.MIN_LEN - tolerance])
+                for x in (detected, ours.raw_sequences)
+            ]
+            for tolerance in (0.0, 1e-9)
+        )
         edges = np.r_[code.times - port.Q_DT / 2, code.times[-1] + port.Q_DT / 2]
         q = port.make_q([spikes[u] for u in code.units], edges, smooth=True)[:, decoded]
         ours_bin = ours.map_z[decoded].astype(int) - 1
@@ -188,8 +215,24 @@ def map_rows(session: str) -> dict[str, Any]:
             "cell_bin_rates_below_1e-10": round(
                 float(np.mean(code.tc[:, supported] < port.OLD_RATE_FLOOR)), 3
             ),
+            "old_floor_moves_map": floor_moves,
+            "raw_sequences_detect_and_segments": (
+                len(detected),
+                len(ours.raw_sequences),
+            ),
+            "of_50_ms_detect_segments_identical": (
+                len(long[0]),
+                len(long[1]),
+                len(long[0] & long[1]),
+            ),
+            "all_of_50_ms_detect_segments_identical": (
+                len(all_long[0]),
+                len(all_long[1]),
+                len(all_long[0] & all_long[1]),
+            ),
         }
     result["cell_bin_rates_below_1e-10"] = round(below / occupied, 3)
+    result["old_floor_moves_map"] = round(moved / rows, 4)
     return result
 
 
