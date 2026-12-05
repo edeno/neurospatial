@@ -629,9 +629,11 @@ class ReplayMethod:
         score within round-off of the event's is a tie). ``n`` counts the
         ties either way. Ties happen when shuffles can repeat the event,
         such as a time-bin permutation of a short event scored by its most
-        likely positions. With ``"exclude"`` an event that every shuffle
-        ties has ``k = 0`` and passes, as it does in those papers' rule.
-        Unused without nulls.
+        likely positions. With ``"exclude"``, an event that every shuffle
+        ties, one the shuffle cannot change (a two-bin line under time-bin
+        permutation, or a shuffle that leaves the posterior as it is), has
+        ``k = 0`` and is always called replay, whatever it holds, as it is
+        under those papers' rule. Unused without nulls.
     p_comparison : {"<", "<="}
         How the p-value is compared with ``alpha``: ``p < alpha``, or ``p <=
         alpha`` for a paper that keeps an event at the threshold. Equality
@@ -4398,6 +4400,8 @@ KARLSSON_FRANK_2009 = ReplayMethod(
         "considered to be unlikely to occur by chance' (Online Methods). "
         "Ties do not count (p_ties='exclude'): only shuffles with a "
         "'greater' R² are in k.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Carr et al. (2012; Carr, M. F., Karlsson, M. P., & Frank, L. M., "
         "Transient slow gamma synchrony underlies hippocampal memory replay, "
         "Neuron, 75(4), 700-713) used this method unchanged (15 ms bins, "
@@ -4439,6 +4443,8 @@ WU_2017 = ReplayMethod(
         "value. A candidate event was considered a replay if P < 0.05' "
         "(Methods). Ties do not count (p_ties='exclude'), as 'greater "
         "than' says.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
         "null loses the correlation of overlapping rows, and a 5% test "
         "rejected 11.5% of simulated events with no sequence, against 5.2% on "
@@ -4823,7 +4829,7 @@ OLAFSDOTTIR_2017 = ReplayMethod(
         "direction with the lower p-value. That paper's Supplementary "
         "Software (lineTraj_decode.m) searches 1 to 50 m/s, zero-pads the "
         "posterior beyond the track and drops lines on it for under a third "
-        "of its time bins; see OLAFSDOTTIR_2016 for what these change.",
+        "of its time bins; OLAFSDOTTIR_2016 follows it.",
     ),
 )
 
@@ -5075,6 +5081,8 @@ WIDLOSKI_FOSTER_2025 = dataclasses.replace(
         "events less than the "
         "actual value' and p < 0.05; with 100 shuffles all these readings "
         "allow at most 4 smaller shuffles.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "The code leaves out zero jumps, between overlapping windows with "
         "the same spike counts. These decode to the same posterior under any "
         "permutation, so they are zero in the event and in every shuffle, "
@@ -5229,6 +5237,8 @@ WIKENHEISER_REDISH_2013 = ReplayMethod(
         "larger R² (see KARLSSON_FRANK_2009). With 10,000 shuffles, k / n and "
         "(k + 1) / (n + 1) give the same verdict at 0.05. Ties do not count "
         "(p_ties='exclude'), as in Karlsson & Frank's 'greater than'.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
     ),
 )
 
@@ -5314,8 +5324,16 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "grid and place cell replay during rest. Nature Neuroscience, 19(6), "
         "792-794. https://doi.org/10.1038/nn.4291"
     ),
+    score_options={
+        "band": 30.0,
+        "max_speed": 5000.0,
+        "min_speed": 100.0,
+        "off_track": "zero",
+        "min_on_track": 1 / 3,
+        "zero_rows": "zero",
+    },
     alpha=0.2,
-    empty_time_bins="keep",
+    empty_time_bins="zero",
     criteria=(ReplayCriterion("active_fraction", ">=", 0.15),),
     template_choice="smallest_p",
     decoding={
@@ -5324,19 +5342,44 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "templates": "inbound and outbound rate maps, decoded separately",
     },
     notes=(
-        "Line fit of Ólafsdóttir et al. (2015): the mean posterior within "
-        "30 cm of a line, speeds from 2 to 50 m/s in either direction in "
-        "0.5 m/s steps and start positions from -15 to 21 m in 1 cm steps "
-        "(searched densely here). Time bins where a line leaves the track "
-        "score the median over positions of Davidson et al.",
+        "Line fit of Davidson et al. (2009) as the paper's Supplementary "
+        "Software runs it (decode_calcPosterior.m, lineTraj_decode.m, "
+        "read): the posterior within 30 cm of a line (Eq. 2, d = 30 cm), "
+        "where the code differs from the Online Methods the code is "
+        "followed. Speeds from 1 to 50 m/s in either direction "
+        "(lineTraj_decode.m:92, spdBnd = [100, 5000] cm/s; the Methods "
+        "exclude speeds below 2 m/s); searched densely here, where the code "
+        "steps 0.5 m/s and rounds line positions to 2 cm bins "
+        "(lineTraj_reget_lnBnd.m:34).",
+        "Beyond the track a line holds no probability: the code pads the "
+        "posterior with zeros (lineTraj_decode.m:165, padarray), "
+        "off_track='zero', where Davidson et al. give the median band mass. "
+        "Lines whose centre lies on the track for fewer than a third of the "
+        "event's time bins are dropped (lineTraj_decode.m:109 and 173, "
+        "minLgth = size(pMat, 2) / 3), min_on_track=1/3.",
+        "Time bins without spikes have a posterior of 0 "
+        "(decode_calcPosterior.m:84) and the best band mass is divided by "
+        "the summed probability (lineTraj_decode.m:187), the number of time "
+        "bins with spikes: empty_time_bins='zero' with zero_rows='zero', "
+        "whose score is the mean over every time bin, the code's times the "
+        "share of time bins with spikes. That share is the same in an event "
+        "and its shuffles, which keep its spike counts, so the best line "
+        "and the p-value are the code's. The code's time bins run from the "
+        "event's first ms to its last and add one more that counts only "
+        "spikes exactly on its left edge (decode_calcPosterior.m:42-44, "
+        "histc), almost always empty; that bin is not copied here.",
         "100 shuffles rotating each place cell's rate map by 1 to n_bins - 1 "
         "bins, decoded again; here shifts of 0 to n_bins - 1. 'Robust events, "
         "with an individual P-value of less than 0.2, were accepted as "
-        "replay events', each event 'percentile ranked ... against its own "
-        "shuffle' (Online Methods): p = k / 100 < 0.2, inherited from "
-        "OLAFSDOTTIR_2017, a reading of the rank (no formula is given). It "
+        "replay events', each event's goodness of fit compared with its "
+        "shuffles' to 'estimate the probability of obtaining a given event "
+        "by chance' (Online Methods). The Supplementary Software has no "
+        "shuffle or p-value code, so p = k / 100 < 0.2 is inherited from "
+        "OLAFSDOTTIR_2017, a reading of the text (no formula is given). It "
         "allows at most 19 shuffles at least as high, as (k + 1) / (n + 1) "
-        "would.",
+        "would. k counts shuffles that tie the event (p_ties='count', the "
+        "default); neither the paper nor its code says how ties were "
+        "counted.",
         "Supplementary Fig. 3 marks the 95th percentile of the shuffles as "
         "the threshold for significance, which contradicts the Methods and "
         "main text (p < 0.2 for the 1,826 replay events); the Methods are "
@@ -5348,12 +5391,6 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "with the lower p-value: template_choice='smallest_p', with no "
         "correction for the two directions. Pass a mapping of both "
         "directions' posteriors with encoding_models keyed alike.",
-        "Time bins without spikes are not mentioned (the 2017 paper set "
-        "them to zero). They are kept here, reading Eq. 2 as the mean over "
-        "all n time bins; a choice made here. "
-        "dataclasses.replace(OLAFSDOTTIR_2016, empty_time_bins='drop') "
-        "gives the 2017 rule, which under the place-field shuffle has the "
-        "same p-value as zeroing and normalizing by the summed probability.",
         "Events need activity from at least 15% of the recorded place cells "
         "(applied: pass the place cells' counts); the 'more than 5 cells' "
         "rule is the 2017 paper's. Candidate events (place-cell multi-unit "
@@ -5362,17 +5399,8 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "Rate maps: 2 cm bins smoothed with a Gaussian of sigma 5 bins, "
         "speeds below 3 cm/s, the last 10 cm at either end and 5 cm around "
         "each corner excluded; place cells peak above 1 Hz with fields at "
-        "least 20 cm long.",
-        "The paper's Supplementary Software (decode_calcPosterior.m, "
-        "lineTraj_decode.m, read) differs from this recipe: speeds from 1 m/s "
-        "where the Methods say 2; the posterior zero-padded beyond the track "
-        "where this recipe gives the median band mass of Davidson et al.; "
-        "lines on the posterior for under a third of its time bins dropped; "
-        "time bins without spikes set to 0 and the best band mass divided by "
-        "the summed probability, so by the time bins with spikes; line "
-        "positions rounded to 2 cm bins. How often a port of that code "
-        "agrees with this recipe on the paper's rest candidates, and which "
-        "of its choices change a verdict, is in the olafsdottir_2016 "
+        "least 20 cm long. How often a port of the code agrees with this "
+        "recipe on the paper's rest candidates is in the olafsdottir_2016 "
         "dataset's docs page.",
     ),
 )
@@ -5423,6 +5451,8 @@ JADHAV_2016 = dataclasses.replace(
         "same verdict at 0.05 as (k + 1) / (n + 1). Ties do not count "
         "(p_ties='exclude', inherited): the lineage code counts sum(Res < "
         "srvalues), shuffles strictly above.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Candidate events are SWRs (150-250 Hz, 3 SD, speed below 4 cm/s, "
         "SWRs within 1 s of another discarded); event selection is not "
         "applied here.",
@@ -5467,6 +5497,8 @@ TANG_2017 = dataclasses.replace(
         "KARLSSON_FRANK_2009. With 10,000 shuffles it gives the same verdict "
         "at 0.05 as (k + 1) / (n + 1). Ties do not count (p_ties='exclude', "
         "inherited), as in Karlsson & Frank's 'greater than'.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Candidate events are SWRs (150-250 Hz, mean + 3 SD on at least one "
         "tetrode, speed below 4 cm/s) in which at least 5 place cells fired; "
         "event selection is not applied here.",
@@ -5687,6 +5719,8 @@ SHIN_2019 = dataclasses.replace(
         "the count changes no verdict, only the reported p-value. Ties do not "
         "count (p_ties='exclude', inherited): Res < srvalues counts shuffles "
         "strictly above.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "How often that script's line fit agrees with this recipe on Shin et "
         "al.'s own data is in the shin_2019 dataset's docs page.",
     ),
@@ -5733,6 +5767,8 @@ BHATTARAI_2020 = ReplayMethod(
         "no shift to score higher than the event. An event with no order then passes "
         "about one time in n if its time bins are independent, and up to about "
         "twice that when neighbouring bins share spikes.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Time bins without spikes: not stated. They are dropped with their "
         "times, as Wu et al. (2017) and Karlsson & Frank (2009) do, since with "
         "no spike the MAP names the position of lowest summed rate.",
@@ -6129,6 +6165,8 @@ CHANG_2025 = ReplayMethod(
         "line 370: pvalue_r < 0.025), here doubled for the two-sided test "
         "(2 k / n < 0.05 is k / n < 0.025 in the smaller tail). Ties do not "
         "count (p_ties='exclude'), as the code's strict < and > say.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "'If more than one trajectory type were significant, the trajectory "
         "with the lowest p-value was considered as the replayed trajectory': "
         "template_choice='smallest_p', not corrected for the two "

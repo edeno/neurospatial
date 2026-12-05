@@ -58,10 +58,8 @@ anything but `ExpKeys` assignments, because the authors' code runs it.
   times can differ in the last bit, and the 50 ms length test sees the last
   bit. Whether MATLAB's grid changes the total is not checked: no MATLAB run
   was made, and the port builds only Octave's grid.
-- **Unexplained:** the remaining 3% (3,657 against 3,780). Each rat's paper
-  count lies between our strict count and the count that accepts every
-  exactly-50 ms sequence (3,887), but no step of the code was found to explain
-  it. A MATLAB run would settle whether it is the environment or the data.
+- **Unexplained:** the remaining 3% (3,657 against 3,780). No step of the
+  code was found to explain it. A MATLAB run would settle whether it is the environment or the data.
 - **An artifact of the code (kept in the reference, not in neurospatial):** a
   position bin with no occupancy has a NaN tuning curve; `DecodeZ.m`'s `nansum`
   gives it a likelihood of one and `max` takes the first such bin on a tie, so

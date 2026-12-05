@@ -79,8 +79,13 @@ def _run_path(start: float):
     return np.concatenate(times), np.concatenate(xy), rows
 
 
-def _write_session(path, *, comments=None):
-    """An NWB file laid out as DANDI 000978's."""
+def _write_session(path, *, comments=None, group_objects=None):
+    """An NWB file laid out as DANDI 000978's.
+
+    ``group_objects`` maps a tetrode number to the name of the electrode group
+    object holding its rows (default ``TetrodeN``), as the real files number
+    some of those objects differently from ``group_name``.
+    """
     pynwb = pytest.importorskip("pynwb")
     from pynwb.behavior import Position, SpatialSeries
     from pynwb.ecephys import LFP, ElectricalSeries
@@ -120,7 +125,10 @@ def _write_session(path, *, comments=None):
     nwb.add_electrode_column("label", "whether the channel is referenced")
     for number, location in TETRODES:
         group = nwb.create_electrode_group(
-            f"Tetrode{number}", "tetrode", location=location, device=device
+            (group_objects or {}).get(number, f"Tetrode{number}"),
+            "tetrode",
+            location=location,
+            device=device,
         )
         for label in ("Ref OFF", "Ref ON"):
             nwb.add_electrode(
@@ -265,6 +273,24 @@ def test_watch_outs_count_units_pynwb_would_place_in_the_wrong_area(synthetic, e
     assert "(CA1 2, PFC 2)" in region.text
     assert "Read as rows here: CA1 3, PFC 1" in region.evidence
     assert any("not one of the paper's six rats" in t for t in rec.watch_outs) is False
+    # Group objects named as group_name: no lookup through them goes wrong.
+    assert "group objects" not in text
+
+
+def test_watch_outs_count_units_misplaced_by_the_group_objects(tmp_path, entry):
+    """Group objects numbered unlike group_name are counted as the real files'."""
+    from neurospatial.datasets import shin_2019
+
+    path = tmp_path / "session.nwb"
+    # Tetrode 2's rows (CA1) in object 'Tetrode3', tetrode 3's (PFC) in 'Tetrode2'.
+    _write_session(path, group_objects={2: "Tetrode3", 3: "Tetrode2"})
+    rec = shin_2019.load_session(entry, path)
+    text = next(t for t in rec.watch_outs if "tetrode number" in t)
+    # Units on tetrodes 1, 1, 3, 4: the one on 3 looks up 'Tetrode3', tetrode 2.
+    assert "from group_name from tetrode 2 on" in text
+    assert "object 'Tetrode3' holds the rows group_name calls 'tetrode2'" in text
+    assert "another tetrode for 1 of the 4 units here and no group for 0" in text
+    assert "1 of them get another brain area or none" in text
 
 
 def test_trial_stops_are_reported_as_departures(synthetic, entry):
@@ -279,6 +305,39 @@ def test_trial_stops_are_reported_as_departures(synthetic, entry):
     )
     # The table's column descriptions are quoted.
     assert "start_well 'start'; end_well 'end'" in trials.evidence
+
+
+def test_template_windows_run_from_start_well_to_end_well(synthetic, entry):
+    """A template window leaves the start well and stops on reaching the end well.
+
+    The trial rows run from leaving one well to leaving the next; a window must
+    hold neither the stay at the end well nor the run away from it.
+    """
+    from neurospatial.behavior import compute_speed
+    from neurospatial.datasets import shin_2019
+
+    path, *_, trial_rows, _, _ = synthetic
+    rec = shin_2019.load_session(entry, path)
+    speed = np.asarray(compute_speed(rec.times, rec.positions, smooth_window=0.5))
+    windows = _trajectory_windows(rec, speed)
+    # Every trial is correct; the first starts at the run epoch's start.
+    assert list(windows["path"]) == [f"{a}-{b}" for a, b in itertools.pairwise(WELLS)]
+    # Well to base 90 cm, base to base 40 cm, base to well 90 cm at 40 cm/s,
+    # widened at each end by the speed's 0.5 s Gaussian (4 cm/s is reached
+    # 0.64 s from a step to 40 cm/s).
+    duration = (windows["stop"] - windows["start"]).to_numpy()
+    assert np.all((duration > 220 / SPEED) & (duration < 220 / SPEED + 1.5))
+    # The rows after the first start 0.5 s after leaving; the windows before.
+    assert np.all(windows["start"].to_numpy()[1:] < trial_rows[1:, 0])
+    for (_, row), (a, b) in zip(
+        windows.iterrows(), itertools.pairwise(WELLS), strict=True
+    ):
+        at = np.searchsorted(rec.times, [row["start"], row["stop"]])
+        assert np.linalg.norm(rec.positions[at[0]] - NODES[f"well_{a}"]) < WELL_RADIUS
+        assert np.linalg.norm(rec.positions[at[1]] - NODES[f"well_{b}"]) < WELL_RADIUS
+    # A row runs on through the 6 s stay at the end well and 0.5 s past leaving
+    # it; a window ends in the stay's first second.
+    assert np.all(windows["stop"].to_numpy() < trial_rows[:, 1] - (DWELL - 0.5))
 
 
 def test_lfp_source_reads_columns_and_windows(synthetic, entry):
@@ -410,21 +469,67 @@ LAB_RESAMPLES = 500
 LAB_SHUFFLES = 1500
 
 
-def _well_visits(rec, speed):
-    """The immobility period at the start well of each trial (our reading).
+def _stays(distance):
+    """Each stay at a well, as positions in ``distance`` of its samples within 15 cm.
 
-    The infrared beam times are not in the file. The rat's stay at the well is
-    the last stretch of samples within 50 cm of the well (``STAY_RADIUS``) that
-    comes within 15 cm of it, before the trial starts (from the previous trial's
-    start, or the run epoch's): the head LED swings out of the 15 cm circle and
-    back during a stay, while a rat that goes down the arm passes 50 cm.
-    Arrival and departure are the stay's first and last sample within 15 cm;
-    entry is the first sample from arrival with speed <= 4 cm/s ("the first
+    A stay is a stretch of samples within 50 cm of the well (``STAY_RADIUS``)
+    that comes within 15 cm of it (``WELL_RADIUS``): the head LED swings out of
+    the 15 cm circle and back during a stay, while a rat that goes down the arm
+    passes 50 cm. Its first and last sample within 15 cm are its arrival and
+    departure.
+    """
+    near = np.flatnonzero(distance <= WELL_RADIUS)
+    stays = [
+        near[(near >= lo) & (near < stop)]
+        for lo, stop in run_sample_bounds(distance <= STAY_RADIUS)
+    ]
+    return [stay for stay in stays if stay.size]
+
+
+def _entry_exit(speed, arrival, departure):
+    """Samples of well entry and exit for a stay from ``arrival`` to ``departure``.
+
+    Entry is the first sample from arrival with speed <= 4 cm/s ("the first
     time point when the speed fell below 4 cm/s before the arrival trigger"),
     exit the first sample of the last stretch above 4 cm/s that reaches
     departure, or the first above 4 cm/s after it ("the first time point when
     the speed rose above 4 cm/s after the departure trigger"). A stay with no
-    sample at or below 4 cm/s is a visit of 0 s.
+    sample at or below 4 cm/s has entry and exit at its arrival.
+    """
+    still = np.flatnonzero(speed[arrival : departure + 1] <= IMMOBILE)
+    if not still.size:
+        return arrival, arrival
+    begin = arrival + still[0]
+    if speed[departure] <= IMMOBILE:
+        after = np.flatnonzero(speed[departure:] > IMMOBILE)
+        end = departure + after[0] if after.size else speed.size - 1
+    else:
+        end = begin + run_sample_bounds(speed[begin : departure + 1] > IMMOBILE)[-1, 0]
+    return begin, end
+
+
+def _search_starts(rec, table):
+    """Each trial's run epoch, and where the search for its start-well stay begins.
+
+    The previous trial's start, or the run epoch's start for an epoch's first
+    trial.
+    """
+    run = np.asarray(rec.epochs["run"])
+    starts = table["start_time"].to_numpy()
+    epoch_of = np.searchsorted(run[:, 0], starts, side="right") - 1
+    same = np.r_[False, epoch_of[1:] == epoch_of[:-1]]
+    return epoch_of, np.where(same, np.r_[starts[0], starts[:-1]], run[epoch_of, 0])
+
+
+def _well_visits(rec, speed):
+    """The immobility period at the start well of each trial (our reading).
+
+    The infrared beam times are not in the file. The rat's stay at the well is
+    its last stay (``_stays``) before the trial starts, searched from the
+    previous trial's start (or the run epoch's); entry and exit are
+    ``_entry_exit``'s. An epoch's first trial starts at the epoch's start, so
+    nothing is searched and it has no visit: no time on the maze comes before
+    it.
 
     Returns
     -------
@@ -438,39 +543,16 @@ def _well_visits(rec, speed):
     t, pos = rec.times, rec.positions
     table = rec.trials.intervals_table().sort_values("start_time")
     table = table.reset_index(drop=True)
-    run = np.asarray(rec.epochs["run"])
-    starts = table["start_time"].to_numpy()
-    epoch_of = np.searchsorted(run[:, 0], starts, side="right") - 1
+    epoch_of, firsts = _search_starts(rec, table)
     rows = []
     for j, trial in table.iterrows():
         well = int(trial["start_well"])
-        same = j > 0 and epoch_of[j - 1] == epoch_of[j]
-        first = starts[j - 1] if same else run[epoch_of[j], 0]
-        k = np.flatnonzero((t >= first) & (t < starts[j]))
+        k = np.flatnonzero((t >= firsts[j]) & (t < trial["start_time"]))
         entry = leave = np.nan
         centre = rec.env.regions[f"well_{well}"].data
-        distance = np.linalg.norm(pos[k] - centre, axis=1)
-        near = np.flatnonzero(distance <= WELL_RADIUS)
-        stays = [
-            near[(near >= lo) & (near < stop)]
-            for lo, stop in run_sample_bounds(distance <= STAY_RADIUS)
-        ]
-        if stays := [stay for stay in stays if stay.size]:
-            a, d = k[stays[-1][0]], k[stays[-1][-1]]
-            still = np.flatnonzero(speed[a : d + 1] <= IMMOBILE)
-            if not still.size:
-                entry = leave = t[a]
-            else:
-                begin = a + still[0]
-                if speed[d] <= IMMOBILE:
-                    after = np.flatnonzero(speed[d:] > IMMOBILE)
-                    end = d + after[0] if after.size else t.size - 1
-                else:
-                    end = (
-                        begin
-                        + run_sample_bounds(speed[begin : d + 1] > IMMOBILE)[-1, 0]
-                    )
-                entry, leave = t[begin], t[end]
+        if stays := _stays(np.linalg.norm(pos[k] - centre, axis=1)):
+            begin, end = _entry_exit(speed, k[stays[-1][0]], k[stays[-1][-1]])
+            entry, leave = t[begin], t[end]
         rows.append(
             {
                 "epoch": int(epoch_of[j]),
@@ -483,6 +565,68 @@ def _well_visits(rec, speed):
     visits = pd.DataFrame(rows)
     visits["duration"] = visits["exit"] - visits["entry"]
     return visits
+
+
+def _trajectory_windows(rec, speed):
+    """Each correct trial's run from its start well to its end well (our reading).
+
+    "Completed trials ..., i.e., linearized trajectories starting from and
+    ending at reward wells, were used for replay and reactivation analyses",
+    and "Only behaviorally correct trials were included for replay and
+    reactivation analyses" (STAR Methods). The file's trial rows run from
+    leaving one well to leaving the next, so they are not used as windows. A
+    window runs from the well exit at the start well to the well entry at the
+    end well, the paper's exit and entry with the beam replaced as for the
+    visits (``_stays``, ``_entry_exit``): the end well's stay is the first one
+    that begins after the rat first comes within 15 cm of the start well, and
+    the start well's stay the last one that ends before it. The search runs
+    from the previous trial's start (or the run epoch's) to the trial's stop,
+    so an epoch's first trial, which starts at the epoch's start, is included.
+    A correct trial outside the four trajectories (five of the six rats have
+    one from the centre well back to it, an epoch's first trial) has none.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per correct trial of the four paths with both stays: ``epoch``, ``path``
+        (``PATHS`` key), ``start`` and ``stop`` (s).
+    """
+    import pandas as pd
+
+    t, pos = rec.times, rec.positions
+    table = rec.trials.intervals_table().sort_values("start_time")
+    table = table.reset_index(drop=True)
+    epoch_of, firsts = _search_starts(rec, table)
+    names = {wells: name for name, wells in PATHS.items()}
+    rows = []
+    for j, trial in table.iterrows():
+        a, b = int(trial["start_well"]), int(trial["end_well"])
+        if trial["correct"] != 1 or (a, b) not in names:
+            continue
+        k = np.flatnonzero((t >= firsts[j]) & (t <= trial["stop_time"]))
+        at_start, at_end = (
+            _stays(np.linalg.norm(pos[k] - rec.env.regions[f"well_{w}"].data, axis=1))
+            for w in (a, b)
+        )
+        if not at_start:
+            continue
+        ends = [stay for stay in at_end if stay[0] > at_start[0][0]]
+        if not ends:
+            continue
+        before = [stay for stay in at_start if stay[-1] < ends[0][0]]
+        if not before:
+            continue
+        _, leave = _entry_exit(speed, k[before[-1][0]], k[before[-1][-1]])
+        arrive, _ = _entry_exit(speed, k[ends[0][0]], k[ends[0][-1]])
+        rows.append(
+            {
+                "epoch": int(epoch_of[j]),
+                "path": names[(a, b)],
+                "start": t[leave],
+                "stop": t[arrive],
+            }
+        )
+    return pd.DataFrame(rows, columns=["epoch", "path", "start", "stop"])
 
 
 def _trajectory_envs(rec, cut):
@@ -546,28 +690,25 @@ def _stable_ca1(rec):
     return np.array(kept, dtype=int)
 
 
-def _templates(rec, envs, speed, cells, epoch, swrs):
+def _templates(rec, envs, speed, cells, epoch, swrs, windows):
     """Each trajectory's linearized rate maps in one run epoch, where it was run.
 
-    The trajectory's trials in the epoch, without the epoch's SWRs (``swrs``,
-    sorted ``(start, stop)`` rows, s): "all SWR times excluded" (STAR Methods).
+    The trajectory's windows in the epoch (``windows``, from
+    ``_trajectory_windows``), without the epoch's SWRs (``swrs``, sorted
+    ``(start, stop)`` rows, s): "all SWR times excluded" (STAR Methods).
     """
     from neurospatial import compute_spatial_rates
     from neurospatial._intervals import intersect_intervals
 
-    table = rec.trials.intervals_table().sort_values("start_time")
     start, stop = np.asarray(rec.epochs["run"])[epoch]
     between = np.column_stack([np.r_[start, swrs[:, 1]], np.r_[swrs[:, 0], stop]])
     between = between[between[:, 1] > between[:, 0]]
     rates = {}
-    for name, (a, b) in PATHS.items():
-        rows = table[
-            (table["start_well"] == a)
-            & (table["end_well"] == b)
-            & (table["start_time"] >= start)
-            & (table["start_time"] < stop)
-        ][["start_time", "stop_time"]].to_numpy(dtype=float)
-        if not len(rows):  # not run in this session: no template
+    for name in PATHS:
+        rows = windows[(windows["epoch"] == epoch) & (windows["path"] == name)][
+            ["start", "stop"]
+        ].to_numpy(dtype=float)
+        if not len(rows):  # not run correctly in this session: no template
             continue
         rates[name] = compute_spatial_rates(
             envs[name],
@@ -668,7 +809,7 @@ def _judge(job):
     return bool(result.is_replay), min(lab) < SHIN_2019.alpha
 
 
-def _per_visit(session, *, workers=6):
+def _per_visit(session, *, workers=3):
     """Shin et al. 2019's per-visit counts on one rat, as the worked result defines them.
 
     Returns
@@ -676,7 +817,9 @@ def _per_visit(session, *, workers=6):
     dict
         ``visits`` (the correct trials' visits, with ``swrs``, ``candidates``
         and ``replay`` counted by event start), ``n_place_cells`` per run
-        epoch, and the session's ``n_swrs``, ``n_candidates`` and ``n_judged``.
+        epoch, the session's ``n_swrs``, ``n_candidates`` and ``n_judged``,
+        ``n_windows`` (the template windows, ``_trajectory_windows``) and
+        ``untraveled`` (the (epoch, path) pairs with no template).
     """
     import dataclasses
     import multiprocessing
@@ -701,6 +844,7 @@ def _per_visit(session, *, workers=6):
     )
     visits = _well_visits(rec, speed)
     visits = visits[visits["correct"] & visits["entry"].notna()].reset_index(drop=True)
+    trajectories = _trajectory_windows(rec, speed)
     envs = _trajectory_envs(rec, WELL_RADIUS)
     # The 3 Hz peak is read from the whole linearized maps, before the 15 cm cut
     # (the lab code tests max(linfield_hp) >= 3 before zeroing the well bins).
@@ -727,7 +871,7 @@ def _per_visit(session, *, workers=6):
                 speed=np.interp(times, rec.times, speed),
             )
             found = bounds(shin_2019(signals))
-            rates = _templates(rec, whole, speed, stable, epoch, found)
+            rates = _templates(rec, whole, speed, stable, epoch, found, trajectories)
             peak = np.nanmax(
                 [np.nanmax(r.firing_rates, axis=1) for r in rates.values()], axis=0
             )
@@ -761,7 +905,9 @@ def _per_visit(session, *, workers=6):
         mine = visits[visits["epoch"] == epoch]
         for entry, leave in zip(mine["entry"], mine["exit"], strict=True):
             inside |= (chosen[:, 0] >= entry) & (chosen[:, 0] < leave)
-        place_rates = _templates(rec, envs, speed, stable[place], epoch, found)
+        place_rates = _templates(
+            rec, envs, speed, stable[place], epoch, found, trajectories
+        )
         trains = [rec.spike_times[stable[k]] for k in place]
         for index, (start, stop) in enumerate(chosen[inside]):
             spikes, centers = event_rows(
@@ -804,6 +950,7 @@ def _per_visit(session, *, workers=6):
         "n_swrs": int(sum(len(e) for e in swrs)),
         "n_candidates": int(sum(len(e) for e in candidates)),
         "n_judged": len(jobs),
+        "n_windows": len(trajectories),
         "untraveled": missing,
         "swr_rows": np.concatenate(swrs),
         "rec": rec,
@@ -970,6 +1117,7 @@ def test_per_visit_counts_on_js14(js14):
     assert js14["n_swrs"] == recorded["n_swrs"]
     assert js14["n_candidates"] == recorded["n_candidates"]
     assert js14["n_judged"] == recorded["n_judged"]
+    assert js14["n_windows"] == recorded["n_windows"]
     assert _criterion(summary) == recorded["criterion"]
 
 
@@ -1030,6 +1178,7 @@ def test_per_visit_counts_of_the_six_rats():
             "n_swrs",
             "n_candidates",
             "n_judged",
+            "n_windows",
             "ours_only",
             "lab_code_only",
         ):

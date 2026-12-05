@@ -511,7 +511,8 @@ def replay_significance(
         their rows (under the weighted column cycle a zeroed row stays
         zero). Needs ``spike_counts`` and a score that accepts rows
         without mass, such as :func:`weighted_correlation` or
-        :func:`detect_trajectory_radon` with ``zero_rows="line_median"``;
+        :func:`detect_trajectory_radon` with ``zero_rows="line_median"`` or
+        ``"zero"``;
         pass the posterior as decoded, not zeroed. Not available with
         ``"pseudo_event"``, whose pool rows carry no spike counts.
     n_shuffles : int, default=1000
@@ -2316,6 +2317,7 @@ class _RadonScorer(_Scorer):
         wrap: bool = False,
         line_ends: str = "any",
         off_track: str = "band_median",
+        min_on_track: float = 0.0,
         zero_rows: str = "refuse",
         n_lines: int | None = None,
         rng: np.random.Generator | int | None = 0,
@@ -2330,6 +2332,7 @@ class _RadonScorer(_Scorer):
             wrap=wrap,
             line_ends=line_ends,
             off_track=off_track,
+            min_on_track=min_on_track,
             zero_rows=zero_rows,
             n_lines=n_lines,
             rng=rng,

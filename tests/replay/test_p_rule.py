@@ -276,3 +276,22 @@ def test_tables_keep_the_tie_rule_through_alpha(tied):
         matched = matched_alpha(table, replay_methods=methods, target=0.5)
     alphas = matched.set_index("method")["alpha"]
     assert alphas["excluded"] == 0.01
+
+
+@pytest.mark.parametrize(("p_ties", "is_replay"), [("count", False), ("exclude", True)])
+def test_an_event_every_shuffle_ties_passes_only_when_ties_are_excluded(
+    tied, spy, p_ties, is_replay
+):
+    """Two time bins: the only other order is the line reversed, R² = 1 again.
+
+    Every shuffle ties the event, so no shuffle can change it: counted ties
+    give p = 1, excluded ties give k = 0, and the event is always replay,
+    whatever it holds.
+    """
+    env, posterior, times = tied
+    method = _line_method(p_count="k/n", p_ties=p_ties)
+    result = detect_replay(env, posterior[:2], times[:2], replay_method=method, rng=0)
+    (test,) = spy[-1].shuffles.values()
+    assert np.all(test.null_scores == test.observed_score)
+    assert result.p_value == (1.0 if p_ties == "count" else 0.0)
+    assert result.is_replay is is_replay

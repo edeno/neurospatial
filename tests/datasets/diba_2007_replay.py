@@ -11,6 +11,7 @@ the far end (after it).
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 import numpy as np
@@ -21,9 +22,15 @@ from neurospatial._intervals import intervals_contain, run_sample_bounds
 from neurospatial.datasets._ripple import _speed_on_grid, spike_counts
 from neurospatial.datasets.diba_2007 import END_QUANTILES, MAX_SPEED, PLATFORM
 from neurospatial.replay import detect_rank_order_replay
-from neurospatial.replay.methods import DIBA_BUZSAKI_2007
+from neurospatial.replay.methods import DIBA_BUZSAKI_2007, RankOrderMethod
 
 SEED = 2007
+#: The preset with the cut the worked result was first measured with:
+#: 2 (k + 1) / 501 < 0.1, at most 24 of 500 shuffles as extreme. The preset
+#: now takes the paper's 25 (2 k / 500 <= 0.1); kept to reproduce those runs.
+EARLIER_CUT = dataclasses.replace(
+    DIBA_BUZSAKI_2007, p_count="(k+1)/(n+1)", p_comparison="<"
+)
 #: The grid the spikes are counted on for detection, Hz.
 GRID_HZ = 1000.0
 #: A place cell's direction map peaks at this or more, Hz (the paper).
@@ -141,14 +148,14 @@ def detect(rec, inputs):
     return found
 
 
-def judge(rec, segment, inputs, windows, rng):
+def judge(rec, segment, inputs, windows, rng, method=DIBA_BUZSAKI_2007):
     """Each window's verdict on its own template, then one per detected event.
 
     Returns the events under both assignments, from the same verdicts:
     ``"paper"``, the paper's rule, and ``"significant_first"``, the
     assignment the worked result's criterion fixed before the run (among the
     group's windows, the significant ones first), kept only to reproduce
-    that first result.
+    that first result. ``method`` judges each window.
     """
     judged = {}
     for direction in DIRECTIONS:
@@ -158,11 +165,11 @@ def judge(rec, segment, inputs, windows, rng):
                 inputs["trains"],
                 (start, stop),
                 inputs["rates"],
-                rank_order_method=DIBA_BUZSAKI_2007,
+                rank_order_method=method,
                 template=direction,
                 rng=rng,
             )
-            active = int(result.values[DIBA_BUZSAKI_2007.criteria[0].label])
+            active = int(result.values[method.criteria[0].label])
             judged[direction, start, stop] = (result, active)
     # Overlapping windows are one event. An event found for both directions
     # goes to the one with more active cells, then larger |rho|, significant
@@ -206,19 +213,30 @@ def judge(rec, segment, inputs, windows, rng):
     return events
 
 
-def run(rec, segments=("long_track", "short_track")):
+def run(
+    rec,
+    segments=("long_track", "short_track"),
+    method: RankOrderMethod = DIBA_BUZSAKI_2007,
+):
     """Every judged event of the session's segments, seed ``SEED``, the paper's rule."""
-    return run_both(rec, segments)["paper"]
+    return run_both(rec, segments, method)["paper"]
 
 
-def run_both(rec, segments=("long_track", "short_track")):
-    """Every judged event under both of :func:`judge`'s assignments, in one pass."""
+def run_both(
+    rec,
+    segments=("long_track", "short_track"),
+    method: RankOrderMethod = DIBA_BUZSAKI_2007,
+):
+    """Every judged event under both of :func:`judge`'s assignments, in one pass.
+
+    ``method`` judges each window: the preset, or :data:`EARLIER_CUT`.
+    """
     rng = np.random.default_rng(SEED)
     events = {"paper": [], "significant_first": []}
     for segment in segments:
         inputs = segment_inputs(rec, segment)
         for rule, found in judge(
-            rec, segment, inputs, detect(rec, inputs), rng
+            rec, segment, inputs, detect(rec, inputs), rng, method
         ).items():
             events[rule].extend(found)
     return events
@@ -241,6 +259,59 @@ def immobile_seconds(rec, inputs):
         on |= (grid >= first) & (grid <= last)
     still = _speed_on_grid(rec, grid) <= MAX_SPEED  # NaN speed is not still
     return float(np.sum(still & on) / GRID_HZ)
+
+
+def silent_before(inputs, windows):
+    """How many detected windows start after 60 ms of silence, by whose silence.
+
+    The detector, as the criterion assumes, takes the silence of the window's
+    own direction's place cells. The paper says only "silent periods >= 60
+    ms"; this counts, on the detection grid and at the detector's resolution,
+    the windows whose starting sample also follows 60 ms with no spike from
+    both directions' place cells, and from every pyramidal unit (the
+    strictest reading). A window with no earlier spike counts as silent.
+
+    Parameters
+    ----------
+    inputs : dict
+        :func:`segment_inputs` of the segment.
+    windows : dict of str to ndarray, shape (n, 2)
+        :func:`detect`'s windows of the segment, seconds.
+
+    Returns
+    -------
+    dict of str to int
+        ``windows`` (both directions), and how many of them are silent over
+        ``own_template``, ``both_templates`` and ``all_pyramidal``.
+    """
+    start, stop = inputs["span"]
+    grid = start + np.arange(int((stop - start) * GRID_HZ)) / GRID_HZ
+    silence = round(0.060 * GRID_HZ)  # samples
+    place = inputs["place"]
+
+    def spiking(mask):
+        trains = [
+            train for train, used in zip(inputs["trains"], mask, strict=True) if used
+        ]
+        counts = spike_counts(trains, grid, sampling_rate=GRID_HZ)
+        return np.flatnonzero(counts.sum(axis=1) > 0)
+
+    def n_silent(samples, onsets):
+        before = np.searchsorted(samples, onsets, side="left") - 1
+        previous = np.where(before >= 0, samples[np.maximum(before, 0)], -silence)
+        return int(np.sum(onsets - previous >= silence))
+
+    every = np.ones(len(inputs["trains"]), dtype=bool)
+    both = spiking(place["increasing"] | place["decreasing"])
+    pyramidal = spiking(every)
+    found = {"windows": 0, "own_template": 0, "both_templates": 0, "all_pyramidal": 0}
+    for direction in DIRECTIONS:
+        onsets = np.searchsorted(grid, windows[direction][:, 0])
+        found["windows"] += onsets.size
+        found["own_template"] += n_silent(spiking(place[direction]), onsets)
+        found["both_templates"] += n_silent(both, onsets)
+        found["all_pyramidal"] += n_silent(pyramidal, onsets)
+    return found
 
 
 def shares(events):
