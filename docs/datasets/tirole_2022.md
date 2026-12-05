@@ -292,8 +292,8 @@ the code's choice on all 209 events significant on several tracks. The
 correction drops one track from each of two of our events (tracks the code
 drops from them too) and gave B = 0.0538, R² = 0.462, F(1,223) = 191.6.
 
-An audit then found two places where our judging did not follow the code, and
-both were changed after those results were seen. Each half now has the time bin
+Two places where our judging did not follow the code were then found, and both
+were changed after those results were seen (2026-12-04). Each half now has the time bin
 it shares with the other zeroed when none of the half's own spikes (those on its
 side of the split) fall in it, as `replay_decoding_split_events.m` and
 `replay_scoring.m` do; before, any spike in the bin kept it. And `TIROLE_2022`
