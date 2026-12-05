@@ -37,7 +37,7 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeAlias, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -69,7 +69,13 @@ from neurospatial.replay._compare import (
     _compare,
     _criterion_label,
 )
-from neurospatial.replay._inputs import _event_identity, _window_width
+from neurospatial.replay._inputs import (
+    _event_identity,
+    _posterior_rows,
+    _probability_rows,
+    _Share,
+    _window_width,
+)
 from neurospatial.replay.arms import ArmReplayMethod
 from neurospatial.replay.circular import fit_circular_sequence
 from neurospatial.replay.correlation import weighted_correlation
@@ -102,7 +108,7 @@ from neurospatial.replay.trajectory import (
     regression_line_score,
 )
 from neurospatial.stats import _ALTERNATIVES
-from neurospatial.stats.shuffle import _tail_p_values
+from neurospatial.stats.shuffle import _shuffle_p_values, _tail_p_values
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -110,6 +116,8 @@ if TYPE_CHECKING:
     from neurospatial.decoding import DecodingResult, JointDecodingResult
     from neurospatial.environment import Environment
     from neurospatial.replay.segments import ReplaySegmentsResult
+    from neurospatial.replay.significance import ReplaySignificanceResult
+    from neurospatial.stats.shuffle import ShuffleTestResult
 
 __all__ = [
     "AMBROSE_2016",
@@ -291,14 +299,65 @@ class ReplayCriterion:
         )
 
 
-def _shuffle_p_floor(n_shuffles: int, alternative: str) -> float:
+def _shuffle_p_floor(
+    n_shuffles: int, alternative: str, p_count: str = "(k+1)/(n+1)"
+) -> float:
     """The smallest p-value ``n_shuffles`` shuffles can give.
 
     ``1 / (n + 1)`` for a one-sided test and twice that for a two-sided
-    test, which doubles the smaller tail (``shuffle_pvalue``).
+    test, which doubles the smaller tail (``shuffle_pvalue``); 0 when the
+    p-value is ``k / n``.
     """
+    if p_count == "k/n":
+        return 0.0
     smallest = 1.0 / (n_shuffles + 1)
     return min(2.0 * smallest, 1.0) if alternative == "two-sided" else smallest
+
+
+# How a method's p-value counts its shuffles, and compares with alpha.
+_P_COUNTS = ("(k+1)/(n+1)", "k/n")
+_P_TIES = ("count", "exclude")
+_P_COMPARISONS = ("<", "<=")
+
+
+def _check_p_rule(p_count: Any, p_ties: Any, p_comparison: Any, prefix: str) -> None:
+    """Refuse an unknown ``p_count``, ``p_ties`` or ``p_comparison``."""
+    validate_choice(p_count, _P_COUNTS, name="p_count", owner=prefix)
+    validate_choice(p_ties, _P_TIES, name="p_ties", owner=prefix)
+    validate_choice(p_comparison, _P_COMPARISONS, name="p_comparison", owner=prefix)
+
+
+def _counted_p_value(test: ShuffleTestResult, p_count: str, p_ties: str) -> float:
+    """One null's p-value with its shuffles counted as ``p_count`` and ``p_ties`` say.
+
+    With the defaults it is the test's own p-value, ``(k + 1) / (n + 1)``
+    with ``k`` the shuffles at least as extreme as the event. ``"k/n"`` is
+    the share of the defined shuffles instead, and ``p_ties="exclude"``
+    leaves shuffles that tie the event out of ``k``; both are in the test's
+    direction (twice the smaller tail, capped at 1, for a two-sided test).
+    """
+    if p_count == "(k+1)/(n+1)" and p_ties == "count":
+        return float(test.p_value)
+    null = test.null_scores[~np.isnan(test.null_scores)]
+    return float(
+        _shuffle_p_values(
+            test.observed_score,
+            null,
+            test.alternative,
+            plus_one=p_count == "(k+1)/(n+1)",
+            count_ties=p_ties == "count",
+        )
+    )
+
+
+def _method_p_value(method: ReplayMethod, result: ReplaySignificanceResult) -> float:
+    """The largest p-value over ``result``'s nulls, counted as ``method`` counts."""
+    if method.p_count == "(k+1)/(n+1)" and method.p_ties == "count":
+        return float(result.p_value)
+    return max(
+        _counted_p_value(test, method.p_count, method.p_ties)
+        for test in result.shuffles.values()
+    )
 
 
 def _active_cell_criteria(
@@ -384,14 +443,14 @@ class ReplaySegmentation:
             name
             for name, parameter in parameters.items()
             if parameter.kind is inspect.Parameter.KEYWORD_ONLY
-            and name != "valid_time_bins"
+            and name not in ("valid_time_bins", "template")
         ]
         unknown = sorted(set(self.options) - set(accepted))
         if unknown:
             msg = (
                 f"ReplaySegmentation: options has {unknown}, which "
                 f"replay_segments() does not take here; it takes {accepted}. "
-                "Pass valid_time_bins to detect_replay()."
+                "Pass valid_time_bins and template to detect_replay()."
             )
             raise ValueError(msg)
         if "max_jump" not in self.options:
@@ -551,7 +610,34 @@ class ReplayMethod:
     n_shuffles : int
         Shuffles per null.
     alpha : float
-        Significance level: the event's largest p-value must be below it.
+        Significance level: the event's p-value, the largest over its nulls,
+        must be below it (or at most it, by ``p_comparison``).
+    p_count : {"(k+1)/(n+1)", "k/n"}
+        How each null's p-value counts its ``n`` shuffles, ``k`` of them at
+        least as extreme as the event: ``(k + 1) / (n + 1)``, which counts
+        the event as one draw from the null so the p-value is never 0, or
+        ``k / n``, the share of shuffles, as many papers and their code
+        computed it. Shuffles with an undefined score are left out of ``n``.
+        A preset uses its paper's count where the paper or its code states
+        it, and says in its notes; ``"(k+1)/(n+1)"`` otherwise. Unused
+        without nulls.
+    p_ties : {"count", "exclude"}
+        Whether a shuffle that ties the event counts in ``k``: ``"count"``
+        (``k`` is the shuffles at least as extreme, so a tie counts against
+        the event) or ``"exclude"`` (only shuffles strictly more extreme, as
+        papers that count the shuffles 'greater than' the event do; a
+        score within round-off of the event's is a tie). ``n`` counts the
+        ties either way. Ties happen when shuffles can repeat the event,
+        such as a time-bin permutation of a short event scored by its most
+        likely positions. With ``"exclude"``, an event that every shuffle
+        ties, one the shuffle cannot change (a two-bin line under time-bin
+        permutation, or a shuffle that leaves the posterior as it is), has
+        ``k = 0`` and is always called replay, whatever it holds, as it is
+        under those papers' rule. Unused without nulls.
+    p_comparison : {"<", "<="}
+        How the p-value is compared with ``alpha``: ``p < alpha``, or ``p <=
+        alpha`` for a paper that keeps an event at the threshold. Equality
+        is judged within round-off; a NaN p-value fails.
     alternative : {"greater", "less", "two-sided"}
         Tail of the shuffle test.
     use_absolute : bool or None
@@ -562,10 +648,10 @@ class ReplayMethod:
         rows, each tested against every null in the given tail, such as
         ``{"mean_spread": "less", "mean_mean_jump": "less"}`` (Widloski &
         Foster 2025: the event's posterior is sharper and steps less than
-        its shuffles'). Each quantity's p-value is ``(k + 1) / (n + 1)``
-        over the ``n`` shuffles of a null, ``k`` of them at least as extreme
-        as the event, and the largest over the nulls; the event's
-        ``p_value`` is the largest over the quantities and the score's
+        its shuffles'). Each quantity's p-value counts the ``n`` shuffles of
+        a null, ``k`` of them at least as extreme as the event, as
+        ``p_count`` and ``p_ties`` say, and is the largest over the nulls;
+        the event's ``p_value`` is the largest over the quantities and the score's
         test, so every test must reject. Every test draws the same shuffles
         from one seed. The quantities are computed on the rows the score
         would use: the tested segment's rows (``segmentation.rows``), less
@@ -667,6 +753,9 @@ class ReplayMethod:
     null_options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     n_shuffles: int = 1000
     alpha: float = 0.05
+    p_count: Literal["(k+1)/(n+1)", "k/n"] = "(k+1)/(n+1)"
+    p_ties: Literal["count", "exclude"] = "count"
+    p_comparison: Literal["<", "<="] = "<"
     alternative: Literal["greater", "less", "two-sided"] = "greater"
     use_absolute: bool | None = None
     tested_quantities: Mapping[str, Literal["less", "greater", "two-sided"]] = field(
@@ -736,6 +825,9 @@ class ReplayMethod:
         validate_alpha(self.alpha, owner=f"ReplayMethod {self.name!r}")
         validate_integer_at_least(
             self.n_shuffles, 1, name="n_shuffles", owner=f"ReplayMethod {self.name!r}"
+        )
+        _check_p_rule(
+            self.p_count, self.p_ties, self.p_comparison, f"ReplayMethod {self.name!r}"
         )
         if not (self.nulls or self.criteria or self.segmentation is not None):
             raise ValueError(
@@ -1116,13 +1208,13 @@ class ReplayMethod:
         return _POOL_NEEDS if any(name in _POOL_NULLS for name in self.nulls) else None
 
     def _passes_alpha(self, p_value: Any, alpha: float) -> Any:
-        """Whether ``p_value`` (scalar or array) is below ``alpha``."""
-        return p_value < alpha
+        """Whether ``p_value`` (scalar or array) passes ``alpha`` by ``p_comparison``."""
+        return _compare(p_value, self.p_comparison, alpha)
 
     @property
     def _smallest_p_value(self) -> float:
         """The smallest p-value the method's ``n_shuffles`` can give."""
-        return _shuffle_p_floor(self.n_shuffles, self.alternative)
+        return _shuffle_p_floor(self.n_shuffles, self.alternative, self.p_count)
 
     @property
     def _alpha_refusal(self) -> Literal["segment_choice", "no_test"] | None:
@@ -1257,17 +1349,37 @@ class RankOrderMethod:
     n_shuffles : int
         Cell-order permutations.
     alpha : float
-        Significance level: the p-value must be below it.
+        Significance level: the p-value must be below it (or at most it, by
+        ``p_comparison``).
+    p_count : {"(k+1)/(n+1)", "k/n"}
+        How the ``"cell_order"`` test's p-value counts its ``n`` shuffles,
+        ``k`` of them at least as extreme as the event (twice the smaller
+        tail for a two-sided test), as for :class:`ReplayMethod`. Used only
+        by the ``"cell_order"`` test.
+    p_ties : {"count", "exclude"}
+        Whether a permutation whose correlation ties the event's counts in
+        ``k``, as for :class:`ReplayMethod`. Used only by the
+        ``"cell_order"`` test.
+    p_comparison : {"<", "<="}
+        How the p-value is compared with ``alpha``, as for
+        :class:`ReplayMethod`. Not used by ``"pooled_ssi"``, which compares
+        the score with a quantile.
     min_epoch_events : int or None
         For ``"pooled_ssi"``, fewest events with enough active cells in the
         epoch; with fewer, no event is replay (Chenani et al. 2019: 20).
     template_choice : {"most_active"} or None
         With several templates (one rate-map set per running direction) and
         no ``template=``, which template is reported. ``"most_active"``
-        takes, among the templates on which the event is replay, the one
-        with the most active cells and then the larger ``|rho|`` (Diba &
-        Buzsáki 2007); without such a template, the same rule over all
-        templates. Each template draws its shuffles from its own random
+        takes, among the templates on which the event is a candidate (its
+        active template cells meet ``min_active_cells`` and
+        ``min_active_fraction``, and its rank correlation is defined), the
+        one with the most active cells and then the larger ``|rho|``,
+        whether or not it is significant there
+        (Diba & Buzsáki 2007: "If an event was detected twice ..., it was
+        assigned to the trajectory with the greater number of participating
+        cells, or else, the template with the stronger correlation");
+        without a candidate template, the same rule over all templates.
+        Each template draws its shuffles from its own random
         stream, derived from ``rng`` and the template's name, so results do
         not depend on the templates' order. None needs ``template=``.
     notes : tuple of str
@@ -1286,6 +1398,9 @@ class RankOrderMethod:
     alternative: Literal["greater", "less", "two-sided"] = "two-sided"
     n_shuffles: int = 1000
     alpha: float = 0.05
+    p_count: Literal["(k+1)/(n+1)", "k/n"] = "(k+1)/(n+1)"
+    p_ties: Literal["count", "exclude"] = "count"
+    p_comparison: Literal["<", "<="] = "<"
     min_epoch_events: int | None = None
     template_choice: Literal["most_active"] | None = None
     notes: tuple[str, ...] = ()
@@ -1309,6 +1424,7 @@ class RankOrderMethod:
             )
         self._check_test(prefix)
         validate_alpha(self.alpha, owner=prefix)
+        _check_p_rule(self.p_count, self.p_ties, self.p_comparison, prefix)
         self._check_counts(prefix)
 
     def _check_test(self, prefix: str) -> None:
@@ -1383,15 +1499,15 @@ class RankOrderMethod:
         return _SPIKE_ORDER_NEEDS
 
     def _passes_alpha(self, p_value: Any, alpha: float) -> Any:
-        """Whether ``p_value`` (scalar or array) is below ``alpha``."""
-        return p_value < alpha
+        """Whether ``p_value`` (scalar or array) passes ``alpha`` by ``p_comparison``."""
+        return _compare(p_value, self.p_comparison, alpha)
 
     @property
     def _smallest_p_value(self) -> float:
         """The smallest p-value of its test; the t-distribution has no floor."""
         if self.test == "t_distribution":
             return 0.0
-        return _shuffle_p_floor(self.n_shuffles, self.alternative)
+        return _shuffle_p_floor(self.n_shuffles, self.alternative, self.p_count)
 
     @property
     def _alpha_refusal(self) -> Literal["no_test"] | None:
@@ -1456,7 +1572,8 @@ class ReplayDetectionResult(ResultMixin):
         The method's score (NaN for a criteria-only method).
     p_value : float
         The largest p-value over the method's nulls (NaN without shuffles),
-        and over its tested quantities (NaN when one is undefined).
+        and over its tested quantities (NaN when one is undefined), each
+        counted as the method's ``p_count`` and ``p_ties`` say.
     criteria : Mapping[str, bool]
         Whether each criterion holds, keyed by its label.
     values : Mapping[str, float]
@@ -1697,16 +1814,20 @@ def detect_replay(
     Parameters
     ----------
     env : Environment or Mapping[str, Environment]
-        The environment the posterior was decoded on; for one template's
-        share of a joint decode over separate tracks, the mapping of
-        environments passed to :func:`~neurospatial.decoding.decode_jointly`,
-        with ``template`` naming the share. For templates decoded separately
-        on different environments, a mapping keyed like ``posterior``.
+        The environment the posterior was decoded on; for a joint decode
+        over separate tracks, the mapping of environments passed to
+        :func:`~neurospatial.decoding.decode_jointly`. For templates decoded
+        separately on different environments, a mapping keyed like
+        ``posterior``.
     posterior : NDArray[np.float64], JointDecodingResult or Mapping
-        The event's posterior, as decoded, shape (n_time_bins, n_bins); the
-        event's joint decode over several templates, from
-        :func:`~neurospatial.decoding.decode_jointly`, whose tested
-        template is ``template=`` or the method's ``template_choice``; or,
+        The event's posterior, as decoded, shape (n_time_bins, n_bins), each
+        row summing to 1; the event's joint decode over several templates,
+        from :func:`~neurospatial.decoding.decode_jointly`, whose tested
+        template is ``template=`` or the method's ``template_choice``
+        (positions are read from the posterior given the template, as
+        :func:`~neurospatial.replay.replay_significance` and
+        :func:`~neurospatial.replay.trajectory_metrics` read a joint
+        decode); or,
         for a method with ``template_choice="smallest_p"`` or
         ``"max_score"``, the posteriors of templates decoded separately,
         such as the two running directions each decoded with
@@ -1725,11 +1846,12 @@ def detect_replay(
         methods that do not count cells.
     encoding_models, dt, prior, template
         The decoding inputs, for the nulls that decode again (see
-        :func:`~neurospatial.replay.replay_significance`), including one
-        template's share of a joint decode (``template=``). With a joint
-        decode as ``posterior``, ``template`` names the tested template. A
-        prior with one row per time bin is cut with the time bins the
-        method tests (its segment, or the time bins with spikes).
+        :func:`~neurospatial.replay.replay_significance`); for a joint
+        decode, every template's rate maps. With a joint decode as
+        ``posterior``, ``template`` names the tested template; it is refused
+        with any other ``posterior``. A prior with one row per time bin is
+        cut with the time bins the method tests (its segment, or the time
+        bins with spikes).
     pseudo_event_pool : NDArray[np.float64] or None
         Posterior rows of the session's candidate events, for the
         pseudo-event and weighted column-cycle nulls.
@@ -1777,8 +1899,11 @@ def detect_replay(
         a template criterion is used without a joint decode; if separately
         decoded templates are given to a method whose ``template_choice`` is
         not ``"smallest_p"`` or ``"max_score"``, with ``template=``, or with
-        inputs not keyed like them; if a joint decode is given without
-        ``template=`` to a ``"max_score"`` method; if a summed
+        inputs not keyed like them; if ``template=`` is given with a
+        posterior that is not a joint decode, or a posterior row has mass
+        that does not sum to 1 (one template's share, ``result.joint(name)``,
+        is passed as ``result`` with ``template=name``); if a joint decode is
+        given without ``template=`` to a ``"max_score"`` method; if a summed
         joint decode's templates are on different environments; if
         ``valid_time_bins`` is
         given with a segment-detection test whose nulls move time bins; or
@@ -1875,17 +2000,18 @@ class _Event:
     """One event's checked inputs, on the template :func:`detect_replay` tests.
 
     ``posterior`` is the tested template's posterior, read on ``track_env``:
-    a joint decode's share or summed posterior, or the first of separately
-    decoded templates (``separate``, on ``template_envs``). ``counts`` has
-    one column per cell, or one of counts summed over cells. ``values``
-    holds the event's template fraction and spike-count quantities.
-    ``env``, ``encoding_models``, ``dt``, ``prior``, ``template`` and
+    a joint decode's :class:`_Share` (``joint`` and ``template`` set) or
+    summed posterior, or the first of separately decoded templates
+    (``separate``, on ``template_envs``). ``counts`` has one column per
+    cell, or one of counts summed over cells. ``values`` holds the event's
+    template fraction and spike-count quantities. ``env``,
+    ``encoding_models``, ``dt``, ``prior``, ``template`` and
     ``pseudo_event_pool`` are what the nulls draw on.
     """
 
     env: Environment | Mapping[str, Environment]
     track_env: Environment
-    posterior: NDArray[np.float64]
+    posterior: NDArray[np.float64] | _Share
     times: NDArray[np.float64]
     counts: NDArray[np.int64] | None
     values: dict[str, float]
@@ -1929,7 +2055,13 @@ def _detection_event(
         if tested.template_envs is None
         else tuple(tested.template_envs.values()),
     )
-    rows = np.asarray(tested.posterior, dtype=np.float64)
+    rows = (
+        tested.posterior
+        if isinstance(tested.posterior, _Share)
+        else _probability_rows(
+            tested.posterior, _OPERATION, allow_empty=True, takes_joint=True
+        )
+    )
     counts, values = _event_spike_counts(replay_method, spike_counts, len(rows))
     if valid_time_bins is not None:
         valid_time_bins = _valid_time_bins(
@@ -2041,7 +2173,11 @@ def _tested_posterior(
                 "as posterior",
             )
         )
-    return _Tested(posterior, _template_environment(env, template), template)
+    return _Tested(
+        _posterior_rows(posterior, template, _OPERATION),
+        _template_environment(env, template),
+        template,
+    )
 
 
 def _joint_share(
@@ -2116,7 +2252,7 @@ def _joint_share(
         joint_env = joint.conditional[template].env
         if fractions:
             values["template_fraction"] = fractions[template]
-        posterior = joint.joint(template)
+        posterior = _Share.of(joint, template)
         track_env = _template_environment(env, template)
     mismatch = _environment_mismatch(track_env, joint_env)
     if mismatch is not None:
@@ -2149,9 +2285,11 @@ def _template_environment(
         raise ValueError(
             _format_error(
                 f"{_OPERATION}: a mapping of environments needs template=.",
-                why="the posterior is one template's share of a joint "
-                "decode, scored on that template's environment",
-                fix="pass template=name, the share's key in env",
+                why="one environment per template describes a joint decode "
+                "over separate tracks, scored on the tested template's "
+                "environment",
+                fix="pass the JointDecodingResult as posterior with "
+                "template=name, the template's key in env",
             )
         )
     return env[template]
@@ -2240,7 +2378,7 @@ class _Measured:
     template: str | None
     track_env: Environment
     track_length: float
-    posterior: NDArray[np.float64]
+    posterior: NDArray[np.float64] | _Share
     times: NDArray[np.float64]
     counts: NDArray[np.int64] | None
     values: dict[str, float]
@@ -2304,9 +2442,6 @@ def _measure_event(
     counts = None if event.counts is None else event.counts[rows]
 
     options = _score_options(replay_method, score_seed)
-    # A template's share of a joint decode is scored as the posterior given
-    # the template, unless the score is built for joint weights.
-    condition = _conditions_share(replay_method, event, options)
     if replay_method.score is not None and nulls:
         tested = _tested_score(
             replay_method,
@@ -2316,7 +2451,6 @@ def _measure_event(
             times,
             counts,
             options,
-            condition,
             rng,
         )
         if tested.undefined_null_score is not None:
@@ -2343,7 +2477,13 @@ def _measure_event(
             track_length = _criteria_track_length(replay_method, track_env)
     elif replay_method.score is not None:
         score = _untested_score(
-            replay_method, track_env, posterior, times, counts, options, condition, rng
+            replay_method,
+            track_env,
+            posterior,
+            times,
+            counts,
+            options,
+            rng,
         )
 
     # Whether the verdict reads the score: through the nulls or a criterion.
@@ -2414,11 +2554,10 @@ def _tested_score(
     replay_method: ReplayMethod,
     event: _Event,
     rows: NDArray[np.intp],
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     counts: NDArray[np.int64] | None,
     options: dict[str, Any],
-    condition: bool,
     rng: np.random.Generator | int | None,
 ) -> _TestedScore:
     """Test the event's score against the method's nulls."""
@@ -2441,7 +2580,6 @@ def _tested_score(
             counts=counts,
             rows=rows,
             options=options,
-            condition=condition,
             rng=rng,
         )
     except _UndefinedScoreError:
@@ -2450,7 +2588,7 @@ def _tested_score(
         return _TestedScore(undefined_null_score=undefined.score)
     return _TestedScore(
         score=float(result.observed.score),
-        p_value=float(result.p_value),
+        p_value=_method_p_value(replay_method, result),
         n_shuffles_used=min(result.n_shuffles_used.values()),
         z_scores={name: float(test.z_score) for name, test in result.shuffles.items()},
         template=None if separate is None else result.template,
@@ -2509,7 +2647,7 @@ def _event_quantities(names: Sequence[str], measured: _Measured) -> dict[str, fl
     the tested segment's values, and :class:`TrajectoryMetrics` scalars of
     the tested rows, computed only when one is named.
     """
-    from neurospatial.replay.criteria import trajectory_metrics
+    from neurospatial.replay.criteria import _trajectory_metrics
 
     metrics = None
     values: dict[str, float] = {}
@@ -2530,11 +2668,13 @@ def _event_quantities(names: Sequence[str], measured: _Measured) -> dict[str, fl
             )
         else:
             if metrics is None:
-                metrics = trajectory_metrics(
+                metrics, _ = _trajectory_metrics(
                     measured.track_env,
                     measured.posterior,
                     measured.times,
                     spike_counts=measured.counts,
+                    metric=None,
+                    operation="trajectory_metrics()",
                 )
             value = float(getattr(metrics, name))
         values[name] = value
@@ -2607,20 +2747,6 @@ def _score_options(replay_method: ReplayMethod, seed: int | None) -> dict[str, A
     return options
 
 
-def _conditions_share(
-    replay_method: ReplayMethod, event: _Event, options: Mapping[str, Any]
-) -> bool:
-    """Whether a joint decode's share is scored as the posterior given its template."""
-    from neurospatial.replay.significance import _uses_joint_weights
-
-    return (
-        event.joint is not None
-        and event.template is not None
-        and replay_method.score is not None
-        and not _uses_joint_weights(replay_method.score, options)
-    )
-
-
 def _decodes_again(replay_method: ReplayMethod) -> bool:
     """Whether a null of the method decodes the event's spike counts again."""
     return any(name in _DECODING_NULLS for name in replay_method.nulls)
@@ -2657,13 +2783,12 @@ def _null_inputs(
 def _score_test(
     replay_method: ReplayMethod,
     event: _Event,
-    posterior: NDArray[np.float64] | dict[str, NDArray[np.float64]],
+    posterior: NDArray[np.float64] | _Share | dict[str, NDArray[np.float64]],
     times: NDArray[np.float64],
     *,
     counts: NDArray[np.int64] | None,
     rows: NDArray[np.intp],
     options: dict[str, Any],
-    condition: bool,
     rng: np.random.Generator | int | None,
 ) -> Any:
     """The score of the tested rows against the method's nulls.
@@ -2671,18 +2796,11 @@ def _score_test(
     ``posterior`` is a mapping for templates decoded separately, which are
     tested on their own environments.
     """
-    from neurospatial.replay.significance import _conditional_rows, replay_significance
+    from neurospatial.replay.significance import replay_significance
 
     assert replay_method.score is not None
     zeroes = replay_method.empty_time_bins == "zero"
     separate = isinstance(posterior, dict)
-    if (
-        not isinstance(posterior, dict)
-        and condition
-        and not _decodes_again(replay_method)
-    ):
-        # Nulls that decode again condition the share themselves.
-        posterior = _conditional_rows(posterior)
     env, inputs = _null_inputs(
         replay_method,
         event,
@@ -2692,7 +2810,7 @@ def _score_test(
     )
     return replay_significance(
         env,
-        posterior,
+        cast("Any", posterior),  # a _Share, read as replay_significance reads it
         times,
         score=replay_method.score,
         score_options=options,
@@ -2708,29 +2826,35 @@ def _score_test(
 def _untested_score(
     replay_method: ReplayMethod,
     track_env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     counts: NDArray[np.int64] | None,
     options: dict[str, Any],
-    condition: bool,
     rng: np.random.Generator | int | None,
 ) -> float:
-    """The score of the tested rows, for a method without a shuffle test."""
+    """The score of the tested rows, for a method without a shuffle test.
+
+    A template's share is read as :func:`replay_significance` reads it.
+    """
     from neurospatial.replay.significance import (
-        _conditional_rows,
+        _read_share,
+        _share_reading,
         _takes_rng,
+        _unwrap_partial,
         _zero_empty_rows,
     )
 
     assert replay_method.score is not None
-    scored = _conditional_rows(posterior) if condition else posterior
     if replay_method.empty_time_bins == "zero":
         assert counts is not None
-        scored = _zero_empty_rows(scored, counts)
+        posterior = _zero_empty_rows(posterior, counts)
     if _takes_rng(replay_method.score) and "rng" not in options:
         # A sampled score draws from the method's seed, as it does in a test.
         options["rng"] = int(np.random.default_rng(rng).integers(2**63 - 1))
-    return float(replay_method.score(track_env, scored, times, **options).score)
+    posterior = _read_share(
+        posterior, _share_reading(*_unwrap_partial(replay_method.score, dict(options)))
+    )
+    return float(replay_method.score(track_env, posterior, times, **options).score)
 
 
 class _Segmented(NamedTuple):
@@ -2772,11 +2896,7 @@ def _segment_event(
     segment_options = segmentation.resolved_options(
         event.track_env,
         n_decoded_bins=_decoded_bins(
-            event.env,
-            event.track_env,
-            event.template,
-            event.encoding_models,
-            None if event.template is None else event.joint,
+            event.track_env, None if event.template is None else event.joint
         )
         if "chance" in segmentation.relative_to.values()
         else None,
@@ -2808,7 +2928,7 @@ def _segment_event(
         )
     segments = replay_segments(
         event.track_env,
-        event.posterior,
+        cast("Any", event.posterior),  # rows, or a _Share
         event.times,
         valid_time_bins=valid,
         **segment_options,
@@ -2978,31 +3098,11 @@ def _track_length(env: Environment, operation: str) -> float:
     return float(np.sum(stops - starts))
 
 
-def _decoded_bins(
-    env: Environment | Mapping[str, Environment],
-    track_env: Environment,
-    template: str | None,
-    encoding_models: Any,
-    joint: JointDecodingResult | None,
-) -> int:
+def _decoded_bins(track_env: Environment, joint: JointDecodingResult | None) -> int:
     """Bins of every template decoded together, for thresholds over chance."""
     if joint is not None:
         return sum(result.env.n_bins for result in joint.conditional.values())
-    if template is None:
-        return track_env.n_bins
-    if isinstance(env, Mapping):
-        return sum(template_env.n_bins for template_env in env.values())
-    if isinstance(encoding_models, Mapping):
-        return len(encoding_models) * track_env.n_bins
-    raise ValueError(
-        _format_error(
-            f"{_OPERATION}: a threshold relative to chance on one template's "
-            "share needs every template's rate maps to count the decoded bins.",
-            why="chance is 1 / (bins of all templates decoded together)",
-            fix="pass encoding_models, the mapping of every template's rate "
-            "maps given to decode_jointly",
-        )
-    )
+    return track_env.n_bins
 
 
 def _valid_rows(
@@ -3056,7 +3156,7 @@ def _tested_segment(
 
 def _segment_detected(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     *,
     replay_method: ReplayMethod,
@@ -3068,7 +3168,7 @@ def _segment_detected(
     from neurospatial.replay.segments import replay_segments
 
     segments = replay_segments(
-        env, posterior, times, valid_time_bins=valid, **segment_options
+        env, cast("Any", posterior), times, valid_time_bins=valid, **segment_options
     )
     segment = _tested_segment(replay_method, segments, track_length)
     detected = (
@@ -3117,7 +3217,7 @@ def _segment_detection_p_value(
         return 1.0, None
     result = replay_significance(
         env,
-        event.posterior,
+        cast("Any", event.posterior),  # rows, or a _Share
         event.times,
         score=_segment_detected,
         score_options=options,
@@ -3126,7 +3226,7 @@ def _segment_detection_p_value(
         rng=rng,
         **inputs,
     )
-    return float(result.p_value), min(result.n_shuffles_used.values())
+    return _method_p_value(replay_method, result), min(result.n_shuffles_used.values())
 
 
 def _segment_rows(
@@ -3142,15 +3242,27 @@ def _segment_rows(
 
 def _trajectory_quantity(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     *,
     quantity: str,
 ) -> SimpleNamespace:
-    """One scalar of :func:`trajectory_metrics`, as a score to test."""
-    from neurospatial.replay.criteria import trajectory_metrics
+    """One scalar of :func:`trajectory_metrics`, as a score to test.
 
-    metrics = trajectory_metrics(env, posterior, times)
+    A template's share of a joint decode is read as the criteria and
+    :func:`trajectory_metrics` read it: positions given the template, peak
+    probabilities from the share.
+    """
+    from neurospatial.replay.criteria import _trajectory_metrics
+
+    metrics, _ = _trajectory_metrics(
+        env,
+        posterior,
+        times,
+        spike_counts=None,
+        metric=None,
+        operation="trajectory_metrics()",
+    )
     return SimpleNamespace(score=float(getattr(metrics, quantity)))
 
 
@@ -3202,7 +3314,7 @@ def _quantity_test(
         try:
             result = replay_significance(
                 env,
-                posterior,
+                cast("Any", posterior),  # rows, or a _Share
                 times,
                 score=_trajectory_quantity,
                 score_options={"quantity": quantity},
@@ -3218,7 +3330,7 @@ def _quantity_test(
             values[quantity], p_values[quantity] = error.score, np.nan
         else:
             values[quantity] = float(result.observed.score)
-            p_values[quantity] = float(result.p_value)
+            p_values[quantity] = _method_p_value(replay_method, result)
             used.append(min(result.n_shuffles_used.values()))
     return _QuantityTest(values, p_values, min(used) if used else None)
 
@@ -3328,32 +3440,37 @@ def detect_rank_order_replay(
         single_template_method=method.name if method.template_choice is None else None,
     )
     streams = _template_rngs(rng, [name for name, _, _ in items])
-    results = [
-        _rank_order_verdict(
-            template_env,
-            spike_times,
-            interval,
-            models,
-            method,
-            template=name,
-            rng=stream,
+    measured = [
+        _rank_order_measured(
+            template_env, spike_times, interval, models, method, template=name
         )
-        for (name, template_env, models), stream in zip(items, streams, strict=True)
+        for name, template_env, models in items
     ]
-    if len(results) == 1:
-        return results[0]
-    detected = [result for result in results if result.is_replay]
+    # The template is chosen without p-values (criteria, active cells, |rho|),
+    # so only the chosen one is tested, from its own stream.
+    candidates = [event for event in measured if all(event.passes.values())]
 
-    def strength(result: ReplayDetectionResult) -> tuple[float, float]:
-        cells = result.values[  # noqa: PD011  # a dataclass field holding a mapping, not a DataFrame
-            method.criteria[0].label
-        ]  # a dataclass field holding a mapping, not a DataFrame
-        return cells, abs(result.score) if np.isfinite(result.score) else -1.0
+    def strength(event: _RankOrderMeasured) -> tuple[float, float]:
+        cells = event.values[method.criteria[0].label]  # noqa: PD011  # a dict, not a DataFrame
+        return cells, abs(event.score) if np.isfinite(event.score) else -1.0
 
-    return max(detected or results, key=strength)
+    chosen = max(candidates or measured, key=strength)
+    return _rank_order_verdict(chosen, method, streams[measured.index(chosen)])
 
 
-def _rank_order_verdict(
+@dataclass(frozen=True, eq=False)
+class _RankOrderMeasured:
+    """One template's rank-order correlation and criteria, before its test."""
+
+    template: str | None
+    pairs: Any
+    score: float
+    passes: dict[str, bool]
+    values: dict[str, float]
+    error: str
+
+
+def _rank_order_measured(
     env: Environment,
     spike_times: Any,
     interval: Any,
@@ -3361,17 +3478,9 @@ def _rank_order_verdict(
     method: RankOrderMethod,
     *,
     template: str | None,
-    rng: np.random.Generator,
-) -> ReplayDetectionResult:
-    """One template's rank-order verdict."""
-    from scipy import stats
-
-    from neurospatial.replay.rank_order import (
-        _cell_order_test,
-        _event_pairs,
-        _result,
-        _template_fields,
-    )
+) -> _RankOrderMeasured:
+    """One template's rank-order correlation and criteria."""
+    from neurospatial.replay.rank_order import _event_pairs, _result, _template_fields
 
     operation = "detect_rank_order_replay()"
     rates, positions = _template_fields(
@@ -3391,24 +3500,6 @@ def _rank_order_verdict(
         pairs, method.spike_statistic, method.field_order, analytic_p_value=False
     )
     score = float(observed.score)
-    p_value = np.nan
-    n_shuffles_used = None
-    z_scores: dict[str, float] = {}
-    if np.isfinite(score):
-        if method.test == "t_distribution":
-            n = pairs.times.size
-            if abs(score) >= 1.0:
-                p_value = 0.0
-            else:
-                t = score * np.sqrt((n - 2) / (1.0 - score**2))
-                p_value = float(2.0 * stats.t.sf(abs(t), n - 2))
-        else:
-            test = _cell_order_test(
-                pairs, score, method.n_shuffles, method.alternative, rng
-            )
-            n_shuffles_used = test.n_shuffles_used
-            p_value = test.p_value
-            z_scores["cell_order"] = test.z_score
     n_templates = int(np.isfinite(positions).sum())
     event_values = {
         "n_active_cells": float(observed.n_active_cells),
@@ -3427,18 +3518,48 @@ def _rank_order_verdict(
         passes[criterion.label] = not error and criterion.evaluate(
             event_values[criterion.quantity], np.nan
         )
+    return _RankOrderMeasured(template, pairs, score, passes, values, error)
+
+
+def _rank_order_verdict(
+    event: _RankOrderMeasured, method: RankOrderMethod, rng: np.random.Generator
+) -> ReplayDetectionResult:
+    """One template's rank-order verdict: its measures and their test."""
+    from scipy import stats
+
+    from neurospatial.replay.rank_order import _cell_order_test
+
+    score = event.score
+    p_value = np.nan
+    n_shuffles_used = None
+    z_scores: dict[str, float] = {}
+    if np.isfinite(score):
+        if method.test == "t_distribution":
+            n = event.pairs.times.size
+            if abs(score) >= 1.0:
+                p_value = 0.0
+            else:
+                t = score * np.sqrt((n - 2) / (1.0 - score**2))
+                p_value = float(2.0 * stats.t.sf(abs(t), n - 2))
+        else:
+            test = _cell_order_test(
+                event.pairs, score, method.n_shuffles, method.alternative, rng
+            )
+            n_shuffles_used = test.n_shuffles_used
+            p_value = _counted_p_value(test, method.p_count, method.p_ties)
+            z_scores["cell_order"] = test.z_score
     return ReplayDetectionResult(
         method=method.name,
         is_replay=bool(method._passes_alpha(p_value, method.alpha))
-        and all(passes.values()),
+        and all(event.passes.values()),
         score=score,
         p_value=p_value,
-        criteria=passes,
-        values=values,
-        template=template,
+        criteria=event.passes,
+        values=event.values,
+        template=event.template,
         n_shuffles_used=n_shuffles_used,
         z_scores=z_scores,
-        error=error,
+        error=event.error,
     )
 
 
@@ -4232,7 +4353,11 @@ DAVIDSON_2009 = ReplayMethod(
     decoding={"time_bin": 0.02},
     notes=(
         "Band of 15 cm and speeds up to 30 m/s, as in detect_trajectory_radon.",
-        "Significant when the p-value of every null is below 0.01.",
+        "Significant when the p-value of every null is below 0.01: 'a "
+        "Monte Carlo p value <0.01 under all three shuffles'. The paper "
+        "defines that p-value by citing Davison & Hinkley (1997), not checked "
+        "here, and no code is public, so the count is the default (k + 1) / "
+        "(n + 1); with 1,500 shuffles k / n gives the same verdict at 0.01.",
         "The paper decoded position x direction jointly in 20 ms windows and "
         "summed over direction. The unit-identity null decodes the shuffled "
         "counts again, which reproduces only a posterior decoded on one set "
@@ -4257,6 +4382,8 @@ KARLSSON_FRANK_2009 = ReplayMethod(
     nulls=("time_bin_permutation",),
     n_shuffles=10_000,
     alpha=0.05,
+    p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(ReplayCriterion("n_active_cells", ">=", 5),),
     decoding={"time_bin": 0.015, "position_bin": 2.0, "prior": "uniform"},
@@ -4267,8 +4394,14 @@ KARLSSON_FRANK_2009 = ReplayMethod(
         "At least 5 active place cells; place-cell selection is not applied here.",
         "The paper regresses on bin number; whether the remaining bins are "
         "renumbered after dropping is not stated. Here they keep their times.",
-        "The paper's p-value is the share of shuffles with a larger R² (no "
-        "+1); here it is (k + 1) / (n + 1).",
+        "p = k / n < 0.05, as the paper counts: 'The P value for the event "
+        "was the proportion of the shuffled R2 values that was greater than "
+        "the R2 value of the actual event, and an event with P < 0.05 was "
+        "considered to be unlikely to occur by chance' (Online Methods). "
+        "Ties do not count (p_ties='exclude'): only shuffles with a "
+        "'greater' R² are in k.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Carr et al. (2012; Carr, M. F., Karlsson, M. P., & Frank, L. M., "
         "Transient slow gamma synchrony underlies hippocampal memory replay, "
         "Neuron, 75(4), 700-713) used this method unchanged (15 ms bins, "
@@ -4292,6 +4425,8 @@ WU_2017 = ReplayMethod(
     nulls=("time_bin_permutation",),
     n_shuffles=1000,
     alpha=0.05,
+    p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(ReplayCriterion("n_active_cells", ">=", 4),),
     decoding={"time_bin": 0.02, "time_step": 0.01},
@@ -4303,7 +4438,13 @@ WU_2017 = ReplayMethod(
         "template-cell selection is not applied here.",
         "Dropped time bins keep their times; the paper regresses on time-bin "
         "number and does not say whether bins are renumbered.",
-        "The paper's p-value has no +1; here it is (k + 1) / (n + 1).",
+        "p = k / n < 0.05, as the paper counts: 'The P-value was the "
+        "proportion of shuffles with R2 values greater than the actual R2 "
+        "value. A candidate event was considered a replay if P < 0.05' "
+        "(Methods). Ties do not count (p_ties='exclude'), as 'greater "
+        "than' says.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
         "null loses the correlation of overlapping rows, and a 5% test "
         "rejected 11.5% of simulated events with no sequence, against 5.2% on "
@@ -4364,6 +4505,11 @@ MICHON_2019 = ReplayMethod(
         "The paper fits each arm of the maze separately; restrict the "
         "posterior to one arm to match it.",
         "Clusterless decoding in the paper; any decode can be scored here.",
+        "'Only candidate replay events with a Monte-Carlo p value < 0.01 "
+        "were considered to contain significant trajectory replay' (STAR "
+        "Methods). The count is not stated and the code is on request, so "
+        "it is the default (k + 1) / (n + 1); with 500 pseudo-events k / n "
+        "gives the same verdict at 0.01.",
     ),
 )
 
@@ -4379,25 +4525,60 @@ TIROLE_2022 = ReplayMethod(
     nulls=("spike_train_circular", "place_field_circular", "column_cycle"),
     n_shuffles=1000,
     alpha=0.05,
+    p_count="k/n",
     use_absolute=True,
     empty_time_bins="zero",
-    criteria=(ReplayCriterion("n_active_cells", ">=", 5),),
+    criteria=(ReplayCriterion("n_time_bins", ">=", 5),),
     decoding={"time_bin": 0.02, "position_bin": 10.0},
     notes=(
         "Weighted correlation of the posterior with time bins without spikes "
         "set to zero, against three shuffles; significant when above the 95th "
         "percentile of all three. The paper does not say |r|; the Bendor-lab "
         "code (weighted_correlation.m) returns abs(r).",
-        "The paper normalizes the posterior across both tracks: pass one "
-        "track's share, decode_jointly(...).joint(name), with every track's "
-        "rate maps as encoding_models and template=name, so shuffles are "
-        "decoded jointly too.",
-        "Candidate events of 100-750 ms with at least 5 time bins; event "
-        "selection is not applied here.",
-        "Events split in halves at the multi-unit minimum (tested at "
-        "p < 0.025) are not included; split the event first.",
+        "The paper normalizes the posterior across both tracks: pass the "
+        "joint decode, decode_jointly(...), with every track's rate maps as "
+        "encoding_models and template=name, so shuffles are decoded jointly "
+        "too. Each time bin is weighted by the track's probability, as the "
+        "track's share of the posterior weighs it; the weights are scaled so "
+        "the most probable time bin has probability 1, which does not change "
+        "the correlation and keeps them from underflowing to 0.",
+        "At least 5 time bins, as the Bendor-lab code scores an event or a "
+        "segment (replay_scoring.m). The paper's other candidate rules (100 "
+        "to 750 ms, at least 5 active place cells, speed, ripple power) "
+        "select events (extract_replay_events.m) and are not applied here.",
+        "The code also tests each event's two halves, split at the time bin "
+        "nearest the multi-unit minimum of the event's middle third and "
+        "sharing that bin, at half the alpha (number_of_significant_replays.m); "
+        "an event is replay on a track when the whole event or either half "
+        "passes. Run this method on each half with alpha=0.025 to follow it. "
+        "Each half keeps only the spikes on its side of the midpoint "
+        "(replay_decoding_split_events.m lines 46 and 60), so the shared bin "
+        "is zeroed for a half with no spike of its own there: decode that "
+        "half and pass its spike_counts with the shared row emptied.",
+        "p = k / n < 0.05, as the Bendor-lab code counts: "
+        "replay_significance.m line 35, length(find(shuffles_scores >= "
+        "event_score)) / length(shuffles_scores), ties counted "
+        "(p_ties='count'), and "
+        "number_of_significant_replays.m line 88, max over the three "
+        "shuffles < p_value_threshold (Elife_Tirole_Huelin_Gorriz_2022 @ "
+        "44ecf427). The paper's 'greater than the 95th percentile' is this "
+        "rule; the code computes no percentile. With 1,000 shuffles k / n and "
+        "(k + 1) / (n + 1) give the same verdict at 0.05 and 0.025; only the "
+        "reported p-values change. The code's p-value is NaN when any shuffle "
+        "is; here undefined shuffles are left out of n.",
         "The Bendor-lab code zeroes the original event's empty time bins in "
         "shuffles that move time bins; here each shuffle zeroes its own.",
+        "The Bendor-lab code's decoding differs from neurospatial's in three "
+        "ways that change scores: it raises every rate below "
+        "10^(log2(N) - log2(400)) Hz to that floor, and each rate raised to "
+        "its spike count too (bayesian_decoding.m); it sets bins the rat "
+        "never crossed to 0 rather than leaving them out; and it zeroes a "
+        "time bin when no spike falls in it inside the event's bounds, while "
+        "its last 20 ms bin can reach past the event's end. The floors make "
+        "an unlikely bin less unlikely, so the code calls a few more events "
+        "replay. The method's agreement with that code, run in Octave on the "
+        "paper's data, is in the tirole_2022 dataset's WORKED_RESULT and docs "
+        "page.",
         "Measured on simulated events with no sequence (1,000 events of ten "
         "20 ms bins, spikes from a random position in each bin, 30 place "
         "cells on a 200 cm track, weighted correlation, 39 shuffles): each "
@@ -4436,7 +4617,8 @@ GROSMARK_2016 = ReplayMethod(
         "shuffles, decoded again. The paper reports rZ, |r| z-scored "
         "against the shuffles, and the share of events with p < 0.05 (Fig. "
         "S5C); it states neither the p-value formula nor a per-event "
-        "threshold, so alpha = 0.05 and the test on |r| are readings.",
+        "threshold, so alpha = 0.05, the test on |r| and the default count "
+        "(k + 1) / (n + 1) are readings.",
         "The paper shifted each cell's unsmoothed rate map and smoothed it "
         "again; here the given rate maps are shifted.",
         "Each running direction had its own decoder; an event's direction "
@@ -4518,6 +4700,17 @@ PFEIFFER_FOSTER_2013 = ReplayMethod(
         "at the arena walls, or what a moved field held in bins the rat "
         "never visited, and no code was published. Any choice here would be "
         "our own null, not theirs.",
+        "Two steps of the Methods act on the candidates before decoding, so "
+        "this preset, which judges a posterior, does not apply them: each "
+        "candidate's bounds were moved inward, if necessary, until the first "
+        "and last estimation bins held at least 2 spikes, and candidates in "
+        "which fewer than 10% of the clustered units participated, or "
+        "shorter than 50 ms or longer than 2,000 ms, were excluded. "
+        "ripple_detection's pfeiffer_2013 candidate detector applies them; "
+        "apply them to candidates from elsewhere before decoding.",
+        "Its agreement with Pfeiffer's own replay labels on the one public "
+        "session is in the pfeiffer_2013 dataset's JUDGING_CHECK and docs "
+        "page.",
     ),
 )
 
@@ -4540,10 +4733,25 @@ PFEIFFER_FOSTER_2015 = ReplayMethod(
         "posterior mean lies less than 50 cm from the previous one; events "
         "with fewer than 10 steps (11 time bins) or a start-to-end distance "
         "below 80 cm are eliminated.",
-        "Fig. S9 repeats the analysis with steps of at most 20 cm and a "
-        "total distance of 50 cm or more; build that variant with "
-        "dataclasses.replace.",
+        "Fig. S9 repeats the analysis with steps of at most 20 cm and 'the "
+        "total distance traversed' of 50 cm or more, 'as opposed to 80 cm "
+        "throughout the rest of this work'. The wording is ambiguous: it may "
+        "mean the start-to-end distance that the 80 cm applies to, or the "
+        "path length. dataclasses.replace with max_jump=20.0 and a "
+        "segment_start_to_end_distance criterion of 50.0 builds the first "
+        "reading; a segment_path_length criterion of 50.0 builds the second.",
         "No per-event shuffle test.",
+        "Both papers describe place fields only as 'the smoothed (Gaussian "
+        "kernel, standard deviation of 4 cm) histogram of firing activity "
+        "normalized by the time spent per bin', and published no code. Two "
+        "codebases that use Pfeiffer's data, Maboudi et al. 2018 (Pfeiffer "
+        "and Foster are co-authors; through nelpy) and Krause & Drugowitsch "
+        "2022, divide spike counts by occupancy, then smooth the rate with a "
+        "4 cm Gaussian. How unvisited bins and speed were handled is not "
+        "stated. Its agreement "
+        "with Pfeiffer's own replay labels "
+        "on the one public session is in the pfeiffer_2013 dataset's "
+        "WORKED_RESULT and docs page.",
     ),
 )
 
@@ -4559,6 +4767,7 @@ OLAFSDOTTIR_2017 = ReplayMethod(
     nulls=("place_field_circular",),
     n_shuffles=100,
     alpha=0.025,
+    p_count="k/n",
     empty_time_bins="drop",
     criteria=(
         ReplayCriterion("n_active_cells", ">", 5),
@@ -4583,13 +4792,20 @@ OLAFSDOTTIR_2017 = ReplayMethod(
         "100 shuffles rotating each cell's rate map by 1 to n_bins - 1 bins, "
         "decoded again; here shifts of 0 to n_bins - 1 (a zero shift for one "
         "cell, probability 1 / n_bins, is kept).",
-        "Replay when the score exceeded the 97.5th percentile of the "
-        "shuffles: with 100 shuffles, at most 2 scoring as high; here p = "
-        "(k + 1) / (n + 1) < 0.025 allows at most 1.",
+        "'Replay trajectory events were defined as those with an individual "
+        "p value below 0.025' (STAR Methods), events 'whose rank against "
+        "their own spatial shuffle distribution exceeded the 97.5th "
+        "percentile' (Results): p = k / n < 0.025, the event's rank among "
+        "its 100 shuffles, which allows at most 2 shuffles scoring as high; "
+        "(k + 1) / (n + 1) would allow 1. The paper gives no formula and the "
+        "lab's code for it is not public, so k / n is a reading of 'rank' and "
+        "'percentile' (no +1); k counts shuffles at least as high, and how "
+        "the paper broke ties is not stated.",
         "Measured on 150 simulated events with no sequence (spikes from a "
         "new random position every 20 ms, 40 place cells on a 200 cm "
-        "track): 4 were replay (2.7%; 2 / 101 = 2.0% expected, 0 to 8 in "
-        "the 99% interval), but 93 p-values fell below 0.5 where 59 to 90 "
+        "track): 5 were replay (3.3%; 3 / 101 = 3.0% expected, 0 to 11 in "
+        "the 99% interval; 4 with the earlier (k + 1) / (n + 1)), but 93 "
+        "p-values fell below 0.5 where 59 to 90 "
         "are expected. The verdict at 0.025 is within its interval, but the "
         "place-field shift gives too many small p-values, so a looser "
         "alpha, such as the p < 0.2 of OLAFSDOTTIR_2016, may call more "
@@ -4610,9 +4826,10 @@ OLAFSDOTTIR_2017 = ReplayMethod(
         "(10 cm).",
         "Ólafsdóttir et al. (2016) used the same line search with p < 0.2 "
         "for 'robust' events and p < 0.025 for the strongest, choosing the "
-        "direction with the lower p-value. The Barry-lab Python port differs "
-        "(speeds of 1 to 50 m/s, zero padding off the track, a third of the "
-        "points on the track) and is not confirmed as the lab's code.",
+        "direction with the lower p-value. That paper's Supplementary "
+        "Software (lineTraj_decode.m) searches 1 to 50 m/s, zero-pads the "
+        "posterior beyond the track and drops lines on it for under a third "
+        "of its time bins; OLAFSDOTTIR_2016 follows it.",
     ),
 )
 
@@ -4645,17 +4862,26 @@ CAREY_2019 = ReplayMethod(
         "sequences that overlap a sharp-wave ripple and match one arm, not "
         "both; those event-level rules are not applied here.",
         "Counts in 5 ms bins summed over a 25 ms boxcar.",
-        "The paper's text discards sequences whose time bins appear in more "
-        "than 5% of sequences found in 500 identity shuffles of the tuning "
-        "curves over the session; Generate_DecSeqShuf.m instead permutes "
+        "The paper's text keeps a sequence only when, averaged over its time "
+        "bins, the proportion of 500 identity shuffles of the tuning curves "
+        "over the session in which a bin was also in a sequence was 0.05 or "
+        "less; Generate_DecSeqShuf.m instead permutes "
         "spike counts within each time bin, and shuf_Q(shuf_mask) uses row "
         "numbers as linear indices, so every shuffled time bin is read from "
         "the session's first bin. That session-level filter is not applied "
         "here.",
         "DecodeZ.m uses the 5 ms step as the exposure for the 25 ms counts: "
-        "pass dt=0.005 to follow it. Generate_DecSeqShuf.m smooths spikes with "
-        "a 2 ms Gaussian, which is not applied, since decode_position takes "
-        "whole counts.",
+        "pass dt=0.005 to follow it. MakeQfromS.m smooths each unit's 5 ms "
+        "counts with a Gaussian of 2 ms SD before the sum; decode those "
+        "smoothed counts with fractional_counts=True.",
+        "Two behaviours of DecodeZ.m are not followed. Bins the rat never "
+        "occupied have NaN tuning curves, which nansum turns into a "
+        "likelihood of 1, so a time bin whose occupied bins all score below "
+        "1 decodes to the first unoccupied bin, bin 1 on the paper's tracks; "
+        "here those bins are left out of the prior. "
+        "And a zero rate raised to a smoothed count is 0 however small the "
+        "count, so a spike-density tail of 1e-87 rules a bin out; here such a "
+        "count adds almost nothing, as the Poisson likelihood gives.",
     ),
 )
 
@@ -4670,6 +4896,7 @@ IGATA_2021 = ReplayMethod(
     nulls=("place_field_circular",),
     n_shuffles=1000,
     alpha=0.05,
+    p_count="k/n",
     segmentation=ReplaySegmentation(
         {
             "max_jump": 40.0,
@@ -4699,7 +4926,14 @@ IGATA_2021 = ReplayMethod(
         "The paper computed the MAP of each maze path separately and "
         "extended sequences into neighboring paths; here one MAP over the "
         "whole environment.",
-        "The paper's p-value is the share of surrogates; here it is (k + 1) / (n + 1).",
+        "p = k / n < 0.05, the share of surrogates, as the SI counts: "
+        "'p-values were computed to represent the probability of detecting "
+        "trajectory events from the 1,000 surrogate synchronous events', "
+        "and 'Trajectory events were defined from the trajectory sequences "
+        "where p < 0.05'. With 1,000 surrogates it gives the same verdict as "
+        "(k + 1) / (n + 1). The score is 1 or 0, so a surrogate that also "
+        "holds a trajectory ties the event and counts (p_ties='count'), as "
+        "'the probability of detecting trajectory events' from them says.",
         "The score is 1 if an event holds a sequence and 0 if not, so p is "
         "only the share of surrogates that hold one. That share depends on "
         "spike count and event length, not on the event: it rises with "
@@ -4811,6 +5045,8 @@ WIDLOSKI_FOSTER_2025 = dataclasses.replace(
     nulls=("unit_identity",),
     n_shuffles=100,
     alpha=0.05,
+    p_ties="exclude",
+    p_comparison="<=",
     tested_quantities={"mean_spread": "less", "mean_mean_jump": "less"},
     decoding={
         "time_bin": 0.08,
@@ -4835,11 +5071,18 @@ WIDLOSKI_FOSTER_2025 = dataclasses.replace(
         "posterior spread over every time bin of the merged segment, and its "
         "mean center-of-mass jump over consecutive time bins, are compared "
         "with the shuffles'. The segmentation is not run on the shuffles.",
-        "Each p-value is (k + 1) / 101, k the shuffles at least as small as "
-        "the event, and both must be below 0.05. The code counts strictly "
-        "smaller shuffles and keeps p <= 0.05, and the paper states p < "
-        "0.05; with 100 shuffles all three readings allow at most 4 smaller "
-        "shuffles.",
+        "Each p-value is (k + 1) / 101, k the shuffles strictly smaller than "
+        "the event (p_ties='exclude'), and both must be at most 0.05, as the "
+        "code decides "
+        "(Zenodo 15199609, load_replayEvents_cellIDshuffle_sameEvents.m lines "
+        "78-79: (1 + nansum(shuf < obs)) / (1 + numShuffles); "
+        "plot_replayEvents_rippleStats_allSessions.m line 927: "
+        "replays_pvalue <= 0.05). The paper states 'the fraction of shuffle "
+        "events less than the "
+        "actual value' and p < 0.05; with 100 shuffles all these readings "
+        "allow at most 4 smaller shuffles.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "The code leaves out zero jumps, between overlapping windows with "
         "the same spike counts. These decode to the same posterior under any "
         "permutation, so they are zero in the event and in every shuffle, "
@@ -4959,6 +5202,8 @@ WIKENHEISER_REDISH_2013 = ReplayMethod(
     nulls=("time_bin_permutation",),
     n_shuffles=10_000,
     alpha=0.05,
+    p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(
         ReplayCriterion("n_active_cells", ">=", 3),
@@ -4985,9 +5230,15 @@ WIKENHEISER_REDISH_2013 = ReplayMethod(
         "total (applied). Candidate events are 150 ms windows centered where "
         "ripple power (140-220 Hz) exceeded 1 SD above baseline, overlapping "
         "windows concatenated; event selection is not applied here.",
-        "The p-value of Karlsson & Frank is the share of shuffles with a "
-        "larger R²; here it is (k + 1) / (n + 1), which gives the same "
-        "verdict at alpha 0.05 with 10,000 shuffles.",
+        "p = k / n < 0.05: the paper 'used the bootstrap procedure of "
+        "Karlsson and Frank (2009) to identify statistically significant "
+        "sequences' and kept 'sequences unlikely to have arisen by chance (p "
+        "< 0.05)'; Karlsson & Frank's p is the share of shuffles with a "
+        "larger R² (see KARLSSON_FRANK_2009). With 10,000 shuffles, k / n and "
+        "(k + 1) / (n + 1) give the same verdict at 0.05. Ties do not count "
+        "(p_ties='exclude'), as in Karlsson & Frank's 'greater than'.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
     ),
 )
 
@@ -5021,7 +5272,9 @@ OLAFSDOTTIR_2015 = ReplayMethod(
         "identities of the cells shuffled. Preplay when the best fit "
         "exceeded the 95th percentile of the shuffles; here p = (k + 1) / "
         "(n + 1) < 0.05, which allows at most 49 shuffles at least as high, "
-        "the percentile rule up to interpolation at 50.",
+        "the percentile rule up to interpolation at 50. How the percentile "
+        "was computed is not stated and no code is public, so the count is "
+        "the default; k / n < 0.05 would give the same verdict.",
         "Time bins without spikes are not mentioned. They are kept here, "
         "reading Eq. 3 as the mean over all n time bins of the decoded "
         "matrix; a choice made here. The lab's 2017 paper set them to zero, "
@@ -5071,8 +5324,16 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "grid and place cell replay during rest. Nature Neuroscience, 19(6), "
         "792-794. https://doi.org/10.1038/nn.4291"
     ),
+    score_options={
+        "band": 30.0,
+        "max_speed": 5000.0,
+        "min_speed": 100.0,
+        "off_track": "zero",
+        "min_on_track": 1 / 3,
+        "zero_rows": "zero",
+    },
     alpha=0.2,
-    empty_time_bins="keep",
+    empty_time_bins="zero",
     criteria=(ReplayCriterion("active_fraction", ">=", 0.15),),
     template_choice="smallest_p",
     decoding={
@@ -5081,35 +5342,55 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "templates": "inbound and outbound rate maps, decoded separately",
     },
     notes=(
-        "Line fit of Ólafsdóttir et al. (2015): the mean posterior within "
-        "30 cm of a line, speeds from 2 to 50 m/s in either direction in "
-        "0.5 m/s steps and start positions from -15 to 21 m in 1 cm steps "
-        "(searched densely here). Time bins where a line leaves the track "
-        "score the median over positions of Davidson et al.",
+        "Line fit of Davidson et al. (2009) as the paper's Supplementary "
+        "Software runs it (decode_calcPosterior.m, lineTraj_decode.m, "
+        "read): the posterior within 30 cm of a line (Eq. 2, d = 30 cm), "
+        "where the code differs from the Online Methods the code is "
+        "followed. Speeds from 1 to 50 m/s in either direction "
+        "(lineTraj_decode.m:92, spdBnd = [100, 5000] cm/s; the Methods "
+        "exclude speeds below 2 m/s); searched densely here, where the code "
+        "steps 0.5 m/s and rounds line positions to 2 cm bins "
+        "(lineTraj_reget_lnBnd.m:34).",
+        "Beyond the track a line holds no probability: the code pads the "
+        "posterior with zeros (lineTraj_decode.m:165, padarray), "
+        "off_track='zero', where Davidson et al. give the median band mass. "
+        "Lines whose centre lies on the track for fewer than a third of the "
+        "event's time bins are dropped (lineTraj_decode.m:109 and 173, "
+        "minLgth = size(pMat, 2) / 3), min_on_track=1/3.",
+        "Time bins without spikes have a posterior of 0 "
+        "(decode_calcPosterior.m:84) and the best band mass is divided by "
+        "the summed probability (lineTraj_decode.m:187), the number of time "
+        "bins with spikes: empty_time_bins='zero' with zero_rows='zero', "
+        "whose score is the mean over every time bin, the code's times the "
+        "share of time bins with spikes. That share is the same in an event "
+        "and its shuffles, which keep its spike counts, so the best line "
+        "and the p-value are the code's. The code's time bins run from the "
+        "event's first ms to its last and add one more that counts only "
+        "spikes exactly on its left edge (decode_calcPosterior.m:42-44, "
+        "histc), almost always empty; that bin is not copied here.",
         "100 shuffles rotating each place cell's rate map by 1 to n_bins - 1 "
         "bins, decoded again; here shifts of 0 to n_bins - 1. 'Robust events, "
         "with an individual P-value of less than 0.2, were accepted as "
-        "replay events': with 100 shuffles, p = (k + 1) / (n + 1) < 0.2 "
-        "allows at most 19 shuffles at least as high, the same as k / 100 < "
-        "0.2.",
+        "replay events', each event's goodness of fit compared with its "
+        "shuffles' to 'estimate the probability of obtaining a given event "
+        "by chance' (Online Methods). The Supplementary Software has no "
+        "shuffle or p-value code, so p = k / 100 < 0.2 is inherited from "
+        "OLAFSDOTTIR_2017, a reading of the text (no formula is given). It "
+        "allows at most 19 shuffles at least as high, as (k + 1) / (n + 1) "
+        "would. k counts shuffles that tie the event (p_ties='count', the "
+        "default); neither the paper nor its code says how ties were "
+        "counted.",
         "Supplementary Fig. 3 marks the 95th percentile of the shuffles as "
         "the threshold for significance, which contradicts the Methods and "
         "main text (p < 0.2 for the 1,826 replay events); the Methods are "
         "followed. The strongest events (p < 0.025) were a control: "
         "dataclasses.replace(OLAFSDOTTIR_2016, alpha=0.025), which with 100 "
-        "shuffles allows at most 1 shuffle at least as high where a "
-        "percentile rule allows 2.",
+        "shuffles allows at most 2 shuffles at least as high.",
         "Each event was decoded separately with inbound and outbound rate "
         "maps, each tested against its own shuffles, and took the direction "
         "with the lower p-value: template_choice='smallest_p', with no "
         "correction for the two directions. Pass a mapping of both "
         "directions' posteriors with encoding_models keyed alike.",
-        "Time bins without spikes are not mentioned (the 2017 paper set "
-        "them to zero). They are kept here, reading Eq. 2 as the mean over "
-        "all n time bins; a choice made here. "
-        "dataclasses.replace(OLAFSDOTTIR_2016, empty_time_bins='drop') "
-        "gives the 2017 rule, which under the place-field shuffle has the "
-        "same p-value as zeroing and normalizing by the summed probability.",
         "Events need activity from at least 15% of the recorded place cells "
         "(applied: pass the place cells' counts); the 'more than 5 cells' "
         "rule is the 2017 paper's. Candidate events (place-cell multi-unit "
@@ -5118,7 +5399,9 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "Rate maps: 2 cm bins smoothed with a Gaussian of sigma 5 bins, "
         "speeds below 3 cm/s, the last 10 cm at either end and 5 cm around "
         "each corner excluded; place cells peak above 1 Hz with fields at "
-        "least 20 cm long.",
+        "least 20 cm long. How often a port of the code agrees with this "
+        "recipe on the paper's rest candidates is in the olafsdottir_2016 "
+        "dataset's docs page.",
     ),
 )
 
@@ -5160,8 +5443,16 @@ JADHAV_2016 = dataclasses.replace(
         "samples in total split by spike count, averages R² over 500 "
         "resamples and scores each of 1,500 shuffles once; the recipe "
         "follows the paper. Its p-value is the share of shuffles with a "
-        "larger R²; here (k + 1) / (n + 1), the same verdict at alpha 0.05 "
-        "with 500 shuffles.",
+        "larger R² (jds_replay_decoding_CA1_M.m: sum(Res < srvalues) / "
+        "length(srvalues), kept if below 0.05), as in Karlsson & Frank "
+        "(2009), whose method the paper cites ('Only events with p < 0.05 "
+        "criterion were considered as significant events'): p = k / n, "
+        "inherited from KARLSSON_FRANK_2009. With 500 shuffles it gives the "
+        "same verdict at 0.05 as (k + 1) / (n + 1). Ties do not count "
+        "(p_ties='exclude', inherited): the lineage code counts sum(Res < "
+        "srvalues), shuffles strictly above.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Candidate events are SWRs (150-250 Hz, 3 SD, speed below 4 cm/s, "
         "SWRs within 1 s of another discarded); event selection is not "
         "applied here.",
@@ -5202,8 +5493,12 @@ TANG_2017 = dataclasses.replace(
         "The paper states only 'p < 0.05 versus its shuffled data'; the "
         "p-value as the share of shuffles with a larger R² comes from Karlsson "
         "& Frank (2009), which it cites, and the lineage code "
-        "(JadhavLab/PrefrontalRipples). Here (k + 1) / (n + 1), the same "
-        "verdict at alpha 0.05 with 10,000 shuffles.",
+        "(JadhavLab/PrefrontalRipples): p = k / n, inherited from "
+        "KARLSSON_FRANK_2009. With 10,000 shuffles it gives the same verdict "
+        "at 0.05 as (k + 1) / (n + 1). Ties do not count (p_ties='exclude', "
+        "inherited), as in Karlsson & Frank's 'greater than'.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Candidate events are SWRs (150-250 Hz, mean + 3 SD on at least one "
         "tetrode, speed below 4 cm/s) in which at least 5 place cells fired; "
         "event selection is not applied here.",
@@ -5272,7 +5567,9 @@ FAROOQ_2019 = ReplayMethod(
         "reverse sequences)'. Here the signed correlation is tested two-"
         "sided, p = 2 min(p_greater, p_less) < 0.05 with (k + 1) / (n + 1) "
         "on each side, which rejects with at most 11 shuffles at least as "
-        "extreme on one side where the percentile rule allows about 12.",
+        "extreme on one side where the percentile rule allows about 12. "
+        "How the percentile was computed is not stated and no code is "
+        "public, so the count is the default.",
         "Each running direction was decoded and tested on its own: decode "
         "with one direction's rate maps (1 cm bins smoothed with a 5 cm "
         "Gaussian; the decoding position bin is not stated).",
@@ -5352,7 +5649,8 @@ MUESSIG_2019 = ReplayMethod(
         "500 cell-identity shuffles (spikes matched to rate maps at random, "
         "decoded again); significant when the best fit exceeded the 95th "
         "percentile of the shuffles: here p = (k + 1) / (n + 1) < 0.05, at "
-        "most 24 shuffles at least as high.",
+        "most 24 shuffles at least as high. How the percentile was computed "
+        "is not stated (code on request), so the count is the default.",
         "The 'map shuffle' (each rate map given its own random offset, "
         "decoded again) was an alternative test of significance (Figs. "
         "S3D-S3F), not the per-event definition: "
@@ -5405,14 +5703,26 @@ SHIN_2019 = dataclasses.replace(
         "rule not applied here.",
         "Time bins without spikes are dropped, by citation of Karlsson & "
         "Frank, and keep their times.",
-        "The lineage code (JadhavLab/PrefrontalRipples, written for Shin & "
-        "Jadhav 2024) draws 10,000 samples in total split by spike count, "
-        "averages R² over 500 resamples and scores each shuffle once; the "
-        "recipe follows the paper's text. The paper says only that 'the p "
-        "value was calculated based on a Monte Carlo shuffle'; the p-value as "
-        "the share of shuffles with a larger R² comes from Karlsson & Frank "
-        "(2009), which it cites, and the lineage code. Here (k + 1) / (n + "
-        "1), the same verdict at alpha 0.05 with 1,500 shuffles.",
+        "No code of the 2019 paper is public. The lab's replay script "
+        "jds_replay_decoding_CA1_M.m (JadhavLab/PrefrontalRipples, written "
+        "for Shin & Jadhav 2024) decodes sleep SWRs (15 ms bins, no well "
+        "cut); only its line fit is compared here: it draws 10,000 samples in "
+        "total split by spike count, averages R² over 500 resamples and "
+        "scores each shuffle once. The recipe follows the paper's text. The "
+        "paper says only that 'the p value was calculated based on a Monte "
+        "Carlo shuffle'; the p-value as the share of shuffles with a larger "
+        "R² comes from Karlsson & Frank (2009), which it cites, and that "
+        "script (replay.m line 285: pvalue = sum(Res < srvalues) / "
+        "length(srvalues); line 289: if minP < 0.05). p = k / n < 0.05, "
+        "inherited from KARLSSON_FRANK_2009; with 1,500 shuffles both k / n "
+        "< 0.05 and (k + 1) / (n + 1) < 0.05 hold exactly when k <= 74, so "
+        "the count changes no verdict, only the reported p-value. Ties do not "
+        "count (p_ties='exclude', inherited): Res < srvalues counts shuffles "
+        "strictly above.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
+        "How often that script's line fit agrees with this recipe on Shin et "
+        "al.'s own data is in the shin_2019 dataset's docs page.",
     ),
 )
 
@@ -5429,6 +5739,8 @@ BHATTARAI_2020 = ReplayMethod(
     nulls=("time_bin_circular",),
     n_shuffles=1000,
     alpha=0.05,
+    p_count="k/n",
+    p_ties="exclude",
     empty_time_bins="drop",
     criteria=(ReplayCriterion("n_active_cells", ">=", 5),),
     units="cm",
@@ -5446,12 +5758,17 @@ BHATTARAI_2020 = ReplayMethod(
         "the decoded positions in time by random numbers of bins'; p is the "
         "proportion of shuffles with a larger R², and P < 0.05 is replay.",
         "The shifts are 1 to n - 1 bins for an event of n time bins, drawn "
-        "1,000 times; the p-value is (k + 1) / (1,001), where the paper's "
-        "has no +1: the verdict at alpha 0.05 is the same, k of at most 49. "
-        "Shifts repeat, so with fewer than 20 time bins p < 0.05 needs no shift "
-        "to score as high as the event. An event with no order then passes "
+        "1,000 times; p = k / 1,000 < 0.05, as the SI counts: 'The "
+        "proportion of shuffles with R2 values greater than the actual R2 "
+        "value was considered to be the P-value for the candidate event. An "
+        "event was considered as a significant replay if P < 0.05'. Ties do "
+        "not count (p_ties='exclude'): only shuffles with a greater R² are "
+        "in k. Shifts repeat, so with fewer than 20 time bins p < 0.05 needs "
+        "no shift to score higher than the event. An event with no order then passes "
         "about one time in n if its time bins are independent, and up to about "
         "twice that when neighbouring bins share spikes.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "Time bins without spikes: not stated. They are dropped with their "
         "times, as Wu et al. (2017) and Karlsson & Frank (2009) do, since with "
         "no spike the MAP names the position of lowest summed rate.",
@@ -5523,7 +5840,8 @@ BUSH_2022 = ReplayMethod(
         "null_options={'unit_identity': {'active_only': True}}, decoded "
         "again. Here p = (k + 1) / (n + 1) < 0.05 allows at most 4 of the "
         "100 shuffles at least as high, where a percentile rule allows "
-        "about 5, as for OLAFSDOTTIR_2017.",
+        "about 5. The paper reports no original code, so how the percentile "
+        "was computed is unknown and the count is the default.",
         "'We excluded any events during which < 5 or 15% of all pyramidal "
         "cells were active (whichever is the larger)': at least 5 active "
         "cells and 15% of the cells passed (applied). The decoder 'includes "
@@ -5590,7 +5908,10 @@ HARVEY_2023 = ReplayMethod(
         "The paper says 'replay scores higher than the observed score'; the "
         "authors' code (ryanharvey1/ripple_heterogeneity, "
         "get_significant_events with tail='both') compares |r|, so forward "
-        "and reverse replay both count.",
+        "and reverse replay both count, and counts with the +1 "
+        "(ripple_heterogeneity/utils/functions.py @ bcaf142, lines 879 and "
+        "886: r = sum(|shuffled| >= |score|), pvalues = (r + 1) / (n + 1)), "
+        "the default count.",
         "Time bins without spikes have no posterior in the authors' decoder "
         "(nelpy) and are set to 0 before scoring, so they carry no weight: "
         "empty_time_bins='zero'.",
@@ -5630,6 +5951,7 @@ LIU_2023 = ReplayMethod(
     nulls=("column_cycle",),
     n_shuffles=500,
     alpha=0.05,
+    p_count="k/n",
     units="cm",
     decoding={
         "time_bin": 0.02,
@@ -5640,10 +5962,14 @@ LIU_2023 = ReplayMethod(
         "Mean over 20 ms time bins of the posterior within 22.5 cm of a line "
         "(Davidson et al. 2009), against 500 shuffles shifting each time "
         "bin's posterior along the track by a random distance; significant "
-        "when the score exceeds 95% of the shuffles. The authors' code "
-        "(FindReplayScore.m, ayalab1/neurocode) computes p = k / 500 with k "
-        "shuffles at least as high; here (k + 1) / 501. Both reject at k <= "
-        "24.",
+        "when the score exceeds 95% of the shuffles ('An event with a score "
+        "exceeding the scores of 95% of its shuffled scores was considered "
+        "significant'). p = k / 500 with k shuffles at least as high, as "
+        "the authors' code counts (ayalab1/neurocode v1.0.0 @ 4b33b2a, "
+        "reactivation/FindReplayScore.m line 292: p = "
+        "sum(rShuffled>=r)/nShuffles). The cut is not in that code: p < 0.05 "
+        "(k <= 24) is kept; 'exceeding the scores of 95%' could also allow k "
+        "= 25.",
         "Lines start and end on the track at the first and last time bins, "
         "as in the code's line family (every start bin to every end bin): "
         "line_ends='on_track', a choice made here from the code, since the "
@@ -5715,7 +6041,10 @@ SOULA_2023 = ReplayMethod(
         "bandwidth (21 cm)', against 1,000 shuffles 'circularly shifting each "
         "column of the posterior probability matrix by a random amount'; p = "
         "(k + 1) / (n + 1) < 0.05 with k the shuffles scoring at least the "
-        "event (the paper: 'higher than the observed score').",
+        "event (the paper: 'higher than the observed score'). The paper "
+        "gives no formula and no Soula code is public, so the count is the "
+        "default; the co-author's code for Harvey et al. (2023) counts the "
+        "same way.",
         "The line is read as the least-squares line of each time bin's most "
         "likely position on time, as the same co-author's code does for "
         "Harvey et al. 2023 (nelpy's trajectory_score_array, which regresses "
@@ -5807,6 +6136,8 @@ CHANG_2025 = ReplayMethod(
     nulls=("column_cycle",),
     n_shuffles=1000,
     alpha=0.05,
+    p_count="k/n",
+    p_ties="exclude",
     alternative="two-sided",
     use_absolute=False,
     empty_time_bins="zero",
@@ -5828,8 +6159,14 @@ CHANG_2025 = ReplayMethod(
         "sequences) of the shuffled distributions (i.e., p < 0.025)': the "
         "signed r tested two-sided at alpha = 0.05 against column cycles "
         "(each time bin's posterior shifted along the track, as the code "
-        "does). The two-sided p-value here is at least 2 / (n + 1), so an "
-        "event at the edge of a percentile rule can differ.",
+        "does). p = k / n, as the code counts (pupil_project @ aef17a1, "
+        "replayHSEseq_decoding_CA1_slidingwin_linfittingR2.m lines 359-361: "
+        "sum(rvalues < srvalues) / length(srvalues), or > for a negative r; "
+        "line 370: pvalue_r < 0.025), here doubled for the two-sided test "
+        "(2 k / n < 0.05 is k / n < 0.025 in the smaller tail). Ties do not "
+        "count (p_ties='exclude'), as the code's strict < and > say.",
+        "With ties excluded, an event that every shuffle ties, one the "
+        "shuffle cannot change, has k = 0 and is always called replay.",
         "'If more than one trajectory type were significant, the trajectory "
         "with the lowest p-value was considered as the replayed trajectory': "
         "template_choice='smallest_p', not corrected for the two "
@@ -5937,6 +6274,8 @@ MABOUDI_2018 = ReplayMethod(
     nulls=("column_cycle",),
     n_shuffles=5000,
     alpha=0.01,
+    p_count="k/n",
+    p_comparison="<=",
     empty_time_bins="zero",
     criteria=(
         ReplayCriterion("n_active_cells", ">=", 4),
@@ -5948,8 +6287,9 @@ MABOUDI_2018 = ReplayMethod(
         "Mean posterior mass within 3 cm of the best of 35,000 random lines "
         "(Davidson et al. 2009, with lines drawn as in Kloosterman 2012), "
         "against 5000 shuffles circularly shifting each time bin's posterior "
-        "along the track; replay at the paper's 99% threshold, p = (k + 1) / "
-        "(n + 1) < 0.01 with k the shuffles scoring at least the event. The "
+        "along the track; replay at the paper's 99% threshold, p = k / n <= "
+        "0.01 with k the shuffles scoring at least the event, as the code "
+        "decides (below). The "
         "published scores came from nelpy's score_Davidson_final_bst_fast "
         "(nelpy 444d5243, archived with the paper; called with w = 3, "
         "n_samples = 35000 and n_shuffles = 5000 in the analysis notebooks, "
@@ -5988,9 +6328,17 @@ MABOUDI_2018 = ReplayMethod(
         "null_options={'column_cycle': {'exclude_zero_shift': True}} draws "
         "the code's 1 to n_bins - 1 independently.",
         "p-value: the code calls an event replay at a percentile of at least "
-        "99 with ties counted half (scipy percentileofscore, kind='mean'), "
-        "so #greater + #ties / 2 <= 50 of 5000; here ties count in full, "
-        "k <= 49.",
+        "99 with ties counted half (nelpy analysis/replay.py, "
+        "stats.percentileofscore(..., kind='mean'); "
+        "UncoveringTemporalStructureHippocampus Figure5.ipynb, threshold_bayes "
+        "= 99 and scores_bayes_percentile >= threshold_bayes), so #greater + "
+        "#ties / 2 <= 50 of 5000: p_count='k/n' with p_comparison='<=', k <= "
+        "50. Ties cannot count half here: they count in full (p_ties='count'), "
+        "the nearer rule that never calls replay an event the code rejects; "
+        "p_ties='exclude' would call replay events the code does not. The "
+        "paper's text ('the number of shuffled events with replay scores "
+        "higher than the raw data') reads as excluding ties; the code is "
+        "followed.",
         "To reproduce the code as run: dataclasses.replace(MABOUDI_2018, "
         "empty_time_bins='drop', score_options={'band': 3.5 * bin_size, "
         "'off_track': 'bin_median', 'n_lines': 35000}). Dropping the time "
@@ -6076,19 +6424,29 @@ DIBA_BUZSAKI_2007 = RankOrderMethod(
     alternative="two-sided",
     n_shuffles=500,
     alpha=0.1,
+    p_count="k/n",
+    p_comparison="<=",
     template_choice="most_active",
     notes=(
         "First spike of each cell against the place-field order; 500 "
-        "shuffles of neuron identity. An event is significant when its "
-        "correlation is more positive or more negative than 95% of the "
-        "shuffles: 5% in each tail, a two-sided p-value below 0.10.",
+        "shuffles of neuron identity. 'Events were considered significant "
+        "if they were more positively (forward) or negatively (reverse) "
+        "correlated to the place-field sequence than 95 percent of the "
+        "shuffled events' (Supplementary Methods): read as more correlated "
+        "than at least 475 of the 500, so at most 25 shuffles (5%) at least "
+        "as extreme in the event's tail, k / n <= 0.05, which is the doubled "
+        "two-sided p = 2 k / n <= 0.1 (p_count='k/n', p_comparison='<='). "
+        "'Than 95 percent' could also mean more than 475, which allows 24; "
+        "the paper does not say, and its code is not public. A shuffle as "
+        "correlated as the event is not exceeded by it, so ties count "
+        "against the event (p_ties='count').",
         "Templates are each trajectory's cells with a stable, single place "
         "field peaking at 5 Hz or more; the peak rule is applied, stability "
         "and single fields are left to the rate maps passed.",
         "Events were detected for each trajectory template; an event "
-        "detected on both was assigned to the one with more participating "
-        "cells, or else the stronger correlation: pass a mapping of both "
-        "templates' rate maps.",
+        "detected on both (a candidate on both, significant or not) was "
+        "assigned to the one with more participating cells, or else the "
+        "stronger correlation: pass a mapping of both templates' rate maps.",
         "Events are 300 ms windows, preceded by at least 60 ms of silence, "
         "in which at least 30% or 5 of a template's place cells fired, "
         "whichever was greater; the cell thresholds are applied, the "

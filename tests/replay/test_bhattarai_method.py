@@ -118,7 +118,7 @@ def test_a_sweep_has_a_p_value(track):
         spike_counts=counts,
         rng=0,
     )
-    assert 0.0 < result.p_value < 0.05
+    assert result.p_value == 0.0  # k / n: no shift fits as well
     assert result.n_shuffles_used == 1000
     assert result.is_replay
 

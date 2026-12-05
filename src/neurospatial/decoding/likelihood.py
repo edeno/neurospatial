@@ -37,13 +37,17 @@ from scipy import sparse
 from neurospatial._exceptions import InputError, _format_error
 from neurospatial.decoding._time_bins import validate_dt
 
+# Smallest normal double: it replaces zero and subnormal rates, so log(0) is
+# never taken; every normal rate is decoded as given.
+_MIN_RATE = float(np.finfo(np.float64).tiny)
+
 
 def log_poisson_likelihood(
     spike_counts: NDArray[np.int64],
     encoding_models: NDArray[np.float64],
     *,
     dt: float,
-    min_rate: float = 1e-10,
+    min_rate: float = _MIN_RATE,
 ) -> NDArray[np.float64]:
     """Compute the Poisson log-likelihood of spike counts at every bin.
 
@@ -67,9 +71,18 @@ def log_poisson_likelihood(
         rates below ``min_rate`` are raised to ``min_rate``.
     dt : float
         Time bin width in seconds.
-    min_rate : float, default=1e-10
-        Rate floor in Hz, so a zero rate gives a large finite penalty instead
-        of ``log(0)``.
+    min_rate : float, default=np.finfo(np.float64).tiny
+        Rate floor in Hz. The default, the smallest normal double (about
+        2.2e-308), is a numerical guard only: it replaces zero and subnormal
+        rates so ``log(0)`` is never taken, and every normal rate is decoded
+        as given. Float32 and float16 rates are floored at float32's
+        smallest normal number, about 1.2e-38, when that is larger
+        (float16 rates are decoded in float32). Each spike from a neuron
+        whose rate is zero in a bin then makes that bin about ``exp(-708)``
+        times (float32 rates: ``exp(-87)``) less likely than a bin where the
+        neuron fires at 1 Hz, which rules it out in practice. A larger floor
+        is a model of background firing and changes the decoded position
+        wherever rates fall below it.
 
     Returns
     -------
@@ -155,7 +168,8 @@ class _PoissonRates:
     Attributes
     ----------
     log_expected : NDArray[np.float64], shape (n_neurons, n_bins)
-        ``log(max(rate, min_rate) * dt)``.
+        ``log(max(rate, min_rate, finfo(dtype).tiny) * dt)``, computed in
+        ``dtype``: the rates' float dtype, or float32 for float16 rates.
     expected_total : NDArray[np.float64], shape (n_bins,)
         Expected spike count of the population in each bin.
     """
@@ -165,10 +179,20 @@ class _PoissonRates:
 
     @classmethod
     def from_rates(
-        cls, encoding_models: NDArray[np.float64], dt: float, *, min_rate: float = 1e-10
+        cls,
+        encoding_models: NDArray[np.float64],
+        dt: float,
+        *,
+        min_rate: float = _MIN_RATE,
     ) -> _PoissonRates:
         """Build from finite, non-negative ``(n_neurons, n_bins)`` rates in Hz."""
-        expected_counts = np.maximum(encoding_models, min_rate) * dt
+        # A float32 map would round the float64 floor to 0; floor it at
+        # float32's smallest normal number instead. Float16 rates are cast
+        # to float32 first: float16 cannot hold that floor either.
+        dtype = np.result_type(encoding_models, np.float32)
+        floor = max(min_rate, float(np.finfo(dtype).tiny))
+        rates = np.asarray(encoding_models, dtype=dtype)
+        expected_counts = np.maximum(rates, floor) * dt
         return cls(np.log(expected_counts), expected_counts.sum(axis=0))
 
     def log_likelihood(

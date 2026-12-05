@@ -333,7 +333,7 @@ class _CircularSequenceScorer(_Scorer):
                 "decoded on this environment, with one column per bin."
             )
             raise ValueError(msg)
-        self.posterior = _probability_rows(posterior, _OPERATION, sums="one")
+        self.posterior = _probability_rows(posterior, _OPERATION, allow_empty=False)
         self.times = _posterior_times(
             times, len(self.posterior), _OPERATION, why=_FIT_WHY, distinct=True
         )

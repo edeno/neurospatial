@@ -143,7 +143,7 @@ in different ways:
 |---|---|---|
 | `DAVIDSON_2009` | Line fit: posterior mass within 15 cm of the best line | Column-cycle, cell-identity and pseudo-event shuffles; every p below 0.01 |
 | `WU_2017` | Linear regression (R²) of the most likely position on time, in time bins with spikes | Time-bin permutation, p < 0.05; at least 4 active cells |
-| `TIROLE_2022` | Weighted correlation of position and time | Spike-train, place-field and position-bin circular shifts; every p below 0.05; at least 5 active cells |
+| `TIROLE_2022` | Weighted correlation of position and time | Spike-train, place-field and position-bin circular shifts; every p below 0.05; at least 5 time bins |
 | `SILVA_2015` | Weighted correlation | No shuffles: \|r\| > 0.6 and no decoded jump over 40% of the track |
 | `DIBA_BUZSAKI_2007` | Rank order of the cells' spikes vs. their place fields | Cell-order shuffle, p < 0.1; at least 5 active cells and 30% of the cells |
 
@@ -492,12 +492,12 @@ those α values, from the p-values already in the table, without running the
 shuffles again.
 
 Only methods that compare a p-value with α can be matched. `SILVA_2015` has
-no shuffles, so it is left out. A method whose tested segment or template
-depends on α cannot be matched from the table either: `WIDLOSKI_FOSTER_2025`
-reports the longest segment that is replay at its α, and a rank-order method
-with `template_choice` the most active template that is. The table holds
-only the reported one's p-value, so rerun these methods with
-`dataclasses.replace(method, alpha=...)` at each α.
+no shuffles, so it is left out. A method whose tested segment depends on α
+cannot be matched from the table either: `WIDLOSKI_FOSTER_2025` reports the
+longest segment that is replay at its α. The table holds only that segment's
+p-value, so rerun it with `dataclasses.replace(method, alpha=...)` at each α.
+`DIBA_BUZSAKI_2007` with several templates can be matched: it picks the
+template by active cells and |rho|, not by α.
 
 <!-- docs-test: run -->
 ```python

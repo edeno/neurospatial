@@ -292,18 +292,40 @@ class TestTrackPositions:
 
 
 class TestTemplateShare:
-    def test_scaled_rows_give_the_same_positions(self, track):
-        posterior = np.random.default_rng(1).dirichlet(np.ones(track.n_bins), size=5)
-        share = posterior * np.array([0.9, 0.2, 0.5, 1.0, 0.01])[:, None]
+    def test_positions_read_the_conditional_and_peaks_the_share(self, track):
+        """A joint decode measured with template= reads each part exactly.
+
+        The last time bin's template probability, exp(-800), underflows to 0
+        in the share; it keeps its position on the template.
+        """
+        rng = np.random.default_rng(1)
+        posterior = rng.dirichlet(np.ones(track.n_bins), size=5)
+        log_out = np.array(
+            [np.log(0.9), np.log(0.2), np.log(0.5), np.log(0.99), -800.0]
+        )
+        result = JointDecodingResult(
+            template_names=("outbound", "inbound"),
+            log_template_probability=np.column_stack(
+                [log_out, np.log1p(-np.exp(log_out))]
+            ),
+            conditional={
+                "outbound": DecodingResult(posterior=posterior, env=track),
+                "inbound": DecodingResult(
+                    posterior=rng.dirichlet(np.ones(track.n_bins), size=5), env=track
+                ),
+            },
+        )
+        share = np.asarray(result.joint("outbound"))
+        assert share[4].sum() == 0.0
         full = trajectory_metrics(track, posterior, _times(5))
-        part = trajectory_metrics(track, share, _times(5))
+        part = trajectory_metrics(track, result, _times(5), template="outbound")
         np.testing.assert_array_equal(part.map_bins, full.map_bins)
-        np.testing.assert_allclose(part.mean_positions, full.mean_positions)
-        np.testing.assert_allclose(part.spread, full.spread)
-        np.testing.assert_allclose(part.map_jumps, full.map_jumps)
-        np.testing.assert_allclose(part.mean_jumps, full.mean_jumps)
-        assert part.dispersion == pytest.approx(full.dispersion)
+        np.testing.assert_array_equal(part.mean_positions, full.mean_positions)
+        np.testing.assert_array_equal(part.spread, full.spread)
+        np.testing.assert_array_equal(part.map_jumps, full.map_jumps)
+        np.testing.assert_array_equal(part.mean_jumps, full.mean_jumps)
         for name in (
+            "dispersion",
             "map_range",
             "mean_range",
             "start_to_end_map_distance",
@@ -312,12 +334,30 @@ class TestTemplateShare:
             "max_map_jump",
             "max_mean_jump",
         ):
-            assert getattr(part, name) == pytest.approx(getattr(full, name)), name
-        # Peak mass is reported as given.
-        np.testing.assert_allclose(
+            assert getattr(part, name) == getattr(full, name), name
+        np.testing.assert_array_equal(
             part.peak_probability, share[np.arange(5), full.map_bins]
         )
-        np.testing.assert_allclose(part.max_posterior, share.max(axis=0))
+        np.testing.assert_array_equal(part.max_posterior, share.max(axis=0))
+
+    def test_a_joint_decode_needs_its_template(self, track):
+        uniform = np.full((3, track.n_bins), 1.0 / track.n_bins)
+        result = _joint(track, [uniform, uniform], [[0.5, 0.5]] * 3)
+        with pytest.raises(ValueError, match="needs template= one of"):
+            trajectory_metrics(track, result, _times(3))
+        with pytest.raises(ValueError, match="not a JointDecodingResult"):
+            trajectory_metrics(track, uniform, _times(3), template="outbound")
+        other = Environment.linear_track(
+            endpoints=[[0.0, 0.0], [50.0, 0.0]], bin_size=5.0, units="cm"
+        )
+        with pytest.raises(ValueError, match="env differs from the environment"):
+            trajectory_metrics(other, result, _times(3), template="outbound")
+
+    def test_a_bare_share_is_refused(self, track):
+        uniform = np.full((3, track.n_bins), 1.0 / track.n_bins)
+        result = _joint(track, [uniform, uniform], [[0.5, 0.5]] * 3)
+        with pytest.raises(ValueError, match="pass result itself with template=name"):
+            trajectory_metrics(track, result.joint("outbound"), _times(3))
 
     def test_mallory_coverage_on_a_joint_decode(self, track):
         x = track.bin_centers[:, 0]
@@ -335,7 +375,7 @@ class TestTemplateShare:
         # as a fraction of the map's bins.
         expected = np.mean(joint.max(axis=0) > 5 / (2 * track.n_bins))
         assert 0 < expected < 1
-        metrics = trajectory_metrics(track, joint, _times(5))
+        metrics = trajectory_metrics(track, result, _times(5), template="outbound")
         assert metrics.well_decoded_fraction(
             chance_bins=2 * track.n_bins
         ) == pytest.approx(expected)
@@ -495,7 +535,7 @@ class TestRefusals:
 
     def test_rows_that_are_not_probabilities(self, track):
         posterior = np.eye(track.n_bins)[:3] * 2
-        with pytest.raises(ValueError, match="sum to more than 1"):
+        with pytest.raises(ValueError, match="do not sum to 1"):
             trajectory_metrics(track, posterior, _times(3))
 
     def test_nan_rows(self, track):
@@ -543,11 +583,17 @@ class TestRefusals:
             trajectory_metrics(env, np.eye(env.n_bins)[:2], _times(2))
 
 
+def _log(probability):
+    """Log template probabilities; a probability of 0 is -inf."""
+    with np.errstate(divide="ignore"):
+        return np.log(np.asarray(probability, dtype=float))
+
+
 def _joint(env, conditional, template_probability, names=("outbound", "inbound")):
     """A JointDecodingResult from hand-made conditional posteriors."""
     return JointDecodingResult(
         template_names=names,
-        template_probability=np.asarray(template_probability, dtype=float),
+        log_template_probability=_log(template_probability),
         conditional={
             name: DecodingResult(posterior=posterior, env=env)
             for name, posterior in zip(names, conditional, strict=True)

@@ -177,10 +177,12 @@ class SessionEntry:
     citation : str
         The paper's citation, then the citation of the session's archive.
     members : tuple of Member
-        For a session read from members of a remote zip (``url``), the
-        members fetched, each by byte range; for a session of several files,
+        For a session read from members of a remote archive (``url``), the
+        members fetched: from a zip each by byte range, from a CRCNS
+        ``.tar.gz`` by reading the archive from its start until every
+        missing member is written; for a session of several files,
         those files; empty for one whole file. The session's ``sha256`` and
-        ``size_bytes`` are then the zip's, or for several files the SHA-256
+        ``size_bytes`` are then the archive's, or for several files the SHA-256
         of their checksums in order, one per line, and their total size.
     videos : tuple of VideoAsset
         The session's video files, fetched only on request; empty where the
@@ -188,6 +190,15 @@ class SessionEntry:
     lfp_files : tuple of LFPFile
         The files that hold the session's LFP, fetched only on request; empty
         where the archive has none. The loader builds ``rec.lfp`` from them.
+    stream_only : str
+        Why the session's file is read by byte range rather than downloaded
+        (the registry's ``archive.stream_only``), for files too large to keep;
+        empty for a file that is downloaded.
+    own_stated : Stated or None
+        The facts the checks compare this session with, where its row states
+        its own (a ``stated`` block whose entries replace the dataset's: a
+        session tracked by other means than the rest); None to use the
+        dataset's. :attr:`stated` gives whichever applies.
     """
 
     info: DatasetInfo
@@ -208,6 +219,13 @@ class SessionEntry:
     members: tuple[Member, ...] = ()
     videos: tuple[VideoAsset, ...] = ()
     lfp_files: tuple[LFPFile, ...] = ()
+    stream_only: str = ""
+    own_stated: Stated | None = None
+
+    @property
+    def stated(self) -> Stated:
+        """The facts the checks compare this session with: its row's, else the dataset's."""
+        return self.info.stated if self.own_stated is None else self.own_stated
 
     @property
     def download_url(self) -> str:
@@ -221,9 +239,16 @@ class SessionEntry:
 
     @property
     def download_bytes(self) -> int:
-        """The bytes a download of the session fetches: its members, or the file."""
+        """The bytes a download of the session fetches: its members, or the file.
+
+        Members of a CRCNS ``.tar.gz`` are read from the archive's start, so
+        fetching them reads up to the whole archive, ``size_bytes``
+        (:func:`~neurospatial.datasets._fetch.archive_bytes`).
+        """
+        from neurospatial.datasets._fetch import archive_bytes
+
         if self.members:
-            return sum(member.size_bytes for member in self.members)
+            return archive_bytes(self.url, self.size_bytes, self.members)
         return self.size_bytes
 
     def provenance(self, source: str | os.PathLike[str]) -> Provenance:
@@ -318,7 +343,14 @@ def _read(registry: dict[str, Any], name: str) -> tuple[SessionEntry, ...]:
             stated=_stated(registry["stated"], name),
         )
         entries = tuple(
-            _entry(info, row, registry["paper_citation"])
+            _entry(
+                info,
+                row,
+                registry["paper_citation"],
+                stream_only=str(archive.get("stream_only", "")),
+                stated=registry["stated"],
+                registry_name=name,
+            )
             for row in registry["sessions"]
         )
     except KeyError as exc:
@@ -388,13 +420,24 @@ def _archive_name(archive: dict[str, Any]) -> str:
     return str(archive["name"])
 
 
-def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
+def _entry(
+    info: DatasetInfo,
+    row: dict[str, Any],
+    paper: str,
+    *,
+    stream_only: str,
+    stated: dict[str, Any],
+    registry_name: str,
+) -> SessionEntry:
     """One session row, with its download location and checksums checked.
 
     A row from an archive other than the dataset's gives its own
-    ``license`` and ``data_citation``; a row read from zip members gives
-    ``members``, each with ``path``, ``sha256`` and ``size_bytes``, and a
-    member that is a file of its own also its ``url``. A row with
+    ``license`` and ``data_citation``; a row with its own ``stated`` block
+    replaces those entries of the dataset's ``stated``; a row read from
+    members of the archive at its ``url`` (a zip, read by byte range, or a
+    CRCNS ``.tar.gz``, read from its start) gives ``members``, each with
+    ``path``, ``sha256`` and ``size_bytes``, and a member that is a file of
+    its own also its ``url``. A row with
     an LFP gives ``lfp_files``, each an :class:`LFPFile`'s fields, located at
     the row's own ``url`` or ``asset_id`` unless it names another.
     """
@@ -453,6 +496,12 @@ def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
         members=members,
         videos=videos,
         lfp_files=lfp_files,
+        stream_only=stream_only,
+        own_stated=(
+            _stated({**stated, **row["stated"]}, registry_name)
+            if "stated" in row
+            else None
+        ),
     )
 
 

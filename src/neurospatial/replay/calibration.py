@@ -58,6 +58,7 @@ from neurospatial.replay._inputs import (
     _checked_intervals,
     _event_identity,
     _selected_units,
+    _Share,
 )
 from neurospatial.stats import _binomial_rate
 
@@ -124,7 +125,10 @@ def event_properties(
         Each event's spike counts, ``(n_time_bins, n_cells)``.
     template : str or None
         For joint decodes, the template whose share is measured; needed
-        when the templates are on separate tracks.
+        when the templates are on separate tracks. Positions and spread
+        are read from the posterior given the template, and peak
+        probabilities from the share, as :func:`trajectory_metrics` reads
+        them with ``template=``.
     dt : float or None
         Width of each decoding window, in seconds, for ``window_duration``.
 
@@ -197,7 +201,7 @@ def event_properties(
     """
     import pandas as pd
 
-    from neurospatial.replay.criteria import trajectory_metrics
+    from neurospatial.replay.criteria import _trajectory_metrics
 
     operation = "event_properties()"
     if len(events) == 0:
@@ -220,8 +224,13 @@ def event_properties(
             if spike_counts is None
             else _checked_counts(spike_counts[index], len(posterior), index, operation)
         )
-        metrics = trajectory_metrics(
-            event_env, posterior, np.asarray(times), spike_counts=counts
+        metrics, _ = _trajectory_metrics(
+            event_env,
+            posterior,
+            np.asarray(times),
+            spike_counts=counts,
+            metric=None,
+            operation=operation,
         )
         row: dict[str, Any] = {
             "event": index,
@@ -289,8 +298,8 @@ def _measured(
     template: str | None,
     index: int,
     operation: str,
-) -> tuple[Environment, NDArray[np.float64], Any]:
-    """The environment, posterior and times an event is measured on."""
+) -> tuple[Environment, NDArray[np.float64] | _Share, Any]:
+    """The environment, posterior (or template's share) and times an event is measured on."""
     from neurospatial.decoding import JointDecodingResult
     from neurospatial.replay.methods import _environment_mismatch
 
@@ -325,7 +334,7 @@ def _measured(
         chosen = env[template] if isinstance(env, Mapping) else env
         return (
             checked(chosen, event.conditional[template].env),
-            event.joint(template),
+            _Share.of(event, template),
             event.conditional[template].times,
         )
     envs = [event.conditional[name].env for name in names]
@@ -981,8 +990,7 @@ def matched_alpha(
         ``method``, ``is_replay``, ``p_value`` or a method's ``criteria[...]``
         columns, or repeats an (event, method) pair; if a method in the
         table is not in ``replay_methods``, does not test a p-value
-        against alpha, is a rank-order method that chose among several
-        templates, or is a method that chose among segments by their
+        against alpha, or is a method that chose among segments by their
         tested quantities; or if the table's verdicts do not follow from its
         p-values and criteria at the method's own alpha (it was made with
         other settings).
@@ -992,7 +1000,8 @@ def matched_alpha(
     UserWarning
         If no alpha holds the rate: more than ``target`` of the null events
         pass with p = 0, as the t-distribution test gives when the
-        correlation is 1 (alpha is then NaN). If the matched alpha is at
+        correlation is 1 and ``p_count="k/n"`` when no shuffle is as extreme
+        (alpha is then NaN). If the matched alpha is at
         the smallest p-value the shuffles can give, so real events cannot
         reach it either: run more shuffles. If there are too few null
         events for ``target`` to allow any to pass.
@@ -1014,7 +1023,7 @@ def matched_alpha(
     significant at p <= alpha. Here each event gets one verdict across
     templates, so on two-track data this rate can be up to about twice
     theirs; alpha is exact, the rate never exceeds ``target``, and, as in
-    each method, p < alpha (p <= alpha for a template-matching method with
+    each method, p < alpha (p <= alpha for a method with
     ``p_comparison="<="``, whose matched alpha then lies just below the
     first null p-value it excludes).
 
@@ -1030,13 +1039,13 @@ def matched_alpha(
 
     Methods without a shuffle test, arm methods and the pooled-SSI test
     have no p-value to threshold; leave them out of the table. A
-    rank-order method with ``template_choice`` picks the most active
-    template among those that are replay at its alpha, and a
     :class:`ReplayMethod` with ``tested_quantities`` and a segmentation
     with ``choose="any"`` (``WIDLOSKI_FOSTER_2025``) reports the longest
-    segment that is replay at its alpha, so their rows change with alpha
+    segment that is replay at its alpha, so its rows change with alpha
     and the table's one p-value cannot give the verdict at another; rerun
-    them at each alpha instead.
+    it at each alpha instead. A rank-order method with ``template_choice``
+    picks its template by active cells and ``|rho|``, not by alpha, so its
+    rows can be rethresholded.
 
     Examples
     --------
@@ -1090,8 +1099,10 @@ def matched_alpha(
             problem = (
                 f"{int(np.sum(p_values == 0))} of {n_events} null events pass "
                 "with p = 0 (the t-distribution test gives p = 0 when the "
-                f"correlation is 1), more than {target:g}, so no alpha holds "
-                "the rate; require more active cells or use the cell_order test"
+                "correlation is 1, and p_count='k/n' when no shuffle is as "
+                f"extreme as the event), more than {target:g}, so no alpha "
+                "holds the rate; require more active cells, use the cell_order "
+                "test, or run more shuffles"
             )
         elif alpha <= method._smallest_p_value * (1 + 1e-9):
             problem = (
@@ -1134,7 +1145,8 @@ def apply_alpha(
     """A comparison table's verdicts at other alphas, such as matched ones.
 
     Each event is called replay at the new alpha when it passes the
-    method's criteria and its p-value is below the alpha. The p-values and
+    method's criteria and its p-value is below the alpha (or at most it, for
+    a method with ``p_comparison="<="``). The p-values and
     criteria come from the table, so the shuffles are not run again; this
     gives the verdicts :func:`~neurospatial.replay.compare_replay_methods`
     would give with ``dataclasses.replace(method, alpha=...)`` and the
@@ -1270,31 +1282,17 @@ def _alpha_methods(
         )
         raise ValueError(msg)
     tested: dict[str, _TestedMethod] = {}
-    untested, choosing, segment_choosing = [], [], []
+    untested, segment_choosing = [], []
     for name in names:
         method = by_name[name]
-        refusal = _table_alpha_refusal(data, method)
-        if refusal == "template_choice":
-            choosing.append(name)
-        elif refusal == "segment_choice":
+        refusal = method._alpha_refusal
+        if refusal == "segment_choice":
             segment_choosing.append(name)
         elif refusal == "no_test":
             untested.append(name)
         else:
             # Arm methods, the only ones without an alpha test, refuse.
             tested[name] = cast("_TestedMethod", method)
-    if choosing:
-        raise ValueError(
-            _format_error(
-                f"{operation}: methods {choosing} chose among several templates.",
-                why="they pick the most active template among those that are "
-                "replay at their alpha, so the tested template and its p-value "
-                "change with alpha",
-                fix="rerun compare_replay_methods with dataclasses.replace("
-                "method, alpha=...) at each alpha, or pass one template's rate "
-                "maps",
-            )
-        )
     if segment_choosing:
         raise ValueError(
             _format_error(
@@ -1319,24 +1317,6 @@ def _alpha_methods(
     return tested
 
 
-def _table_alpha_refusal(
-    data: pd.DataFrame,
-    method: _AnyReplayMethod,
-) -> Literal["template_choice", "segment_choice", "no_test"] | None:
-    """Why ``method``'s verdicts in ``data`` cannot be redone at another alpha.
-
-    A rank-order method with ``template_choice`` refuses only when its rows
-    name the template it chose.
-    """
-    from neurospatial.replay.methods import RankOrderMethod
-
-    if isinstance(method, RankOrderMethod) and method.template_choice:
-        rows = data["method"] == method.name
-        if "template" in data and data.loc[rows, "template"].notna().any():
-            return "template_choice"
-    return method._alpha_refusal
-
-
 def _verdicts(
     frame: pd.DataFrame,
     method: _TestedMethod,
@@ -1345,8 +1325,8 @@ def _verdicts(
 ) -> NDArray[np.bool_]:
     """Rows scored without error that pass the criteria with p < alpha.
 
-    A template-matching method compares the p-value as its verdicts do
-    (``<`` or ``<=``, equal within round-off).
+    The p-value is compared as the method's verdicts compare it (``<``, or
+    ``<=`` for a method with ``p_comparison="<="``, equal within round-off).
     """
     columns = [f"criteria[{criterion.label}]" for criterion in method.criteria]
     absent = [column for column in columns if column not in frame]

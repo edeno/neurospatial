@@ -73,7 +73,10 @@ def load(
     stream : bool, default False
         Read a DANDI file by HTTP byte range instead of downloading it,
         after checking that the archive still publishes the pinned SHA-256.
-        For files too large to keep; nothing is cached.
+        For files too large to keep; nothing is cached. A session whose
+        registry marks it stream-only, its file too large to download (for
+        example each ``shin_2019`` session), is streamed whatever this says,
+        unless its file is already in the cache.
     accept_failed_checks : tuple of str, default ()
         Refusing checks (``"clock"``, ``"units"``) to load through. Each
         accepted failure is kept in ``rec.failed_checks`` and printed first
@@ -121,10 +124,15 @@ def load(
     module = import_module(f"neurospatial.datasets.{dataset}")
     for name in module.REQUIRES:
         _require(name, dataset)
-    source = _stream_url(entry) if stream else fetch_session(entry, cache=cache)
+    from neurospatial.datasets._fetch import cache_root
+
+    streamed = stream or (
+        bool(entry.stream_only) and not _cached(cache_root(cache), entry)
+    )
+    source = _stream_url(entry) if streamed else fetch_session(entry, cache=cache)
     rec: Recording = module.load_session(entry, source)
     return run_checks(
-        rec, stated=entry.info.stated, accept_failed_checks=accept_failed_checks
+        rec, stated=entry.stated, accept_failed_checks=accept_failed_checks
     )
 
 
@@ -178,7 +186,10 @@ def fetch_all(dataset: str, *, cache: Path | None = None) -> list[Path]:
     ``neurospatial.datasets``), and nothing is downloaded when the cache's disk has less free
     space than the sessions not yet cached. Cached files are verified
     against their pinned SHA-256, not downloaded again. A session read from
-    zip members downloads those members only.
+    zip members downloads those members only (from a CRCNS ``.tar.gz``, the
+    archive is read from its start until they are written). A dataset with
+    a stream-only session not yet cached is refused: :func:`load` reads
+    such a session by byte range instead.
 
     Parameters
     ----------
@@ -196,7 +207,8 @@ def fetch_all(dataset: str, *, cache: Path | None = None) -> list[Path]:
     Raises
     ------
     InputError
-        If the dataset is unknown.
+        If the dataset is unknown, or a session not yet cached is
+        stream-only (its registry says its file is too large to download).
     OSError
         If the cache's disk has less free space than the download needs.
     ValueError
@@ -207,6 +219,20 @@ def fetch_all(dataset: str, *, cache: Path | None = None) -> list[Path]:
     entries = sessions(dataset)
     root = cache_root(cache)
     missing = [e for e in entries if not _cached(root, e)]
+    if too_large := [e for e in missing if e.stream_only]:
+        names = [entry.session for entry in too_large]
+        shown = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+        raise InputError(
+            _format_error(
+                f"fetch_all({dataset!r}) cannot download {len(names)} of its "
+                f"sessions ({shown}): {too_large[0].stream_only}.",
+                why=f"their files total {_size(sum(e.size_bytes for e in too_large))}; "
+                "the registry marks them stream-only, read by byte range and "
+                "never downloaded.",
+                fix=f"load({dataset!r}, session) reads each one by byte range, "
+                "with nothing to download first.",
+            )
+        )
     total = sum(entry.download_bytes for entry in entries)
     needed = sum(entry.download_bytes for entry in missing)
     sizes = (
@@ -248,7 +274,8 @@ def fetch_session(entry: SessionEntry, *, cache: Path | None = None) -> Path:
     """The session's verified file in the cache, downloaded once.
 
     Files are cached as ``<cache>/<dataset>/<file name>``. A session read
-    from zip members has each member extracted by byte range into
+    from zip members has each member extracted (by byte range from a zip;
+    from a CRCNS ``.tar.gz``, by reading the archive from its start) into
     ``<cache>/<dataset>/<session>/<member name>``, verified against its own
     SHA-256, and that directory, holding only the session's members, is
     returned; a session of several files is cached there the same way. A
@@ -256,13 +283,13 @@ def fetch_session(entry: SessionEntry, *, cache: Path | None = None) -> Path:
     :class:`DownloadWarning` giving its size, URL and cache directory,
     attributed to the caller of :func:`load` or :func:`fetch_all`.
     """
-    from neurospatial.datasets._fetch import cache_root, fetch, fetch_zip_member
+    from neurospatial.datasets._fetch import cache_root, fetch, fetch_members
 
     root = cache_root(cache)
     if not _cached(root, entry):
         warnings.warn(
             f"Downloading {entry.info.dataset} session {entry.session}: "
-            f"{_size(entry.download_bytes)} from "
+            f"{_size(_missing_bytes(root, entry))} from "
             f"{entry.url if entry.members else entry.download_url} into "
             f"{root / entry.info.dataset}",
             DownloadWarning,
@@ -271,14 +298,14 @@ def fetch_session(entry: SessionEntry, *, cache: Path | None = None) -> Path:
     if entry.members:
         assert entry.url is not None  # checked when the registry is read
         subdir = f"{entry.info.dataset}/{entry.session}"
+        archived = fetch_members(
+            entry.url,
+            {m.path: m.sha256 for m in entry.members if m.url is None},
+            subdir=subdir,
+            cache=cache,
+        )
         paths = [
-            fetch_zip_member(
-                entry.url,
-                member.path,
-                sha256=member.sha256,
-                subdir=subdir,
-                cache=cache,
-            )
+            archived[member.path]
             if member.url is None
             else fetch(
                 member.url,
@@ -297,6 +324,21 @@ def fetch_session(entry: SessionEntry, *, cache: Path | None = None) -> Path:
         subdir=entry.info.dataset,
         cache=cache,
     )
+
+
+def _missing_bytes(root: Path, entry: SessionEntry) -> int:
+    """The bytes fetching the session's files not yet in the cache downloads.
+
+    Members already cached cost nothing; a missing member of a CRCNS
+    ``.tar.gz`` counts the whole archive (``_fetch.archive_bytes``).
+    """
+    from neurospatial.datasets._fetch import archive_bytes
+
+    if not entry.members:
+        return entry.size_bytes
+    folder = root / entry.info.dataset / entry.session
+    missing = [m for m in entry.members if not (folder / Path(m.path).name).exists()]
+    return archive_bytes(entry.url, entry.size_bytes, missing)
 
 
 def _stream_url(entry: SessionEntry) -> str:

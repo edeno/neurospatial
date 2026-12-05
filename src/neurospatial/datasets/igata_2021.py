@@ -80,7 +80,7 @@ from numpy.typing import NDArray
 
 from neurospatial.datasets._catalog import SessionEntry
 from neurospatial.datasets._lfp import LFPFile, LFPSource
-from neurospatial.datasets._pickled import SpikeUnpickler, pickle_imports
+from neurospatial.datasets._pickled import Sealed, SpikeUnpickler, pickle_imports
 from neurospatial.datasets._recording import Conversion, Recording
 
 __all__ = [
@@ -239,7 +239,7 @@ CANDIDATE_BASELINE: dict[str, Any] = {
             "judged": 6,
             "null_judged": ((4, 1922), (4, 1896), (3, 1904)),
             "survivors_judged": 0,
-            "survivors_with_segment": 214,
+            "survivors_with_segment": 213,
             "first_100_real": (1, 56),
             "first_100_null_0": (0, 37),
         },
@@ -430,8 +430,8 @@ class _Python2SpikeUnpickler(SpikeUnpickler):
 
     ALLOWED = {  # noqa: RUF012
         **SpikeUnpickler.ALLOWED,
-        ("_codecs", "encode"): _latin1,
-        ("__builtin__", "bytes"): _bytes,
+        ("_codecs", "encode"): Sealed(_latin1),
+        ("__builtin__", "bytes"): Sealed(_bytes),
     }
 
 

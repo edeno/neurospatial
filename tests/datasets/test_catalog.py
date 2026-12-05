@@ -184,6 +184,41 @@ def test_lfp_files_are_read_at_the_sessions_own_location():
     assert second.channels == ()
 
 
+def test_a_row_can_state_its_own_facts():
+    """A row's ``stated`` entries replace the dataset's for that session only."""
+    registry = _registry("forli_2025")
+    own = {"value": 60.0, "basis": "inferred", "source": "tracked by other means"}
+    registry["sessions"][0]["stated"] = {"sampling_rate": own}
+    first, *rest = _read(registry, "forli_2025.json")
+    assert first.stated.sampling_rate == 60.0
+    assert first.stated.sampling_rate_basis == "inferred"
+    assert first.stated.position_span == first.info.stated.position_span
+    assert first.info.stated.sampling_rate != 60.0
+    assert all(entry.stated is entry.info.stated for entry in rest)
+
+
+def test_members_of_a_crcns_archive_download_the_archive():
+    """Reaching members of a .tar.gz reads the archive from its start: its size counts."""
+    from neurospatial.datasets._fetch import crcns_url
+
+    registry = _registry("forli_2025")
+    row = registry["sessions"][0]
+    row.pop("asset_id", None)
+    row["url"] = crcns_url("hc-3/top/s.tar.gz")
+    row["size_bytes"] = 1000
+    row["members"] = [
+        {"path": "top/s/s.res.1", "sha256": "a" * 64, "size_bytes": 10},
+        {
+            "path": "t.zip",
+            "sha256": "b" * 64,
+            "size_bytes": 7,
+            "url": "https://x/t.zip",
+        },
+    ]
+    entry = _read(registry, "forli_2025.json")[0]
+    assert entry.download_bytes == 1000 + 7
+
+
 def _builder():
     path = ROOT / "scripts" / "build_dataset_registry.py"
     spec = importlib.util.spec_from_file_location("build_dataset_registry", path)
@@ -428,3 +463,142 @@ def test_builder_lists_a_sibling_file_as_lfp_and_leaves_out_sessions_not_offered
         }
     ]
     assert "lfp_files" not in rows["sub-3_ses-3"]
+
+
+def test_zip_builder_hashes_new_members_and_keeps_hand_fields(capsys):
+    """Members listed at their size keep their hash; a changed one resets the check."""
+    builder = _builder()
+    zipped = {
+        "url": "https://example.org/a.zip",
+        "file_name": "a.zip",
+        "sha256": "e" * 64,
+        "size_bytes": 99,
+    }
+    checked = {"verified": True, "n_units": 3, "verification": "Checked by hand."}
+    written = {
+        "dataset": "x_2016",
+        "archive": {"name": "Zenodo 1", "zip": zipped},
+        "sessions": [
+            {
+                "session": "R1-day",
+                "default": True,
+                **checked,
+                "members": [
+                    {"path": "r1/day/t.1", "sha256": "a" * 64, "size_bytes": 10},
+                    {"path": "r1/day/t.pos", "sha256": "b" * 64, "size_bytes": 5},
+                ],
+                "lfp_files": [],
+            }
+        ],
+    }
+    sizes = {"r1/day/t.1": 10, "r1/day/t.pos": 5, "r1/day/t.egf": 7, "README.txt": 1}
+    hashes = {
+        "r1/day/t.1": "f" * 64,
+        "r1/day/t.pos": "b" * 64,
+        "r1/day/t.egf": "c" * 64,
+    }
+
+    def members(names):
+        assert names == sorted(sizes)
+        return {"R1-day": (["r1/day/t.1", "r1/day/t.pos"], ["r1/day/t.egf"])}
+
+    asked = []
+
+    def sha256_of(name):
+        asked.append(name)
+        return hashes[name]
+
+    (row,) = builder.build_zip(written, sizes, members, sha256_of)["sessions"]
+    assert asked == ["r1/day/t.egf"]
+    assert row["members"] == [
+        {"path": "r1/day/t.1", "sha256": "a" * 64, "size_bytes": 10},
+        {"path": "r1/day/t.pos", "sha256": "b" * 64, "size_bytes": 5},
+    ]
+    assert row["lfp_files"] == [
+        {
+            "path": "R1-day/t.egf",
+            "sha256": "c" * 64,
+            "size_bytes": 7,
+            "member": "r1/day/t.egf",
+        }
+    ]
+    assert (row["url"], row["sha256"], row["file_name"]) == (
+        zipped["url"],
+        zipped["sha256"],
+        "a.zip",
+    )
+    # A member listed at its size keeps its hash, so the check by hand stays.
+    assert {key: row[key] for key in checked} == checked
+    assert "reset" not in capsys.readouterr().out
+    sizes["r1/day/t.1"] = 11
+    asked.clear()
+    (changed,) = builder.build_zip(written, sizes, members, sha256_of)["sessions"]
+    assert "r1/day/t.1" in asked
+    assert changed["members"][0]["sha256"] == "f" * 64
+    assert (changed["verified"], changed["n_units"], changed["default"]) == (
+        False,
+        None,
+        True,
+    )
+    assert "R1-day: reset to unverified" in capsys.readouterr().out
+
+
+def _zenodo_record(names: dict[str, bytes]) -> dict:
+    import hashlib
+
+    return {
+        "doi": "10.5061/dryad.x",
+        "files": [
+            {
+                "key": name,
+                "size": len(data),
+                "checksum": "md5:"
+                + hashlib.md5(data, usedforsecurity=False).hexdigest(),
+                "links": {
+                    "self": f"https://zenodo.org/api/records/1/files/{name}/content"
+                },
+            }
+            for name, data in names.items()
+        ],
+    }
+
+
+def test_zenodo_builder_hashes_cached_files_checked_against_the_records_md5(tmp_path):
+    import hashlib
+
+    builder = _builder()
+    data = {"a.mat": b"spikes", "b.mat": b"position", "c.mat": b"lfp"}
+    (tmp_path / "ds" / "s1").mkdir(parents=True)
+    (tmp_path / "ds" / "a.mat").write_bytes(data["a.mat"])
+    (tmp_path / "ds" / "s1" / "b.mat").write_bytes(data["b.mat"])
+    (tmp_path / "ds" / "c.mat").write_bytes(data["c.mat"])
+    registry = {
+        "dataset": "ds",
+        "archive": {"zenodo": "1"},
+        "sessions": [
+            {
+                "session": "s1",
+                "verified": True,
+                "members": [{"path": "a.mat"}, {"path": "b.mat"}],
+                "lfp_files": [{"path": "c.mat", "channels": ["x"]}],
+            }
+        ],
+    }
+    get = _api({"https://zenodo.org/api/records/1": _zenodo_record(data)})
+    built = builder.build_zenodo(registry, tmp_path, get)
+    row = built["sessions"][0]
+    sha = {name: hashlib.sha256(value).hexdigest() for name, value in data.items()}
+    assert [m["sha256"] for m in row["members"]] == [sha["a.mat"], sha["b.mat"]]
+    assert (
+        row["sha256"]
+        == hashlib.sha256(f"{sha['a.mat']}\n{sha['b.mat']}".encode()).hexdigest()
+    )
+    assert row["size_bytes"] == len(data["a.mat"]) + len(data["b.mat"])
+    assert row["lfp_files"][0]["channels"] == ["x"]
+    assert row["lfp_files"][0]["sha256"] == sha["c.mat"]
+    assert row["verified"] is True
+    assert built["archive"]["url"] == "https://doi.org/10.5061/dryad.x"
+
+    (tmp_path / "ds" / "a.mat").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="the record states"):
+        builder.build_zenodo(registry, tmp_path, get)

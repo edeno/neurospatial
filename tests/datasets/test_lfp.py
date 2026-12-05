@@ -288,6 +288,72 @@ def test_streaming_hands_the_reader_the_checked_url(tmp_path, monkeypatch):
     assert seen == ["https://stream/x/abab"]
 
 
+def _stream_only_source(tmp_path, monkeypatch):
+    """Channel ``a`` in a downloaded file, ``big`` in a stream-only DANDI file.
+
+    Returns the source and the sources its reader was handed; the stream URL
+    is faked, and a download of the stream-only file, not merely a check of
+    its cached copy, fails the test.
+    """
+    from neurospatial.datasets import _fetch
+
+    monkeypatch.setattr(
+        _fetch,
+        "dandi_stream_url",
+        lambda asset_id, *, sha256: f"https://stream/{asset_id}",
+    )
+    downloading = _fetch.fetch
+
+    def fetch(url, name, **kwargs):
+        cached = _fetch.cache_root(kwargs["cache"]) / kwargs["subdir"] / name
+        if name == "big.nwb" and not cached.exists():
+            pytest.fail("a stream-only file was downloaded")
+        return downloading(url, name, **kwargs)
+
+    monkeypatch.setattr(_fetch, "fetch", fetch)
+    seen: list = []
+
+    def reader(sources, channels):
+        seen.extend(sources)
+        return np.zeros((9, len(channels))), np.arange(9) / RATE
+
+    small = _source(tmp_path).files[0]
+    big = LFPFile(
+        path="s1/big.nwb",
+        sha256=_digest(b"big"),
+        size_bytes=40_000_000_000,
+        asset_id="x",
+        channels=("big",),
+        stream_only="each file is 40 GB",
+    )
+    source = _source(
+        tmp_path,
+        files=(big, small),
+        channels={"big": "tetrode 9", "a": "tetrode 1"},
+        ripple_channels=(),
+        reader=reader,
+        cache=tmp_path / "cache",
+    )
+    return source, seen
+
+
+def test_a_stream_only_file_is_streamed_without_stream(tmp_path, monkeypatch):
+    """fetch() never downloads a stream-only file; other files are downloaded."""
+    source, seen = _stream_only_source(tmp_path, monkeypatch)
+    with pytest.warns(DownloadWarning, match=r"demo LFP: 39 B in 1 file\(s\)"):
+        source.fetch(["big", "a"])
+    assert seen == ["https://stream/x", tmp_path / "cache" / "demo" / "s1" / "a.txt"]
+
+
+def test_a_stream_only_file_in_the_cache_is_read_from_it(tmp_path, monkeypatch):
+    source, seen = _stream_only_source(tmp_path, monkeypatch)
+    cached = tmp_path / "cache" / "demo" / "s1" / "big.nwb"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"big")
+    source.fetch(["big"])
+    assert seen == [cached]
+
+
 @pytest.mark.parametrize(
     ("changes", "pattern"),
     [
@@ -324,6 +390,10 @@ def test_every_file_names_its_channels_or_none_does(tmp_path):
         ({"url": "u", "member": "z/other.mat"}, "cached under its own name"),
         ({"url": "u", "sha256": "xyz"}, "not 64 hexadecimal"),
         ({"url": "u", "size_bytes": -1}, "negative"),
+        (
+            {"url": "u", "stream_only": "too large"},
+            "stream-only file needs an asset_id",
+        ),
     ],
 )
 def test_inconsistent_files_are_refused(fields, pattern):

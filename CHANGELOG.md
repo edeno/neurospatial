@@ -2,6 +2,518 @@
 
 ## [Unreleased]
 
+### Decoding: rate maps are decoded as given
+
+- `decode_position`, `BayesianDecoder`, the replay nulls and
+  `log_poisson_likelihood` no longer raise rates below 1e-10 Hz to 1e-10 Hz.
+  The floor is now the smallest normal number of the rates' dtype (about
+  2.2e-308 Hz for float64, 1.2e-38 Hz for float32), so it only keeps a zero
+  rate from taking `log(0)`. The old floor gave every bin below 1e-10 Hz the
+  same rate, which threw away the tails of smoothed fields, where rates still
+  rank positions by distance from the field. On Carey et al.'s (2019) tuning
+  curves, 35% to 39% of cell-bin rates were below it, and it moved the decoded
+  position (MAP bin) in 5.3% of decoded time bins on R050-2014-03-29 (5.5% left,
+  5.1% right; `scripts/reproductions/carey_2019/against_authors.py rows`).
+  A spike from a neuron whose rate is zero in a bin still rules that bin out
+  in practice. Decoded positions change wherever rate maps go below 1e-10 Hz.
+  `min_rate=1e-10` restores the old floor in `log_poisson_likelihood`.
+- Float16 rate maps are decoded in float32 and floored at float32's smallest
+  normal number. Before, the floor was rounded to 0 in float16, so a zero
+  rate still took `log(0)`.
+
+### Replay: a method counts shuffles as its paper did
+
+- `ReplayMethod` and `RankOrderMethod` take `p_count`, `p_ties` and
+  `p_comparison`. `p_count="k/n"` makes each null's p-value the share of
+  shuffles at least as extreme as the event, as many papers and their code
+  computed it; the default, `"(k+1)/(n+1)"`, counts the event as one draw from
+  the null, as before. `p_ties="exclude"` counts only shuffles strictly more
+  extreme than the event, as papers that count the shuffles "greater than" the
+  event do (a score within round-off of the event's is a tie, and `n` still
+  counts it); the default, `"count"`, counts ties against the event, as before.
+  `p_comparison="<="` keeps an event whose p-value equals `alpha`; the default
+  is `"<"`, as before. Verdicts, `apply_alpha`, `matched_alpha` and
+  `compare_replay_methods` follow the method's rule.
+- Presets whose paper or code states the rule now use it, with the quote or
+  file and line in their notes:
+  - `p_count="k/n"`, `p_ties="exclude"`: `KARLSSON_FRANK_2009` (and
+    `JADHAV_2016`, `TANG_2017`, `SHIN_2019`), `WU_2017`,
+    `WIKENHEISER_REDISH_2013`, `BHATTARAI_2020`, `CHANG_2025`.
+  - `p_count="k/n"`, ties counted: `TIROLE_2022`, `IGATA_2021`, `LIU_2023`,
+    `OLAFSDOTTIR_2017` (and `OLAFSDOTTIR_2016`; the papers do not state ties).
+  - `p_count="k/n"`, `p_comparison="<="`, ties counted: `DIBA_BUZSAKI_2007`;
+    `MABOUDI_2018`, whose code counts ties half, which cannot be expressed, so
+    ties count in full, the nearer rule that never calls replay an event the
+    code rejects.
+  - `p_ties="exclude"`, `p_comparison="<="`: `WIDLOSKI_FOSTER_2025`.
+
+  Their p-values change, mostly from 1 / (n + 1) to 0 for an event no shuffle
+  reaches. Verdicts change where alpha × n is not a whole number, where the
+  paper keeps an event at alpha, or where shuffles tie the event:
+  `OLAFSDOTTIR_2017` (100 shuffles at 0.025) now allows 2 shuffles as high, not
+  1; `DIBA_BUZSAKI_2007` allows 25 of 500 in the event's tail, not 24;
+  `MABOUDI_2018` allows 50 of 5,000, not 49; and under `p_ties="exclude"` a
+  shuffle that ties the event no longer counts against it, such as a time-bin
+  permutation that reverses a short straight line. Where the sources do not
+  settle the rule (a percentile without its definition, or no formula), the
+  notes say so and the preset keeps the defaults.
+- `bhattarai_2020`: with ties excluded, the 534 bursts without the SWR
+  requirement give 148 replays, not 147 (27.7%, against the permuted-cell
+  null's 95th percentile of 19.9%, now pinned; the 20.1% recorded before is not
+  what the test computes, under either count). The attempt (11 of 37, 27.3%)
+  and `igata_2021`'s pinned counts do not move. The all-sets and planted-event
+  numbers were measured with ties counted and are not re-run.
+
+### Replay: one template of a joint decode is read from the joint decode itself
+
+- `JointDecodingResult` stores `log_template_probability`, the log
+  probability of each template in each time bin, as `decode_jointly` computes
+  it; `template_probability` is its exponential. A template's share,
+  `result.joint(name)`, underflows to exactly 0 in time bins where another
+  template explains the spikes far better (with the new rate floor, one or two
+  spikes of a cell whose rate is 0 on a template do this). The conditional
+  posterior and the log probability keep both parts exact.
+- `trajectory_metrics` and `replay_segments` gain `template=` and take the joint
+  decode with it, as `replay_significance`, `detect_replay` and
+  `event_properties` already did.
+  Positions, jumps, spread and segments are read from the posterior given the
+  template; peak probabilities, `well_decoded_fraction()` and
+  `min_peak_probability` from the template's share. Segmentation treats a time
+  bin where the template's probability is 0 in float64 as having no position
+  on that template: it breaks segments as `valid_time_bins=False` does, for
+  every segmenting preset and for the event's shuffles alike. A time bin whose
+  probability is small but positive keeps its position, and its small peak
+  probability fails any peak threshold (`IGATA_2021`, `MALLORY_2025`).
+- Scores that need rows summing to 1 read the posterior given the template, in
+  the event and in every shuffle. The weighted correlation with
+  `row_normalization="none"` (`TIROLE_2022`) weighs each time bin by the
+  template's probability, as the share does, scaled so that the most probable
+  time bin has probability 1: the correlation does not change, and a share that
+  underflows to 0 in every time bin still has weights. Such an event or shuffle
+  now has a weighted correlation; before, it had none (no verdict, or a shuffle
+  left out of the null). Re-judging `tirole_2022`'s 3,074 RUN candidates (9
+  sessions) changed one score of 21,006 (track, event, part) entries (NaN to
+  -0.0005, so one more p-value), and four other p-values by up to 0.011 (shuffles
+  now kept, and the same seeded stream drawn differently after them); no verdict
+  changed, so every pinned agreement stands. `tests/data/tirole_2022/ours.npz`
+  holds the re-judged tables. The segment-detection test of `IGATA_2021` reads its
+  shuffles decoded again as shares, as it reads the event.
+- A tested trajectory quantity (`tested_quantities`) on a template of a joint
+  decode reads the template's share as its criterion and `trajectory_metrics`
+  do, in the event and in its shuffles. `mean_peak_probability` was read from
+  the posterior given the template, so its tested value could differ from the
+  same quantity as a criterion; the other testable quantities read positions
+  and were already the same. No preset tests `mean_peak_probability`.
+- `replay_significance` with one environment per template checks the joint
+  decode's `template=` first, so a missing or misspelled template is refused
+  with the decode's template names instead of a bare `KeyError`, and a joint
+  decode without `template=` is no longer told it needs a joint decode. A
+  mapping of environments with no environment for the template is refused with
+  the environments it has.
+- `replay_significance`'s observed score no longer depends on which nulls run:
+  it is always read from the joint decode, and decoding again must reproduce it.
+- A bare share is refused: `trajectory_metrics`, `replay_segments`,
+  `replay_significance` and `detect_replay` refuse a posterior row whose mass
+  does not sum to 1, and `template=` with a posterior that is not a joint
+  decode, and say to pass the joint decode with `template=`.
+  `weighted_correlation` itself still takes rows that sum to less than 1.
+- `detect_rank_order_replay` with several templates runs the cell-order
+  shuffle test only on the template it chooses (by criteria, active cells and
+  |rho|, none of which need a p-value). The result is unchanged, bit for bit;
+  with three templates it took about two thirds of the time.
+- The notes of `TIROLE_2022`, `PFEIFFER_FOSTER_2013`, `PFEIFFER_FOSTER_2015`,
+  `OLAFSDOTTIR_2016` and `SHIN_2019` keep the method differences and name the
+  dataset whose worked result and docs page give the measured agreement.
+
+### Replay and datasets: Ólafsdóttir et al. as their code ran it
+
+- `detect_trajectory_radon` (and its `score_options` in a `ReplayMethod`)
+  takes `off_track="zero"`, nothing where a line leaves the track;
+  `min_on_track`, the smallest share of the time bins a line must lie on the
+  track to be searched; and `zero_rows="zero"`, time bins without spikes
+  scored 0 and kept in the mean. These are the choices of Ólafsdóttir et al.'s
+  (2016) Supplementary Software, `lineTraj_decode.m`.
+- `OLAFSDOTTIR_2016` now runs that code's line search: speeds from 1 m/s
+  (the Methods say 2), zeros beyond the track (it gave Davidson et al.'s
+  median), lines on the track for under a third of the time bins dropped, and
+  time bins without spikes set to 0 (it kept them), with the file and line of
+  each in its notes. Its verdicts change: on `olafsdottir_2016`'s default day
+  688 of 1,118 rest candidates (61.5%) are replay, where the preset as first
+  packaged called 681 (60.9%); both are recorded and pinned, and the worked
+  result stays not met. A port of the code gives the preset's verdict on 29 of 30
+  events and calls the other replay. The rest route now counts spikes to each
+  event's last ms, as the code does.
+- `olafsdottir_2016`: `params["lab_speed"]`, the speed of each track frame as
+  the Barry lab's own code computes it (`postprocess_pos_data`: jumps over
+  2 m/s dropped, gaps filled, a 0.4 s boxcar, both LEDs weighted); it matches
+  that code bit for bit on all 10 days and is defined where the big LED is
+  lost. The 2017 analysis takes it for every speed rule (the maps' 10 cm/s,
+  the decoding error's running bins, the events' 3 cm/s). The lab's code
+  weights the little LED by how often it was found and fills its gaps
+  linearly, which can bias the head position; the analysis follows the code.
+- `olafsdottir_2016` watch-outs give each day's fitted length against the
+  stated one: `R2142-2014-08-06`'s header gives 390 pixels per metre, not 300,
+  so its Z is 0.81 times the stated length and every cm threshold spans 1.3 to
+  1.4 times as much of the apparatus. `R2192-2014-09-17`'s 71 CA1 units rule
+  out the paper's session 1 (72 place cells), as the docs said.
+
+### Datasets: `olafsdottir_2016` gives awake replay at the corners (Ólafsdóttir et al. 2017)
+
+- `rec.epochs["corner_stops"]`, `["engaged"]` and `["disengaged"]`: each stay
+  at a corner of the Z-track, and the sections Ólafsdóttir, Carpenter & Barry
+  (2017) analyse awake replay in, the first and last 5 s of a stop and the time
+  between; `params["corner_stop_direction"]` gives the run each stop arrived on.
+  `olafsdottir_2016.corner_stops` and `engagement_sections` build them.
+- A second worked result, `olafsdottir_2016.AWAKE_RESULT`, with its criterion
+  fixed before the run: `literature_methods.olafsdottir_2017` candidates on the
+  track and `OLAFSDOTTIR_2017` judgments, pooled over the deposit's days,
+  against the paper's 38.1% (band 28.1% to 48.1%). Not possible yet: four
+  readings, each made after the ones before were seen, are recorded and pinned
+  in order. The run fixed beforehand (20 cm fields, session speed, (k + 1) /
+  (n + 1)) gave 97 of 325 (29.8%), met; 40 cm fields, 99 of 372 (26.6%); the
+  paper's count k / n, 127 of 372 (34.1%), met; and the Barry lab's speed for
+  every speed rule, 218 of 563 (38.7%), met (engaged 43.0%, disengaged
+  37.1%). A criterion met only after post-hoc changes is not counted as
+  reproduced.
+- `olafsdottir_2016.AWAKE_CONTENT`: the paper's main finding, engaged
+  reactivations more congruent with the running direction than chance and than
+  disengaged ones. Decoded as the Methods do, both directions on one scale
+  (`decode_jointly`), at the lab's speed, 62.1% of engaged events are
+  congruent (the paper 62.26%, chance 47.4%) and 56.8% of disengaged ones,
+  engaged above disengaged in 97.8% of resamples: met, by the same late
+  reading, so not counted as reproduced. At the session speed it was 60.4%
+  and 60.0% (55.3%), not met. The decode fixed before the run normalized each
+  direction apart, which misreads the Methods; it is kept as
+  `pre_registered_separately_normalized` (40.7% engaged) and names the
+  running direction in 52.9% of running bins, against 76.7% decoded jointly.
+- `ripple_detection` leaves out an event with any sample of unknown speed (the
+  big LED not found): at the session speed that removes 241 of the 613
+  trajectory candidates that are otherwise slow enough; the lab's speed is
+  known at every frame. The corner-stop watch-out now
+  gives the share of samples with no speed (19.0% on the default day) and the
+  slow share among the others (13.1%), where it counted samples with no speed
+  as not slow (10.6%).
+- `R2192-2014-10-01` loads with a warning: a rest tetrode file in the deposit
+  is zero-filled from inside one spike to its end. The load keeps the spikes
+  before the zeros. No unit loses spikes, but `rec.marks` has no spikes on that
+  tetrode for the rest of the trial; the watch-outs give the span.
+- The clock check counts the unsorted spikes in `rec.marks` as recorded data,
+  so a trial with no sorted units (`R2335-2015-10-26`'s second open field) no
+  longer fails it.
+- Fixed: R2142's Z was fitted with a 15 cm diagonal and no runs, because its
+  runways run along the camera's x axis and their directions split between 0
+  and 180 degrees. The other days fit as before.
+
+### Datasets: Pfeiffer & Foster's open-field session (`pfeiffer_2013`)
+
+- `load("pfeiffer_2013")` gives rat 1 day 1 of Pfeiffer & Foster (2013), the
+  one session released, as a sample recording, with Maboudi et al. (2018):
+  212 dorsal CA1 units labelled excitatory (203) or inhibitory (9), 2-D
+  positions in the declared 2 m arena, Pfeiffer's 322 candidate windows
+  (`events["ripples"]`) and the 110 his file marks significant
+  (`events["significant_ripples"]`, `params["significant"]`). No data license
+  is stated (the repository's only license is MIT, and it does not say
+  whether it covers the data); the file is
+  fetched from eLife's archived copy at a pinned commit and SHA-256, never
+  redistributed.
+- The file is a `dill` pickle of `nelpy` objects. It is read without running
+  any of it: `_pickled.read_dill_pickle` lists its imports from the opcodes,
+  refuses anything outside an allow-list, rebuilds `nelpy`'s classes as inert
+  containers and resolves `dill`'s helpers only to NumPy's array and scalar
+  reconstructors. Neither `nelpy` nor `dill` is needed.
+- Checks against the author's own output, pinned in `realdata` tests:
+  `ripple_detection`'s `pfeiffer_2013` population-burst detector on the
+  spikes overlaps 272 of his 322 windows and 291 of its 402 overlap his (the
+  LFP detectors cannot run: the file has no LFP). On his windows, with
+  place fields made as code by Pfeiffer's collaborators on his data makes
+  them (Maboudi et al. 2018 through `nelpy` 0.1.2; Krause & Drugowitsch
+  2022): spike counts divided by occupancy, unvisited bins 0 Hz, every bin
+  raised to at least `nelpy`'s 0.01 Hz, the rate smoothed with a 4 cm
+  Gaussian, every bin decoded, and the 202 of 203 excitatory units whose
+  field peaks above 1 Hz, `PFEIFFER_FOSTER_2015` agrees with his labels on
+  83.9% (kappa 0.610) and `PFEIFFER_FOSTER_2013` on 64.3% (kappa 0.168).
+  `compute_spatial_rates` cannot build these fields itself
+  (`method="binned"` smooths the rate with the diffusion kernel over visited
+  bins); the tests use `Environment.compute_gaussian_kernel`. The worked
+  result's criterion, fixed beforehand (80% agreement and kappa 0.6), was
+  not met by the run fixed beforehand (diffusion-smoothed rate, 82.0%, kappa
+  0.569). Three later readings, each chosen after the earlier results were
+  seen, are kept beside it: counts and occupancy smoothed apart, then
+  divided (`method="gaussian_kde"`, 84.2%, kappa 0.624, met; 65.5%, kappa
+  0.208 for the 2013 preset), first recorded as "the papers' order", which
+  the papers do not state; the collaborators' route without the floor
+  (83.2%, kappa 0.595, not met); and with it (83.9%, kappa 0.610, met). The
+  status stays "not possible yet": the criterion is met only after post-hoc
+  changes, and whether kappa clears 0.6 turns on choices neither paper
+  reports. A `realdata` test pins kappa for eleven readings of the place
+  fields (0.569 to 0.624) and the effect of each choice: the order of
+  smoothing 0.005 to 0.027, the floor -0.035 to +0.015, decoding unvisited
+  bins -0.024 to +0.026; the dataset's
+  page gives these numbers. Maboudi et al.'s `Figure6.ipynb` shows the 110
+  labels are counted toward P&F 2015's 815 trajectory events, and
+  `PFEIFFER_FOSTER_2013`'s notes now state the two candidate steps it does
+  not apply (bounds trimmed to 2 spikes, at least 10% of units).
+- `PFEIFFER_FOSTER_2015`'s notes say that Fig. S9's "total distance
+  traversed" of 50 cm is ambiguous (start to end, or path length) and how
+  to build either reading with `dataclasses.replace`, and describe the place
+  fields as the papers and the collaborators' code do.
+- A file holding another session is refused with the rats and days its
+  `data` holds (it could raise `KeyError` instead), and the times evidence
+  uses a session row's own `stated` rate where it has one.
+
+### Datasets: `olafsdottir_2016`, Axona files and every spike's marks
+
+- `load("olafsdottir_2016")` gives the 10 recording days of Ólafsdóttir,
+  Carpenter & Barry (2016), Zenodo 5566548: dorsal CA1 and deep MEC tetrodes on
+  a Z-track, then the rest, and on some days the open field, on one clock. The
+  members of the 9.9 GB zip a day needs (0.3 to 1.2 GB) are read by byte range;
+  the 4.8 kHz LFP comes with `rec.lfp.fetch`. The Z-track is fitted to the
+  running samples as a track graph; runs are `rec.trials`, with their
+  direction. The docs page says which of the paper's sessions each day may be,
+  and that all of the paper's replay is from the rest, none from the track.
+- Readers for Axona dacqUSB files (tetrode spike files, `.pos`, `.eeg`/`.egf`,
+  `.set`) and Tint `.cut` files, from Axona's file-format document.
+- `Recording.marks` (`SpikeMarks`): for a dataset that keeps every detected
+  spike's waveform, each electrode's spike times, peak amplitude on each
+  channel in microvolts, and the authors' cluster, the inputs of a clusterless
+  decoder; `rec.marks.waveforms(electrode)` reads the waveforms on request.
+- `scripts/build_dataset_registry.py` builds a registry read from members of
+  one remote zip, hashing each member by byte range.
+- The `OLAFSDOTTIR_2016` notes say how the paper's Supplementary Software
+  (`lineTraj_decode.m`, `decode_calcPosterior.m`) differs from the preset, and
+  how many verdicts that changes on real events.
+- **Fix:** `rec.marks.select(electrode, intervals)` dropped spikes when the
+  interval rows were unsorted or overlapping (`[[6, 9], [0, 3]]`,
+  `[[0, 9], [2, 3]]`). It now reads them as every `epochs=` argument does
+  (`in_epochs`: rows sorted and merged, half-open, bad rows refused).
+  `rec.marks.waveforms` raises `InputError` when the reader's shape is wrong.
+- The windows `rec.marks.select` keeps are passed as `epochs=`, keyword-only,
+  as in every analysis that restricts data to some windows:
+  `rec.marks.select("T10", epochs=rec.epochs["rest"])`. The argument was
+  `intervals`, which elsewhere in the API means per-trial intervals.
+- Axona data files must be exactly their header, stated data and `data_end`
+  long; a file with bytes after its end, or a zero-filled end followed by
+  more bytes, is refused naming both sizes instead of loading. All 482
+  cached Axona data files meet the rule. `.cut` errors now name a malformed
+  `Exact_cut_for:` line and a non-integer count.
+- `.pos` frame times (frame k, counted from 1, at k / 50 s) now cite the
+  Barry lab's own reader, which times them that way. The dacqUSB sentence
+  cited before ("the Xth sample in the file was taken at time X/50 seconds")
+  does not say whether frames count from 0 or 1; ephysiopy divides the frame
+  counter, which starts at 0, by the rate, putting every frame 20 ms earlier.
+- An `.egf` file whose `.set` slot is not saved is refused instead of
+  skipped, and a track `.set` without `lightBearing_1` is refused instead of
+  read as 0 degrees. Every registered day states both.
+
+### Replay: `TIROLE_2022` requires 5 time bins, as the authors' code does
+
+- **Behavior change:** `TIROLE_2022` judges an event with at least 5 time
+  bins, as the Bendor-lab code scores one (`replay_scoring.m`), instead of
+  at least 5 active cells. The paper's cell rule is a candidate-selection
+  rule in its code (`extract_replay_events.m`), and the code tests an
+  event's halves, which need not hold 5 active cells, with the same
+  scoring. The notes now say how to test the halves (alpha 0.025) and that
+  the code's p-value without the +1 calls the same events at 1,000
+  shuffles.
+
+### Datasets: Tirole et al. 2022, two novel linear tracks
+
+- New `tirole_2022` loader (Zenodo 7114733, CC0, the mirror of Dryad
+  10.5061/dryad.ksn02v76h): dorsal CA1 of five rats running two novel 2 m
+  linear tracks between long rests. Nine sessions are offered under their
+  Table 1 names. The deposit's labels are crossed in two sessions, so each
+  spike and position file is paired with the LFP file on its clock, which
+  Table 1's laps and rest durations confirm; Rat 4 session 1 is not offered,
+  since only its LFP is in the deposit. Positions are in cm at the file's
+  average scale, `rec.linearized` is the authors' 0-200 cm linearization,
+  the epochs are PRE, each track, between them, POST and the rest-pot
+  samples, and the four LFP channels (MATLAB v7.3) are fetched on request.
+- Checked against the authors' MATLAB code run in Octave on the same files
+  (its outputs in `tests/data/tirole_2022/`): `ripple_detection`'s
+  `tirole_2022` finds 99.96% of the authors' candidate events with the file's
+  own speed and 80.4% with the recording's; `TIROLE_2022` finds 90.6% of their
+  significant replays and 95.5% of ours are theirs, against 96.7-98.0% for two
+  runs that differ only in shuffles, the rest being neurospatial's decoding
+  (no rate floors). Worked result, reproduced: the
+  Figure 3A RUN regression gives B = 0.0538, R² = 0.464 over 225 stable cells
+  (paper B = 0.05, R² = 0.41; the authors' code here 0.0502, 0.430). It was
+  first B = 0.0537, R² = 0.461, from a port of the code's choice between
+  tracks that kept both tracks of the code's exception events (first half
+  significant on one track, second half on another); the code keeps one when
+  its share of the posterior reaches 60%, which the corrected port now does,
+  matching the code's choice on all 209 of the authors' events significant on
+  several tracks. Rat 2 session 1 has four tracks (two re-exposures), and the
+  paper does not say which re-exposure option of the code made Figure 3A: our
+  run passes `[]`, and the option 2 of `remapping_pipeline.m` gives B = 0.0541,
+  R² = 0.471. The dataset page now says the 30-min second track is Rat 2
+  session 1's by the files (not Rat 4 session 3's), states the code's
+  place-cell rule where it differs from the paper's text, and a realdata test
+  checks that each LFP file's clock matches its paired spike and position
+  files.
+- `scripts/build_dataset_registry.py` fills a Zenodo registry: it locates
+  each file a session row names in the record, checks the cached copy's MD5
+  against the record's and pins its SHA-256.
+- Spikes whose `spike_id` the file's `id_conversion` does not list are
+  refused, naming the ids, instead of dropped uncounted. No session has any.
+- The judging against the authors' code gives each half of an event only the
+  spikes on its own side of the midpoint in the time bin the halves share, as
+  the code does (`replay_decoding_split_events.m` lines 46 and 60), so a half
+  with no spike of its own there has that bin zeroed, in the event and in its
+  shuffles; before, any spike in the bin kept it. The two rules differ for 745
+  first and 831 second halves of the 3,074 judged events. With the code's own
+  decoding, the new rule gives the authors' stored half scores within 1e-6 for
+  99.56% of the default session's 906 track-half pairs, including all 206
+  where the rules differ; the old rule gives 2.4% of those 206. A half's
+  p-values are compared as `number_of_significant_replays.m` does, skipping
+  NaN as MATLAB's `max` does (none of the authors' verdicts changes).
+  `tests/data/tirole_2022/ours.npz` is judged again with this rule and with
+  `TIROLE_2022` counting shuffles as the code does (k/n, ties counted), both
+  changed after the earlier results were seen. Per track, we find 1,502 of the
+  authors' 1,658 significant pairs (90.6%, was 1,490, 89.9%) and 95.5% of our
+  1,573 are theirs (was 95.0% of 1,568); after one track per event, 1,307 of
+  their 1,409 (92.8%, was 92.0%) and 94.8% of our 1,379 (was 94.2% of 1,376).
+  On the default session the code's floored maps find 97.5% of its significant
+  pairs and the package's 94.1% (were 96.6% and 93.6%). Figure 3A goes from
+  B = 0.0538, R² = 0.462, F(1,223) = 191.6 to B = 0.0538, R² = 0.464,
+  F(1,223) = 193.3 over the same 225 cells (re-exposure option 2: 0.0540,
+  0.468, 196.5 to 0.0541, 0.471, 198.3); all readings meet the criterion and
+  the status stays reproduced. The earlier readings stay on the dataset page
+  and in the record.
+- The "unvisited bins left out" cause of the gap with the authors' code is
+  dropped: every track's 10 cm map in these sessions has time in every bin.
+
+### Datasets: Diba & Buzsáki (2007), Diba's rats in CRCNS hc-3
+
+- `diba_2007`: the 27 CRCNS hc-3 sessions of Kamran Diba's three rats
+  (`gor01`, `pin01`, `vvp01`), dorsal CA1 and CA3 on linear tracks, a T-maze,
+  an open field, a wheel and sleep: hc-3's sorted units with its cell-type and
+  region labels, and the LFP of every site on request. Six sessions are tied
+  to the paper by inference (6 of the 12 recordings behind Maboudi et al.
+  2018's 18 sessions "previously used by [Diba and Buzsáki, 2007]"); each
+  registry row says whether, and why.
+  hc-3 holds no position for any of them; the default,
+  `2006-6-7_16-40-19`, takes its 2-D positions from Maboudi et al.'s sample
+  file, whose spikes match hc-3's to 1 µs (95.3%). The other 26 load with
+  `rec.times` on the LFP's sample clock and no positions.
+- Registries can name sessions read from members of a CRCNS `.tar.gz`
+  (`_fetch.crcns_url`): one stream of the archive fetches every member
+  needed, the LFP member likewise on request, and the download warning gives
+  the archive's size only when a member is missing. A row can state its own
+  checked facts (`stated`), for a session tracked by other means than the
+  rest of its dataset.
+- Readers for NeuroSuite `.xml`, `.res`/`.clu` and `.eeg` files, and
+  inert stand-ins for the functions, types and deques a `dill` pickle holds,
+  so nelpy objects with HMMs and tuning curves can be read without running
+  them. A pickle may call the functions the readers allow but not change
+  them: one that tries (a `BUILD` on `numpy.dtype` that set its defaults
+  made every later read in the process fail) is refused.
+- Worked result, not possible yet (its criterion is not met): on the one
+  session with positions, `ripple_detection`'s
+  `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 41 of 46 significant
+  reverse events after the run (89.1%, paper 85%) but 18 of 30 forward events
+  before it (60.0%, paper 95%, p = 0.18 against one half). With hc-3's units
+  the significant events are not significantly more than chance; Diba's own
+  sorting of the same session gives 19.1% significant, 91.7% reverse after
+  and 48.6% forward before. Events are 0.56 and 0.54 per second still on a platform. The
+  paper's rate is a loose baseline: "averaging 19 events per session, or 0.1
+  events per second of immobility", but 2,450 events in 69 sessions is 35.5
+  per session. 43.6% of the detected windows (389 of 892) start after 60 ms
+  with no spike from any pyramidal unit, the strictest reading of the
+  paper's silence; those alone are 0.33 and 0.28 per second.
+- The worked result's criterion, fixed before the run, assigned an event
+  found for both directions among the significant templates first (18 of 29
+  forward before, 62.1%, p = 0.13). After the result was seen, the
+  assignment was changed to the paper's: the template with more
+  participating cells, then the stronger correlation, significant or not
+  (16 of 27, 59.3%, p = 0.22). Both results are recorded.
+- Also after those results were seen, `DIBA_BUZSAKI_2007` took the paper's
+  significance cut, at most 25 of 500 shuffles as extreme instead of 24
+  (more correlated "than 95 percent of the shuffled events"). With it, 18 of
+  30 forward events are before the run (60.0%, p = 0.18), or 20 of 32 (62.5%,
+  p = 0.11) with significant templates first; reverse 41 of 46 either way.
+  hc-3's units give 76 significant events of 714 (was 72), Diba's sorting
+  183 of 956 (was 175). Every earlier result is kept in the record and the
+  dataset page.
+- hc-3's electrode table is read by position: a blank shank region is
+  missing (`brain_region` None, with a watch-out) instead of shifting every
+  later shank's region; no session of Diba's rats has a blank interior
+  shank. A cell-table `cellType` other than `p`, `i` or `n` is refused
+  instead of becoming a missing label. An empty `.clu` file is reported as
+  empty.
+
+### Datasets: Shin et al. (2019), W-maze learning with CA1 and prefrontal cortex
+
+- `shin_2019`: DANDI 000978 (CC-BY-4.0), rats learning a W-maze alternation
+  task in one day, eight run sessions between rest in a sleep box, with dorsal
+  CA1 and prefrontal units and the LFP of every tetrode. All nine files are
+  offered: the paper's six rats (ER1, KL8, JS14, JS15, JS17, JS21) and JS34 and
+  ZT2, which the paper does not include. The dandiset names no paper; the link
+  is inferred from the rats, the task and the correct-trial count (1,537 in the
+  six files, 5 of them a session's first trial from the centre well back to
+  it; 1,533 in the paper). The default, JS14, is checked by hand.
+- The files are 28 to 47 GB, half of each a copy of the LFP, so they are never
+  downloaded: `load("shin_2019")` reads the units, position, epochs and trials
+  by byte range (47 MB in 20 s for JS14), and `rec.lfp.fetch(channels,
+  stream=True)` reads the LFP the same way. A registry can now say its files
+  are read by byte range (`archive.stream_only`); `load()` then streams them
+  unless the file is already in the cache.
+- **Fix:** `rec.lfp.fetch(channels)` without `stream=True` downloaded the
+  whole 28 to 47 GB file, and `fetch_all("shin_2019")` every file. The LFP
+  file now carries the session's stream-only reason (`LFPFile.stream_only`),
+  so `fetch()` streams it unless it is cached, and `fetch_all` refuses a
+  dataset with an uncached stream-only session before downloading anything.
+- `rec.units["brain_region"]` reads the units table's `electrodes` column as
+  the tetrode numbers it holds. pynwb reads it as rows of the electrodes table,
+  which puts 35 of JS14's 72 units in the wrong area. The watch-out also warns
+  that the files' electrode group objects are numbered differently from
+  `group_name` (on JS14 the object `Tetrode22` holds `tetrode23`'s rows), so
+  looking a tetrode up among them puts 14 of JS14's units on another tetrode
+  or none.
+- The W-maze is a track graph fitted to the run sessions' samples, with the
+  three wells as regions; trials keep the file's start and end well,
+  outbound or inbound, and correct. The trials conversion quotes the table's
+  column descriptions, which name well 1 the centre, well 2 the left and
+  well 3 the right.
+- Worked result, not met: the paper's per-visit counts at the reward wells,
+  attempted on its six rats with `ripple_detection`'s `shin_2019` detector and
+  the `SHIN_2019` replay recipe. Over 1,488 visits the second run found 11.51
+  s of immobility, 7.93 SWRs and 1.29 replay events per visit, against the paper's
+  10.3 s, 7.3 and 0.9, and 87.0% of visits with two or more SWRs against
+  85.7%, each within the mark fixed before the run; candidate events are 3.69
+  per visit against 2.3, and 73.1% of visits hold two or more against 53.4%,
+  outside their marks. The first run met five of the six marks (75.5% of
+  visits with two or more SWRs failed); after it was seen, the visit was
+  corrected to one stay when the head LEDs swing out of the 15 cm circle and
+  back (116 visits had been 0 s), the 3 Hz place-cell peak is read before the
+  15 cm well cut, and the templates leave out SWR times, as the paper and the
+  lab's code do. The dataset's page lists what the files lack (the infrared
+  beam times, interneuron labels, the ripple tetrodes) and the SWR counts
+  measured without the detector's 15 ms minimum.
+- The shin_2019 worked result was run a third time, after the second run's
+  result was seen: the templates take correct trials only ("Only behaviorally
+  correct trials were included for replay"), each from the well exit at its
+  start well to the well entry at its end well, where the trials table's rows
+  had run from leaving one well to leaving the next; and `SHIN_2019` counts
+  shuffles as the lab's code does, k / n with ties not counted. Replay is now
+  1.38 events per visit (was 1.29) and candidates 3.65 (was 3.69), 72.1% of
+  visits holding two or more (was 73.1%); the same four of six marks hold.
+  Of the 113 calls added by not counting ties, 46 are events no shuffle beats
+  but many tie; no event has every shuffle tied. The second run's numbers are
+  kept as `shin_2019.PER_VISIT_EARLIER`; where a trial starts and ends is our
+  choice, and the place cells depend on it.
+- The `shin_2019` dataset's page gives how the line fit of the Jadhav lab's
+  sleep-replay script (its sampling and p-value, run on the same candidates)
+  changes the verdicts (`SHIN_2019`'s notes point there): on JS14, 51 events
+  are replay only for the recipe and 27 only for the script (21 in the second
+  run). The differences come from its sampling and the random draws; both
+  count shuffles as k / n with ties not counted.
+- `datasets.load` works under pandas 3.1 with warnings as errors: pandas 3.1
+  deprecates the `future.infer_string` option that mat-io's import sets, and
+  the guard that restores it no longer raises that deprecation warning. The
+  caller's setting is still restored on every pandas version (pandas 3.0 and
+  3.1 still let it be turned off), so loading a dataset does not turn string
+  inference on.
+
 ### Environment: bin sequences, region subsets and the cost of smoothing
 
 - **Breaking:** `Environment.subset(region_names=...)` is now
@@ -1083,8 +1595,8 @@ give the measured rates:
   `rec.params["sequence_tracks"]`, each sequence's linear path. The worked
   result does not reproduce the paper: the archive's one LFP channel, clipped in
   the file, passes 37 candidate events where the paper has 278 on the default
-  set. Of them 11 are judged replay (29.7%), above the 24.6% that permuting cell
-  identities gives at its 95th percentile, by two events and not firmly. The
+  set. Of them 11 are judged replay (29.7%), above the 27.3% that permuting cell
+  identities gives at its 95th percentile, by one event and not firmly. The
   low count is not caused by the clipping; the channel itself is the likelier
   cause (inferred). Planted replay is judged 18.6% of the time, so the share is
   not a rate of replay.
@@ -1129,14 +1641,22 @@ give the measured rates:
   speed and theta channel that becomes 98.6% and 97.2%. The worked result is a
   test against chance on the route of the paper's code where it differs from the
   text (5 cm/s, an exposure of 5 ms, a 2 ms spike density, 111 bins per trajectory,
-  sequences over the whole session): 41 sequences on those candidates, above the
-  shifted-spike null (95th percentile 8.0) and not above the shifted-maps null
-  (52.35), so its fixed criterion is not met. Planted replay is judged 5.8% of the
+  spike counts and occupancy smoothed apart as `TuningCurves.m` does, sequences
+  over the whole session): 40 sequences on those candidates, above the
+  shifted-spike null (95th percentile 10.0) and not above the shifted-maps null
+  (60.2), so its fixed criterion is not met. Planted replay is judged 6.2% of the
   time, so that count
   is not a rate of replay. Over the paper's 19 sessions the left share differs by
   restriction as in the paper, and as much with shifted rate maps, and it follows
   the units kept on each side, so on this analysis it is not a reproduction. The
-  page does not assess the paper's own finding.
+  page does not assess the paper's own finding. Every number of the records and
+  the page comes from a realdata test or from a script under
+  `scripts/reproductions/carey_2019`.
+- The MClust reader `carey_2019` uses gives a spike's time as ticks / 10,000, as
+  MClust and the lab's `LoadSpikes.m` compute it, not ticks times 1e-4, which
+  binary floating point cannot hold exactly. A spike time changes by at most one
+  bit. The bit matters for a spike on a time-bin edge: with it, the port of
+  Carey et al.'s route reproduces the authors' Octave run exactly.
 - Epochs a file lists past the end of its data are clipped to the recording
   (its first to last sample or spike) by one rule for every loader, when
   they overhang by more than the clock check allows; a row wholly outside is
@@ -5087,10 +5607,9 @@ the default.
   `dataclasses.replace(method, alpha=...)` and the same `rng`.
 - Only methods that test a p-value against α can be matched. Methods
   without shuffles, the arm methods and Chenani et al.'s pooled SSI test
-  are refused, with their names. So is a rank-order method that chose
-  among several templates (Diba & Buzsáki 2007 with both running
-  directions): it picks among the templates that pass at its α, so its
-  rows change with α.
+  are refused, with their names. A rank-order method that chose among
+  several templates (Diba & Buzsáki 2007 with both running directions) is
+  matched: it picks the template by active cells and |rho|, not by α.
 - Both functions refuse a table whose verdicts do not follow from the
   given methods' p-values, criteria and α.
 
@@ -5276,8 +5795,11 @@ The recipes are:
 - `DIBA_BUZSAKI_2007`: first spikes, 500 cell-order permutations, and a
   correlation more extreme than 95% of the shuffles in either direction (a
   two-sided p below 0.10). At least 5 and at least 30% of the ≥ 5 Hz
-  template cells must be active. With both directions' templates, the
-  template on which the event is replay with more active cells is reported.
+  template cells must be active. With both directions' templates, the event
+  goes to the template on which it has enough active cells and the most of
+  them, then the larger |rho|, significant there or not: the paper assigns
+  an event "detected twice" to "the trajectory with the greater number of
+  participating cells, or else, the template with the stronger correlation".
 
 `compare_replay_methods(..., spike_times=)` puts rank-order and decoded
 methods in one table. A rank-order method scores each event's spikes from

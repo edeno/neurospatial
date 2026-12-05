@@ -2,10 +2,38 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable, Iterable
+
 import numpy as np
 from numpy.typing import NDArray
 
-__all__ = ["alternating_blocks"]
+__all__ = ["alternate_within", "alternating_blocks"]
+
+
+def alternate_within(labels: Iterable[Hashable]) -> NDArray[np.bool_]:
+    """Trials alternating between train and test within each label, in order.
+
+    Parameters
+    ----------
+    labels : iterable of hashable, length n_trials
+        Each trial's label (its path, or its visited arm), in time order.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_trials,)
+        True for the 1st, 3rd, ... trial of each label.
+
+    Examples
+    --------
+    >>> alternate_within(["L", "R", "L", "L", "R"]).tolist()
+    [True, True, False, True, False]
+    """
+    seen: dict[Hashable, int] = {}
+    train = []
+    for label in labels:
+        train.append(seen.get(label, 0) % 2 == 0)
+        seen[label] = seen.get(label, 0) + 1
+    return np.array(train, dtype=bool)
 
 
 def alternating_blocks(

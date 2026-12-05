@@ -25,13 +25,19 @@ from neurospatial._pynapple import reads_pynapple_samples
 from neurospatial._results import ReadOnlyArraysMixin, ResultMixin
 from neurospatial._validation import is_integer_at_least, validate_choice
 from neurospatial.replay._compare import _compare
-from neurospatial.replay._inputs import _STEP_WHY, _posterior_times
+from neurospatial.replay._inputs import (
+    _STEP_WHY,
+    _posterior_rows,
+    _posterior_times,
+    _Share,
+)
 from neurospatial.replay.criteria import (
     _check_metric,
     _trajectory_metrics,
 )
 
 if TYPE_CHECKING:
+    from neurospatial.decoding import JointDecodingResult
     from neurospatial.environment import Environment
 
 _OPERATION = "replay_segments()"
@@ -265,7 +271,7 @@ class ReplaySegmentsResult(ReadOnlyArraysMixin, ResultMixin):
 @reads_pynapple_samples
 def replay_segments(
     env: Environment,
-    posterior: NDArray[np.float64],
+    posterior: NDArray[np.float64] | JointDecodingResult,
     times: NDArray[np.float64],
     *,
     max_jump: float,
@@ -281,6 +287,7 @@ def replay_segments(
     min_dispersion: float | None = None,
     valid_time_bins: NDArray[np.bool_] | None = None,
     metric: Literal["geodesic", "euclidean"] | None = None,
+    template: str | None = None,
 ) -> ReplaySegmentsResult:
     """Cut a decoded event into segments in which the position moves smoothly.
 
@@ -317,14 +324,21 @@ def replay_segments(
     Parameters
     ----------
     env : Environment
-        The environment the posterior was decoded on.
-    posterior : NDArray[np.float64], shape (n_time_bins, n_bins)
-        Posterior probability mass per bin in each time bin of the event.
-        Each row sums to 1, or to less than 1 when it is one template's
-        share of a joint decode, ``result.joint(name)``; positions, jumps
-        and spread then use each row rescaled to sum to 1, and the peak
-        probability uses the mass as given, as in
-        :func:`trajectory_metrics`.
+        The environment the posterior was decoded on; for a joint decode,
+        the environment of ``template``.
+    posterior : NDArray[np.float64] or JointDecodingResult
+        Posterior probability mass per bin in each time bin of the event,
+        shape (n_time_bins, n_bins); each row sums to 1. Or the event's
+        joint decode from :func:`~neurospatial.decoding.decode_jointly`,
+        with ``template`` naming the template segmented: positions, jumps
+        and spread are read from the posterior given the template, and the
+        peak probability from the template's share, ``result.joint(template)``,
+        as in :func:`trajectory_metrics`. A time bin in which the
+        template's probability is 0 in float64 (another template explains
+        the spikes far better) has no position on this template and breaks
+        segments as ``valid_time_bins=False`` does; a time bin whose
+        probability is small but positive keeps its position, and its small
+        peak probability fails any ``min_peak_probability``.
     times : NDArray[np.float64], shape (n_time_bins,)
         Center time of each posterior row, in seconds, increasing.
     max_jump : float
@@ -395,6 +409,9 @@ def replay_segments(
         Distance between MAP bins, as in :func:`trajectory_metrics`: None
         uses geodesic on a track or 1-D environment and Euclidean in an
         arena. Distances between posterior means are Euclidean.
+    template : str or None, default=None
+        The template segmented when ``posterior`` is a joint decode; not
+        used otherwise.
 
     Returns
     -------
@@ -410,9 +427,10 @@ def replay_segments(
         options; if a threshold is out of range; if only one of the merge
         thresholds is given; if ``valid_time_bins`` is not one boolean per
         row; if ``posterior`` does not have one column per
-        bin, or a row has NaN, Inf or negative entries, no mass, or more
-        than 1; or if ``times`` does not have one finite, increasing value
-        per row.
+        bin, or a row has NaN, Inf or negative entries or does not sum to
+        1; if ``template`` is given without a joint decode, or is not one of
+        its templates, or ``env`` is not the template's environment; or if
+        ``times`` does not have one finite, increasing value per row.
     CartesianOnlyError
         If ``env`` is an egocentric polar environment.
 
@@ -537,8 +555,9 @@ def replay_segments(
       jump_rule="drop_earlier", max_spread=10.0, merge_max_time_gap=0.05,
       merge_max_distance=20.0, min_duration=0.1, min_dispersion=12.0``;
       every segment.
-    - Mallory et al. (2025): on the template share ``result.joint(name)``
-      with more posterior, ``max_jump=0.4 * track_length, method="map",
+    - Mallory et al. (2025): on the joint decode ``result`` with
+      ``template=`` the template with more posterior, ``max_jump=0.4 *
+      track_length, method="map",
       min_peak_probability=5 / (2 * env.n_bins), merge_max_time_gap=0.05,
       merge_max_distance=0.4 * track_length, min_duration=0.03``; keep
       ``result.longest``. The code compares the templates' posterior with
@@ -593,9 +612,10 @@ def replay_segments(
     )
     max_jump = checked["max_jump"]
 
+    rows = _posterior_rows(posterior, template, _OPERATION, env=env)
     metrics, map_distances = _trajectory_metrics(
         env,
-        posterior,
+        rows,
         times,
         spike_counts=None,
         metric=metric,
@@ -613,6 +633,11 @@ def replay_segments(
         if valid_time_bins is None
         else _valid_time_bins(valid_time_bins, n_time_bins)
     )
+    if isinstance(rows, _Share):
+        # Where the template's probability is 0 in float64 (another template
+        # explains the spikes), the time bin has no position on this
+        # template: it breaks segments as an invalid time bin does.
+        valid = valid & (np.exp(rows.log_probability) > 0)
     accepted = _accepted_time_bins(metrics, jumps, valid, checked)
     bounds, lone, on_trajectory = _pieces(
         accepted, distance, max_jump=max_jump, max_gap_bins=checked["max_gap_bins"]

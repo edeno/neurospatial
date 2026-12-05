@@ -1,13 +1,25 @@
-"""Where tracked samples lie against a declared track's segments."""
+"""Declared tracks: fitting their graphs to tracked samples, and where samples lie."""
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
 
-__all__ = ["NearestSegment", "nearest_segment", "placement_tolerance"]
+if TYPE_CHECKING:
+    import networkx as nx
+
+__all__ = [
+    "NearestSegment",
+    "end_to_end_runs",
+    "fit_graph_nodes",
+    "nearest_segment",
+    "placement_tolerance",
+    "principal_line",
+    "track_graph",
+]
 
 
 class NearestSegment(NamedTuple):
@@ -118,3 +130,171 @@ def placement_tolerance(
         "connectivity"
     )
     return width, quantile if width == 2 * reach else None, evidence
+
+
+#: How far a fitted node may be pulled by one sample, cm; samples per fit; points
+#: along each edge; and the seed of the sample subset.
+_FIT_CAP = 10.0
+_FIT_SAMPLES = 6000
+_EDGE_POINTS = 25
+_FIT_SEED = 0
+
+
+def track_graph(
+    nodes: Mapping[str, NDArray[np.float64]], edges: Sequence[tuple[str, str]]
+) -> nx.Graph:
+    """A track graph with the node positions, and the edges at their lengths.
+
+    Parameters
+    ----------
+    nodes : mapping of str to ndarray, shape (2,)
+        Each node's position, in insertion order.
+    edges : sequence of (str, str)
+        The track's edges.
+
+    Returns
+    -------
+    networkx.Graph
+        Nodes with ``pos``, edges with ``distance`` and ``edge_id=None``.
+    """
+    import networkx as nx
+
+    graph = nx.Graph()
+    for name, position in nodes.items():
+        graph.add_node(name, pos=tuple(float(value) for value in position))
+    for a, b in edges:
+        graph.add_edge(
+            a, b, distance=float(np.linalg.norm(nodes[a] - nodes[b])), edge_id=None
+        )
+    return graph
+
+
+def fit_graph_nodes(
+    samples: NDArray[np.float64],
+    names: Sequence[str],
+    edges: Sequence[tuple[str, str]],
+    starts: Callable[[NDArray[np.float64]], list[NDArray[np.float64]]],
+) -> dict[str, NDArray[np.float64]]:
+    """A track graph's node positions fitted to tracked samples.
+
+    Two truncated squared terms: the samples' distance to the track (the track
+    must pass where the samples are), and the distance from points along each
+    edge to the nearest sample (the track must not run where none is). At most
+    6,000 samples, a seeded subset, enter the fit; each starting layout is
+    fitted and the lowest loss is kept.
+
+    Parameters
+    ----------
+    samples : ndarray, shape (n_samples, 2)
+        Tracked positions, cm.
+    names : sequence of str
+        The nodes, in the order of the starting layouts' rows.
+    edges : sequence of (str, str)
+        The track's edges.
+    starts : callable
+        Given the samples that enter the fit, shape (n_fit, 2), the starting
+        layouts, each of shape (n_nodes, 2) in ``names`` order.
+
+    Returns
+    -------
+    dict of str to ndarray, shape (2,)
+        Each node's fitted position, in ``names`` order.
+    """
+    from scipy.optimize import minimize
+    from scipy.spatial import cKDTree
+
+    rng = np.random.default_rng(_FIT_SEED)
+    if len(samples) > _FIT_SAMPLES:
+        samples = samples[rng.choice(len(samples), _FIT_SAMPLES, replace=False)]
+    tree = cKDTree(samples)
+    index = {name: k for k, name in enumerate(names)}
+    a = np.array([index[first] for first, _ in edges])
+    b = np.array([index[second] for _, second in edges])
+    steps = np.linspace(0.0, 1.0, _EDGE_POINTS)[None, :, None]
+
+    def loss(flat: NDArray[np.float64]) -> float:
+        nodes = flat.reshape(-1, 2)
+        to_track = nearest_segment(samples, nodes[a], nodes[b]).distance
+        along = nodes[a][:, None] + steps * (nodes[b] - nodes[a])[:, None]
+        to_samples = tree.query(along.reshape(-1, 2))[0]
+        lengths = np.linalg.norm(nodes[b] - nodes[a], axis=1)
+        weight = np.repeat(lengths / max(lengths.sum(), 1e-12), _EDGE_POINTS)
+        return float(
+            np.mean(np.minimum(to_track, _FIT_CAP) ** 2)
+            + np.sum(weight * np.minimum(to_samples, _FIT_CAP) ** 2) / _EDGE_POINTS
+        )
+
+    fits = [
+        minimize(loss, start.ravel(), method="L-BFGS-B") for start in starts(samples)
+    ]
+    best = min(fits, key=lambda fit: fit.fun).x.reshape(-1, 2)
+    return dict(zip(names, best, strict=True))
+
+
+def end_to_end_runs(
+    times: NDArray[np.float64],
+    at_start: NDArray[np.bool_],
+    at_end: NDArray[np.bool_],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Runs from one end zone of a linear track to the other.
+
+    A run starts at the last sample in one end zone before the animal reaches
+    the other end zone, and stops at the first sample there. Running out of a
+    zone and back into it is no run. A sample in both zones is at the end.
+
+    Parameters
+    ----------
+    times : ndarray, shape (n_time,)
+        Seconds.
+    at_start, at_end : ndarray of bool, shape (n_time,)
+        Whether each sample lies in the start or the end zone.
+
+    Returns
+    -------
+    rows : ndarray, shape (n_runs, 2)
+        ``[start, stop]`` seconds.
+    outbound : ndarray of bool, shape (n_runs,)
+        True for a run from the start zone to the end zone.
+
+    Examples
+    --------
+    >>> rows, outbound = end_to_end_runs(
+    ...     np.arange(5.0),
+    ...     np.array([True, False, True, False, False]),
+    ...     np.array([False, False, False, True, False]),
+    ... )
+    >>> rows.tolist(), outbound.tolist()
+    ([[2.0, 3.0]], [True])
+    """
+    zone = np.full(times.shape, -1)
+    zone[at_start] = 0
+    zone[at_end] = 1
+    at = np.flatnonzero(zone >= 0)
+    before, after = at[:-1], at[1:]
+    change = zone[before] != zone[after]
+    rows = np.column_stack([times[before[change]], times[after[change]]])
+    outbound: NDArray[np.bool_] = zone[before[change]] == 0
+    return rows.astype(np.float64).reshape(-1, 2), outbound
+
+
+def principal_line(
+    points: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The total-least-squares line through ``points``.
+
+    Parameters
+    ----------
+    points : ndarray, shape (n_points, 2)
+        Finite points.
+
+    Returns
+    -------
+    centre : ndarray, shape (2,)
+        The points' mean, a point on the line.
+    direction : ndarray, shape (2,)
+        A unit vector along the line: the first right singular vector of the
+        centred points, its sign as the SVD returns it.
+    """
+    centre = points.mean(axis=0)
+    direction = np.linalg.svd(points - centre, full_matrices=False)[2][0]
+    return centre, direction
