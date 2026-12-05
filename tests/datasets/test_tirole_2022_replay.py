@@ -4,7 +4,8 @@ The reference is the authors' MATLAB code (bendor-lab/Elife_Tirole_Huelin_Gorriz
 at 44ecf42, CC0) run in Octave on the deposit: ``tests/data/tirole_2022/authors_octave.npz``
 (its ``provenance`` entry says what each array is). Ours is
 ``tests/data/tirole_2022/ours.npz``, written by running this module as a script
-(``python tests/datasets/test_tirole_2022_replay.py``, several hours on 4 cores):
+(``python tests/datasets/test_tirole_2022_replay.py``, several hours on 3 cores;
+``--judging-only`` keeps the committed detection and takes about 2 hours):
 for each session, the candidate events ``ripple_detection.literature_methods.tirole_2022``
 finds on the loaded data with the package's speed and with the file's own speed,
 and ``TIROLE_2022``'s verdict on each of the authors' RUN candidates with ripple
@@ -230,6 +231,20 @@ def judge_events(
 
     Returns score, p and verdict of shape (n_tracks, n_events, 3) and each track's
     summed posterior (the code's "Bayesian bias" sums), the same shape.
+
+    The halves share the time bin nearest the midpoint. The code decodes it with
+    all its spikes, but each half keeps only the spikes on its side of the
+    midpoint (``replay_decoding_split_events.m`` lines 46 and 60, ``<=`` and
+    ``>=``), and ``modify_decoding`` in ``replay_scoring.m`` zeroes the bins
+    without one of them, in the event and in every shuffle (``run_shuffles.m``
+    copies the half's spikes). ``detect_replay`` zeroes by the ``spike_counts``
+    it decodes, so a half's shared row is kept whole when the half has a spike
+    there and emptied when it has none (the bin is zeroed either way), and the
+    half is not scored without a spike of its own. The sums are of the decode
+    with all spikes, as the code's. The spike-train shuffle still differs from
+    the code's twice: the package zeroes each shuffle's own empty bins
+    (``TIROLE_2022``'s notes), and it does not move the other side's spikes of
+    an emptied shared bin.
     """
     from neurospatial.decoding import decode_jointly
     from neurospatial.replay import detect_replay
@@ -251,19 +266,31 @@ def judge_events(
         counts = counts.T
         middle = int(np.argmin(np.abs(centres - midpoint)))
         parts = (slice(None), slice(0, middle + 1), slice(middle, None))
+        # Each part's own spikes: all of them, those at or before the midpoint,
+        # those at or after it.
+        own_spikes = (
+            counts,
+            _event_counts([tr[tr <= midpoint] for tr in trains], onset, offset)[1].T,
+            _event_counts([tr[tr >= midpoint] for tr in trains], onset, offset)[1].T,
+        )
         for part, rows in enumerate(parts):
             c, t = counts[rows], centres[rows]
+            own = np.where(own_spikes[part][rows].sum(axis=1, keepdims=True) > 0, c, 0)
             if len(t) < 2 or c.sum() == 0:
                 continue
             joint = decode_jointly(envs, c, rates, dt=REPLAY_BIN, times=t)
             out["sums"][:, column, part] = joint.template_probability.sum(axis=0)
+            if own.sum() == 0:
+                continue
+            if not np.array_equal(own, c):
+                joint = decode_jointly(envs, own, rates, dt=REPLAY_BIN, times=t)
             for k, name in enumerate(names):
                 result = detect_replay(
                     envs,
                     joint,
                     t,
                     replay_method=whole if part == 0 else half,
-                    spike_counts=c,
+                    spike_counts=own,
                     encoding_models=rates,
                     dt=REPLAY_BIN,
                     template=name,
@@ -278,20 +305,14 @@ def judge_events(
 def authors_segments(p: np.ndarray) -> np.ndarray:
     """The code's verdict per segment from (track, event, part, shuffle) p-values.
 
-    MATLAB's ``max`` skips NaN; a half's NaN p-value counts as 1.
+    ``number_of_significant_replays.m`` line 88: the largest p-value over the
+    shuffles below 0.05 for the whole event and 0.025 for a half. MATLAB's
+    ``max`` skips NaN, and a part whose p-values are all NaN is not significant.
     """
-    with np.errstate(invalid="ignore"):
-        whole = (
-            np.nanmax(
-                np.where(
-                    np.isnan(p[:, :, 0]).all(-1, keepdims=True), np.inf, p[:, :, 0]
-                ),
-                axis=-1,
-            )
-            < 0.05
-        )
-    halves = np.where(np.isnan(p[:, :, 1:]), 1.0, p[:, :, 1:]).max(axis=-1)
-    return np.stack([whole, halves[..., 0] < 0.025, halves[..., 1] < 0.025], axis=-1)
+    largest = np.nanmax(
+        np.where(np.isnan(p).all(axis=-1, keepdims=True), np.inf, p), axis=-1
+    )
+    return largest < np.array([0.05, 0.025, 0.025])
 
 
 def choose_tracks(
@@ -754,6 +775,52 @@ def whole_event_scores(session: str, route: str) -> tuple[np.ndarray, np.ndarray
     return np.array(mine, float), np.array(theirs, float)
 
 
+def half_scores(session: str) -> dict[str, np.ndarray]:
+    """Each (track, gated event, half) score by the code's decoding, and the authors'.
+
+    The code's route of :func:`whole_event_scores` on each half of 5 or more
+    bins, the columns zeroed where no spike inside the event falls on the half's
+    side of the midpoint (``"own"``) or where none falls at all (``"all"``).
+    ``"shared"`` marks the halves whose shared bin has spikes on the other side
+    only, where the two rules differ.
+    """
+    trains, names, rates, _ = decoding_inputs(session)
+    run = authors()[f"{session}/run_events"]
+    rows: dict[str, list] = {"own": [], "all": [], "theirs": [], "shared": []}
+    for event in gated(session):
+        onset, offset, midpoint = run[event, :3]
+        edges, counts = _event_counts(trains, onset, offset)
+        raw = {
+            name: authors_decode(counts, np.nan_to_num(rates[name])) for name in names
+        }
+        total = sum(post.sum(axis=0) for post in raw.values())
+        inside = np.concatenate([t[(t >= onset) & (t <= offset)] for t in trains])
+        middle = int(np.argmin(np.abs(edges[:-1] + REPLAY_BIN / 2 - midpoint)))
+        halves = (
+            (1, slice(0, middle + 1), edges[: middle + 2], inside <= midpoint),
+            (2, slice(middle, None), edges[middle:], inside >= midpoint),
+        )
+        for part, columns, half_edges, side in halves:
+            if len(half_edges) - 1 < 5:
+                continue
+            spiking = {
+                "own": np.histogram(inside[side], half_edges)[0] > 0,
+                "all": np.histogram(inside, half_edges)[0] > 0,
+            }
+            for k, name in enumerate(names):
+                share = (raw[name] / total)[:, columns]
+                for rule, spikes in spiking.items():
+                    posterior = share * spikes[None, :]
+                    rows[rule].append(
+                        authors_weighted_correlation(posterior)
+                        if posterior.sum() > 0
+                        else np.nan
+                    )
+                rows["theirs"].append(authors()[f"{session}/scores"][k, event, part])
+                rows["shared"].append((spiking["own"] != spiking["all"]).any())
+    return {key: np.array(values) for key, values in rows.items()}
+
+
 #: Per speed, summed over the nine sessions: (ours, authors' with ripple >= 3 SD,
 #: authors' overlapped by ours, ours overlapped by the authors').
 DETECTION = {
@@ -761,11 +828,11 @@ DETECTION = {
     "file": (19660, 19558, 19550, 19554),
 }
 #: (pairs, authors' significant, ours, both) over the nine sessions.
-JUDGING = (7002, 1658, 1568, 1490)
+JUDGING = (7002, 1658, 1573, 1502)
 #: The same on the default session, on the package's maps and on the floored ones.
 JUDGING_DEFAULT = {
-    "package": (806, 204, 199, 191),
-    "authors_floor": (806, 204, 206, 197),
+    "package": (806, 204, 200, 192),
+    "authors_floor": (806, 204, 208, 199),
 }
 
 
@@ -799,16 +866,17 @@ def test_judging_agrees_with_the_authors_within_shuffle_noise():
 
     A pair is a gated RUN candidate on one track; it is replay when the whole
     event or a half passes. Of the authors' 1,658 significant pairs we find
-    1,490 (89.9%), and 95.0% of our 1,568 are theirs. Two runs that differ only
+    1,502 (90.6%), and 95.5% of our 1,573 are theirs. Two runs that differ only
     in their shuffles agree on 96.7% to 98.0% of significant pairs
     (``shuffle_noise_agreement``), so shuffles explain most of the gap on our
     side and about a quarter of it on theirs. The rest is the decoding: neurospatial's
     decoder has none of the code's rate floors, which make an unlikely bin less
-    unlikely, so the package calls fewer events replay; its maps leave bins the
-    rat never crossed out; and it zeroes a time bin by its own spikes, not by
-    the spikes inside the event's bounds. After one track is chosen per event,
-    the code's rule ported, 1,296 of the authors' 1,409 significant events are
-    ours (92.0%) and 94.2% of our 1,376 are theirs.
+    unlikely, so the package calls fewer events replay; and it zeroes a time bin
+    by its own spikes, not by the spikes inside the event's bounds. (The code
+    also sets bins the rat never crossed to 0, but every 10 cm map here has time
+    in every bin.) After one track is chosen per event,
+    the code's rule ported, 1,307 of the authors' 1,409 significant events are
+    ours (92.8%) and 94.8% of our 1,379 are theirs.
 
     Compares the committed tables (``ours.npz``, ``authors_octave.npz``); it
     runs no detection or decoding. ``test_judging_on_the_default_session_is_the_committed_one``
@@ -856,10 +924,10 @@ def final_verdicts() -> tuple[int, int, int, int]:
 
 
 #: (pairs, authors' significant, ours, both) after one track is chosen per event.
-FINAL = (7002, 1409, 1376, 1296)
+FINAL = (7002, 1409, 1379, 1307)
 #: Rat 2 session 1's final events per track (1, 2 and their re-exposures) under
 #: the code's re-exposure options [] (the Octave run's) and 2.
-REEXPOSURE_COUNTS = {None: (60, 119, 6, 11), 2: (65, 133, 28, 87)}
+REEXPOSURE_COUNTS = {None: (60, 119, 7, 10), 2: (66, 133, 29, 84)}
 
 
 def test_reexposure_option_changes_the_four_track_session_only():
@@ -947,6 +1015,29 @@ def test_scores_match_the_codes_and_the_package_differs_by_its_decoding():
 
 
 @pytest.mark.realdata
+def test_halves_zero_the_shared_bin_by_their_own_spikes():
+    """The code's half scores need each half's own spikes, not every spike, in the shared bin.
+
+    On the default session's gated candidates, zeroing a half's bins by the
+    spikes on its side of the midpoint gives the authors' stored half scores
+    within 1e-6 for 99.56% of 906 (track, half) pairs and within 0.092 for all,
+    including all 206 whose shared bin has spikes on the other side only.
+    Zeroing by every spike matches only 2.4% of those 206.
+    """
+    scores = half_scores(DEFAULT)
+    theirs, shared = scores["theirs"], scores["shared"]
+    defined = np.isfinite(theirs)
+    assert int(defined.sum()) == 906
+    assert int((defined & shared).sum()) == 206
+    own = np.abs(scores["own"] - theirs)[defined]
+    assert round(float(np.mean(own < 1e-6)), 4) == 0.9956
+    assert own.max() < 0.092
+    assert np.all(own[shared[defined]] < 1e-6)
+    every = np.abs(scores["all"] - theirs)[defined & shared]
+    assert round(float(np.mean(every < 1e-6)), 3) == 0.024
+
+
+@pytest.mark.realdata
 def test_detection_on_the_default_session_is_the_committed_one():
     pytest.importorskip("ripple_detection.literature_methods")
     for speed in ("package", "file"):
@@ -1002,7 +1093,7 @@ def test_fig3a_run_regression():
 
     mine = np.vstack(list(rows_ours.values()))
     fit = regression(mine[np.isin(mine[:, 0], ref["stable_cells_laps"])])
-    assert fig3a_fit(list(rows_ours.values())) == (225, 0.0538, 0.462, 191.6)
+    assert fig3a_fit(list(rows_ours.values())) == (225, 0.0538, 0.464, 193.3)
     record = tirole_2022.WORKED_RESULT
     assert round(fit["B"], 4) == record["ours"]
     assert abs(fit["B"] - 0.05) <= 0.01
@@ -1013,17 +1104,17 @@ def test_fig3a_run_regression():
     rows_ours["rat2_session1"] = fig3a_rows(
         "rat2_session1", *ours_chosen("rat2_session1", reexposure_option=2)
     )
-    assert fig3a_fit(list(rows_ours.values())) == (225, 0.054, 0.468, 196.5)
+    assert fig3a_fit(list(rows_ours.values())) == (225, 0.0541, 0.471, 198.3)
 
 
 def _judge_session(session: str, authors_floor: bool = False) -> dict[str, np.ndarray]:
-    """Every gated event of one session, eight events per process."""
+    """Every gated event of one session, eight events per task, 3 processes."""
     from concurrent.futures import ProcessPoolExecutor
 
     events = gated(session)
     chunks = np.array_split(events, max(1, len(events) // 8))
     n = len(chunks)
-    with ProcessPoolExecutor(4) as pool:
+    with ProcessPoolExecutor(3) as pool:
         parts = list(
             pool.map(
                 judge_events, [session] * n, chunks, [1000] * n, [authors_floor] * n
@@ -1032,12 +1123,17 @@ def _judge_session(session: str, authors_floor: bool = False) -> dict[str, np.nd
     return {key: np.concatenate([p[key] for p in parts], axis=1) for key in parts[0]}
 
 
-def write_ours(path: Path = DATA / "ours.npz") -> None:
-    """Recompute ``ours.npz``: detection with both speeds, then judging, per session."""
+def write_ours(path: Path = DATA / "ours.npz", detect_again: bool = True) -> None:
+    """Recompute ``ours.npz``: detection with both speeds, then judging, per session.
+
+    With ``detect_again=False`` the detected events are copied from ``path``
+    (no LFP is read) and only the judging is recomputed.
+    """
     table: dict[str, np.ndarray] = {}
     for session in SESSIONS:
         for speed in ("package", "file"):
-            table[f"{session}/detected_{speed}"] = detect(session, speed)
+            key = f"{session}/detected_{speed}"
+            table[key] = detect(session, speed) if detect_again else ours()[key]
         for key, values in _judge_session(session).items():
             table[f"{session}/{key}"] = values
         table[f"{session}/judged_events"] = gated(session)
@@ -1061,10 +1157,15 @@ OURS_PROVENANCE = (
     "after decode_position stopped raising rates below 1e-10 Hz; score, p, "
     "verdict and sums recomputed on 2026-12-03 with judge_events() as "
     "write_ours() calls it (3 processes), after a track's share of the joint "
-    "decode was read from the joint decode itself; the realdata tests "
+    "decode was read from the joint decode itself; recomputed again on "
+    "2026-12-04 (write_ours(detect_again=False), 3 processes) after each half "
+    "zeroed the shared midpoint bin by its own side's spikes and TIROLE_2022 "
+    "counted shuffles as the code does (k/n, ties counted); the realdata tests "
     "recompute the default session's detection and first judged events."
 )
 
 
 if __name__ == "__main__":
-    write_ours()
+    import sys
+
+    write_ours(detect_again="--judging-only" not in sys.argv[1:])

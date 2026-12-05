@@ -91,7 +91,7 @@
   time bin has probability 1: the correlation does not change, and a share that
   underflows to 0 in every time bin still has weights. Such an event or shuffle
   now has a weighted correlation; before, it had none (no verdict, or a shuffle
-  left out of the null). Re-judging `tirole_2022`'s 2,974 RUN candidates (9
+  left out of the null). Re-judging `tirole_2022`'s 3,074 RUN candidates (9
   sessions) changed one score of 21,006 (track, event, part) entries (NaN to
   -0.0005, so one more p-value), and four other p-values by up to 0.011 (shuffles
   now kept, and the same seeded stream drawn differently after them); no verdict
@@ -331,11 +331,11 @@
 - Checked against the authors' MATLAB code run in Octave on the same files
   (its outputs in `tests/data/tirole_2022/`): `ripple_detection`'s
   `tirole_2022` finds 99.96% of the authors' candidate events with the file's
-  own speed and 80.4% with the recording's; `TIROLE_2022` finds 89.9% of their
-  significant replays and 95.0% of ours are theirs, against 96.7-98.0% for two
+  own speed and 80.4% with the recording's; `TIROLE_2022` finds 90.6% of their
+  significant replays and 95.5% of ours are theirs, against 96.7-98.0% for two
   runs that differ only in shuffles, the rest being neurospatial's decoding
-  (no rate floors, unvisited bins left out). Worked result, reproduced: the
-  Figure 3A RUN regression gives B = 0.0538, R² = 0.462 over 225 stable cells
+  (no rate floors). Worked result, reproduced: the
+  Figure 3A RUN regression gives B = 0.0538, R² = 0.464 over 225 stable cells
   (paper B = 0.05, R² = 0.41; the authors' code here 0.0502, 0.430). It was
   first B = 0.0537, R² = 0.461, from a port of the code's choice between
   tracks that kept both tracks of the code's exception events (first half
@@ -344,8 +344,8 @@
   matching the code's choice on all 209 of the authors' events significant on
   several tracks. Rat 2 session 1 has four tracks (two re-exposures), and the
   paper does not say which re-exposure option of the code made Figure 3A: our
-  run passes `[]`, and the option 2 of `remapping_pipeline.m` gives B = 0.0540,
-  R² = 0.468. The dataset page now says the 30-min second track is Rat 2
+  run passes `[]`, and the option 2 of `remapping_pipeline.m` gives B = 0.0541,
+  R² = 0.471. The dataset page now says the 30-min second track is Rat 2
   session 1's by the files (not Rat 4 session 3's), states the code's
   place-cell rule where it differs from the paper's text, and a realdata test
   checks that each LFP file's clock matches its paired spike and position
@@ -355,6 +355,32 @@
   against the record's and pins its SHA-256.
 - Spikes whose `spike_id` the file's `id_conversion` does not list are
   refused, naming the ids, instead of dropped uncounted. No session has any.
+- The judging against the authors' code gives each half of an event only the
+  spikes on its own side of the midpoint in the time bin the halves share, as
+  the code does (`replay_decoding_split_events.m` lines 46 and 60), so a half
+  with no spike of its own there has that bin zeroed, in the event and in its
+  shuffles; before, any spike in the bin kept it. The two rules differ for 745
+  first and 831 second halves of the 3,074 judged events. With the code's own
+  decoding, the new rule gives the authors' stored half scores within 1e-6 for
+  99.56% of the default session's 906 track-half pairs, including all 206
+  where the rules differ; the old rule gives 2.4% of those 206. A half's
+  p-values are compared as `number_of_significant_replays.m` does, skipping
+  NaN as MATLAB's `max` does (none of the authors' verdicts changes).
+  `tests/data/tirole_2022/ours.npz` is judged again with this rule and with
+  `TIROLE_2022` counting shuffles as the code does (k/n, ties counted), both
+  changed after the earlier results were seen. Per track, we find 1,502 of the
+  authors' 1,658 significant pairs (90.6%, was 1,490, 89.9%) and 95.5% of our
+  1,573 are theirs (was 95.0% of 1,568); after one track per event, 1,307 of
+  their 1,409 (92.8%, was 92.0%) and 94.8% of our 1,379 (was 94.2% of 1,376).
+  On the default session the code's floored maps find 97.5% of its significant
+  pairs and the package's 94.1% (were 96.6% and 93.6%). Figure 3A goes from
+  B = 0.0538, R² = 0.462, F(1,223) = 191.6 to B = 0.0538, R² = 0.464,
+  F(1,223) = 193.3 over the same 225 cells (re-exposure option 2: 0.0540,
+  0.468, 196.5 to 0.0541, 0.471, 198.3); all readings meet the criterion and
+  the status stays reproduced. The earlier readings stay on the dataset page
+  and in the record.
+- The "unvisited bins left out" cause of the gap with the authors' code is
+  dropped: every track's 10 cm map in these sessions has time in every bin.
 
 ### Datasets: Diba & Buzsáki (2007), Diba's rats in CRCNS hc-3
 
