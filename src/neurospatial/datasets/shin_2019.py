@@ -18,7 +18,9 @@ is split across them (9 and 8 epochs). The dandiset names no paper; the link to
 Shin et al. 2019 is inferred from its six rats, ER1, KL8, JS14, JS15, JS17 and
 JS21 (Table S1 and Figure S1), all in the dandiset, the task, and the
 correct-trial count: the six files hold 1,537 correct trials, the paper's per
-visit figures 1,533. JS34 and ZT2 are not in the paper. The default session,
+visit figures 1,533 (5 of the 1,537, one on each rat but KL8, run from the
+centre well back to it as a session's first trial, outside the four
+trajectories). JS34 and ZT2 are not in the paper. The default session,
 ``sub-JDS-SingleDay-JS14``, is the smallest file and the paper's example rat
 in Figure S1Fii.
 
@@ -484,8 +486,9 @@ _LINK = (
     "The dandiset names no paper. Its link to Shin, Tang & Jadhav 2019 is "
     "inferred: the paper's six rats (ER1, KL8, JS14, JS15, JS17, JS21; Table S1) "
     "are subjects here, the task and day match, and those six files hold 1,537 "
-    "correct trials against the paper's 1,533. JS34 and ZT2 are not in the "
-    "paper."
+    "correct trials against the paper's 1,533 (5 of the 1,537 run from the "
+    "centre well back to it, each a session's first trial). JS34 and ZT2 are "
+    "not in the paper."
 )
 _RAW = (
     "The file is mostly voltage: acquisition/ElectricalSeries holds the same "

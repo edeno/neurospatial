@@ -373,7 +373,8 @@
   offered: the paper's six rats (ER1, KL8, JS14, JS15, JS17, JS21) and JS34 and
   ZT2, which the paper does not include. The dandiset names no paper; the link
   is inferred from the rats, the task and the correct-trial count (1,537 in the
-  six files, 1,533 in the paper). The default, JS14, is checked by hand.
+  six files, 5 of them a session's first trial from the centre well back to
+  it; 1,533 in the paper). The default, JS14, is checked by hand.
 - The files are 28 to 47 GB, half of each a copy of the LFP, so they are never
   downloaded: `load("shin_2019")` reads the units, position, epochs and trials
   by byte range (47 MB in 20 s for JS14), and `rec.lfp.fetch(channels,
