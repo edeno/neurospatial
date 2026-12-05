@@ -555,16 +555,6 @@ EXPECTED_WATCH_OUTS: dict[str, tuple[str, ...]] = {
 
 #: Pitfalls of each session checked by hand, with their evidence.
 WATCH_OUTS: dict[str, tuple[str, ...]] = {
-    "R2142-2014-08-06": (
-        "This day's .pos header gives 390 pixels per metre where every other "
-        "day's gives 300, though its fitted Z spans about as many pixels (1,891, "
-        "against 1,912 to 2,049 on the other days). So its Z is 485 cm, 0.81 "
-        "times the stated 600 cm, where the other days' are 637 to 683 cm, and "
-        "every threshold in cm (2 cm bins, the 30 cm band, 3 and 10 cm/s, the "
-        "20 cm corner zone) spans 1.3 to 1.4 times as much of the apparatus as "
-        "on the other days. Positions are converted with the header's value, as "
-        "the lab's code converts them, and not rescaled.",
-    ),
     "R2336-2015-11-01": (
         "Though the earlier of R2336's two days, this is the paper's session 2 "
         "as the deposit sorts it: it holds 56 CA1 units, fewer than the 71 place "
