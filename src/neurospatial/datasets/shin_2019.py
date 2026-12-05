@@ -154,7 +154,7 @@ WORKED_RESULT: dict[str, Any] = {
             "15 cm well cut; the templates had kept SWR times): four held, "
             "immobility 11.51 s, SWRs 7.93 and replay 1.29 per visit and 87.0% "
             "with two or more SWRs; candidates 3.69 per visit and 73.1% with two "
-            "or more failed. 3, this run (2026-12-04, after an audit): the "
+            "or more failed. 3, this run (2026-12-04, after a second check): the "
             "templates take correct trials only, each from the well exit at its "
             "start well to the well entry at its end well (the trials table's "
             "rows run from leaving one well to leaving the next and included "

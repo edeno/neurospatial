@@ -421,9 +421,9 @@ beside the latest.
 - *The speed.* The runs above took the session speed (`compute_speed`'s
   defaults), which is unknown wherever the big LED is not found, and
   `ripple_detection` leaves out an event with any sample of unknown speed.
-  After an audit, the maintainer decided (2026-12-04, after the readings above
-  were seen) that every speed comes from the Barry lab's position code, as the
-  paper's lab computes it: `rec.params["lab_speed"]`.
+  It was then decided (2026-12-04, after the readings above were seen) that
+  every speed comes from the Barry lab's position code, as the paper's lab
+  computes it: `rec.params["lab_speed"]`.
 
 ### Results
 
