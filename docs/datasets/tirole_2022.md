@@ -228,8 +228,8 @@ track-event pairs of the nine sessions:
 
 | | Authors' significant | Ours | Both | Authors' we find | Ours they have |
 | --- | --- | --- | --- | --- | --- |
-| each track | 1,658 | 1,568 | 1,490 | 89.9% | 95.0% |
-| after one track is chosen per event | 1,409 | 1,376 | 1,296 | 92.0% | 94.2% |
+| each track | 1,658 | 1,573 | 1,502 | 90.6% | 95.5% |
+| after one track is chosen per event | 1,409 | 1,379 | 1,307 | 92.8% | 94.8% |
 
 Two runs that differ only in their shuffles agree on 96.7% to 98.0% of their
 significant pairs (redrawing each of the authors' p-values from 1,000
@@ -240,7 +240,7 @@ the code:
 - the code raises every rate below 10^(log2(N) − log2(400)) Hz to that floor,
   and each rate raised to its spike count too, which makes an unlikely position
   less unlikely; on the default session, decoding with the code's floored maps
-  passed in finds 96.6% of its significant pairs, against 93.6% without;
+  passed in finds 97.5% of its significant pairs, against 94.1% without;
 - the code zeroes a 20 ms time bin when no spike falls in it inside the event's
   bounds, while its last bin can reach past the event's end; the package zeroes
   a time bin by its own spikes.
@@ -277,7 +277,7 @@ the laps on both tracks) and least squares:
 | --- | --- | --- | --- | --- |
 | Paper (10 sessions) | 270 | 0.05 | 0.41 | F(1,268) = 186 |
 | Authors' code in Octave (9 sessions) | 227 | 0.0502 | 0.430 | F(1,225) = 169.6 |
-| Ours (9 sessions) | 225 | 0.0538 | 0.462 | F(1,223) = 191.6 |
+| Ours (9 sessions) | 225 | 0.0538 | 0.464 | F(1,223) = 193.3 |
 
 The Python chain run on the authors' own significant events gives the Octave
 row exactly (the same 227 cells), so the remaining difference is our judging.
@@ -290,7 +290,16 @@ exception keeps both tracks only when neither reaches 60%. The port was
 corrected after that result was seen; on the authors' own verdicts it now gives
 the code's choice on all 209 events significant on several tracks. The
 correction drops one track from each of two of our events (tracks the code
-drops from them too) and gives the row above. Both meet the criterion.
+drops from them too) and gave B = 0.0538, R² = 0.462, F(1,223) = 191.6.
+
+An audit then found two places where our judging did not follow the code, and
+both were changed after those results were seen. Each half now has the time bin
+it shares with the other zeroed when none of the half's own spikes (those on its
+side of the split) fall in it, as `replay_decoding_split_events.m` and
+`replay_scoring.m` do; before, any spike in the bin kept it. And `TIROLE_2022`
+now counts shuffles as the code does, k/n with ties counted
+(`replay_significance.m`), instead of (k + 1)/(n + 1). Judged again, the events
+give the row above. All three readings meet the criterion.
 
 What could not be matched: Rat 4 session 1 is not in the deposit; candidates
 come from single units only, on both sides; there is no pyramidal-cell filter
@@ -303,8 +312,8 @@ that matches none of the function's options). The paper does not say which
 made Figure 3A. Under `[]` an event significant on track 1 and on its
 re-exposure keeps either only with a 60% share; under `2` the first exposures
 and the re-exposures are judged apart, so an event can count for both. With
-`2`, that session's final events on tracks 1 and 2 go from 60 and 119 to 65 and
-133, and ours gives B = 0.0540, R² = 0.468, F(1,223) = 196.5.
+`2`, that session's final events on tracks 1 and 2 go from 60 and 119 to 66 and
+133, and ours gives B = 0.0541, R² = 0.471, F(1,223) = 198.3.
 
 ## Cite
 

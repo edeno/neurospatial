@@ -224,7 +224,7 @@ WORKED_RESULT: dict[str, Any] = {
     ),
     "source": f"{_PAPER}, eLife 11:e79031, Results and Figure 3A",
     "paper": 0.05,
-    #: B = 0.0538, R^2 = 0.462, F(1,223) = 191.6, p = 7e-32 over 225 stable
+    #: B = 0.0538, R^2 = 0.464, F(1,223) = 193.3, p = 5e-32 over 225 stable
     #: cells; the authors' code in Octave on the same files gives B = 0.0502,
     #: R^2 = 0.430, F(1,225) = 169.6 over 227.
     "ours": 0.0538,
@@ -237,8 +237,13 @@ WORKED_RESULT: dict[str, Any] = {
         "significant on one track, second half on another): B = 0.0537, R^2 = "
         "0.461, F(1,223) = 190.5. The code applies its 60% rule to those events "
         "too; the port was corrected after that result was seen, which drops "
-        "one track from each of two events and gives the result here. Both "
-        "meet the criterion"
+        "one track from each of two events and gives B = 0.0538, R^2 = 0.462, "
+        "F(1,223) = 191.6. After an audit, and after both results were seen, "
+        "the events were judged again with each half zeroing the time bin it "
+        "shares with the other by its own side's spikes "
+        "(replay_decoding_split_events.m) and the shuffles counted as the "
+        "code counts them (k/n, ties counted, replay_significance.m), which "
+        "gives the result here. All three meet the criterion"
     ),
     "parameters": (
         "the authors' RUN candidate events with ripple power of 3 SD or more "
@@ -270,8 +275,8 @@ WORKED_RESULT: dict[str, Any] = {
         "our Octave run and the port pass []. Under [] an event significant on "
         "a track and on its re-exposure keeps one only with a 60% share; under "
         "2 the two exposures are judged apart. With 2, that session's final "
-        "events on tracks 1 and 2 go from 60 and 119 to 65 and 133, and ours "
-        "gives B = 0.0540, R^2 = 0.468, F(1,223) = 196.5",
+        "events on tracks 1 and 2 go from 60 and 119 to 66 and 133, and ours "
+        "gives B = 0.0541, R^2 = 0.471, F(1,223) = 198.3",
     ),
     "attempted": None,
     "why": None,
