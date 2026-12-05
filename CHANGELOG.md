@@ -400,8 +400,8 @@
   well 3 the right.
 - Worked result, not met: the paper's per-visit counts at the reward wells,
   attempted on its six rats with `ripple_detection`'s `shin_2019` detector and
-  the `SHIN_2019` replay recipe. Over 1,488 visits we find 11.51 s of
-  immobility, 7.93 SWRs and 1.29 replay events per visit, against the paper's
+  the `SHIN_2019` replay recipe. Over 1,488 visits the second run found 11.51
+  s of immobility, 7.93 SWRs and 1.29 replay events per visit, against the paper's
   10.3 s, 7.3 and 0.9, and 87.0% of visits with two or more SWRs against
   85.7%, each within the mark fixed before the run; candidate events are 3.69
   per visit against 2.3, and 73.1% of visits hold two or more against 53.4%,
@@ -413,12 +413,24 @@
   lab's code do. The dataset's page lists what the files lack (the infrared
   beam times, interneuron labels, the ripple tetrodes) and the SWR counts
   measured without the detector's 15 ms minimum.
+- The shin_2019 worked result was run a third time, after the second run's
+  result was seen: the templates take correct trials only ("Only behaviorally
+  correct trials were included for replay"), each from the well exit at its
+  start well to the well entry at its end well, where the trials table's rows
+  had run from leaving one well to leaving the next; and `SHIN_2019` counts
+  shuffles as the lab's code does, k / n with ties not counted. Replay is now
+  1.38 events per visit (was 1.29) and candidates 3.65 (was 3.69), 72.1% of
+  visits holding two or more (was 73.1%); the same four of six marks hold.
+  Of the 113 calls added by not counting ties, 46 are events no shuffle beats
+  but many tie; no event has every shuffle tied. The second run's numbers are
+  kept as `shin_2019.PER_VISIT_EARLIER`; where a trial starts and ends is our
+  choice, and the place cells depend on it.
 - The `shin_2019` dataset's page gives how the line fit of the Jadhav lab's
   sleep-replay script (its sampling and p-value, run on the same candidates)
   changes the verdicts (`SHIN_2019`'s notes point there): on JS14, 51 events
-  are replay only for the recipe and 21 only for the script. The differences
-  come from its sampling and the random draws; the recipe's +1 in the p-value
-  changes no verdict at 1,500 shuffles.
+  are replay only for the recipe and 27 only for the script (21 in the second
+  run). The differences come from its sampling and the random draws; both
+  count shuffles as k / n with ties not counted.
 - `datasets.load` works under pandas 3.1 with warnings as errors: pandas 3.1
   deprecates the `future.infer_string` option that mat-io's import sets, and
   the guard that restores it no longer raises that deprecation warning. The

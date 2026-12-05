@@ -809,7 +809,7 @@ def _judge(job):
     return bool(result.is_replay), min(lab) < SHIN_2019.alpha
 
 
-def _per_visit(session, *, workers=6):
+def _per_visit(session, *, workers=3):
     """Shin et al. 2019's per-visit counts on one rat, as the worked result defines them.
 
     Returns
@@ -817,7 +817,9 @@ def _per_visit(session, *, workers=6):
     dict
         ``visits`` (the correct trials' visits, with ``swrs``, ``candidates``
         and ``replay`` counted by event start), ``n_place_cells`` per run
-        epoch, and the session's ``n_swrs``, ``n_candidates`` and ``n_judged``.
+        epoch, the session's ``n_swrs``, ``n_candidates`` and ``n_judged``,
+        ``n_windows`` (the template windows, ``_trajectory_windows``) and
+        ``untraveled`` (the (epoch, path) pairs with no template).
     """
     import dataclasses
     import multiprocessing
@@ -842,7 +844,7 @@ def _per_visit(session, *, workers=6):
     )
     visits = _well_visits(rec, speed)
     visits = visits[visits["correct"] & visits["entry"].notna()].reset_index(drop=True)
-    windows = _trajectory_windows(rec, speed)
+    trajectories = _trajectory_windows(rec, speed)
     envs = _trajectory_envs(rec, WELL_RADIUS)
     # The 3 Hz peak is read from the whole linearized maps, before the 15 cm cut
     # (the lab code tests max(linfield_hp) >= 3 before zeroing the well bins).
@@ -869,7 +871,7 @@ def _per_visit(session, *, workers=6):
                 speed=np.interp(times, rec.times, speed),
             )
             found = bounds(shin_2019(signals))
-            rates = _templates(rec, whole, speed, stable, epoch, found, windows)
+            rates = _templates(rec, whole, speed, stable, epoch, found, trajectories)
             peak = np.nanmax(
                 [np.nanmax(r.firing_rates, axis=1) for r in rates.values()], axis=0
             )
@@ -903,7 +905,9 @@ def _per_visit(session, *, workers=6):
         mine = visits[visits["epoch"] == epoch]
         for entry, leave in zip(mine["entry"], mine["exit"], strict=True):
             inside |= (chosen[:, 0] >= entry) & (chosen[:, 0] < leave)
-        place_rates = _templates(rec, envs, speed, stable[place], epoch, found, windows)
+        place_rates = _templates(
+            rec, envs, speed, stable[place], epoch, found, trajectories
+        )
         trains = [rec.spike_times[stable[k]] for k in place]
         for index, (start, stop) in enumerate(chosen[inside]):
             spikes, centers = event_rows(
@@ -946,6 +950,7 @@ def _per_visit(session, *, workers=6):
         "n_swrs": int(sum(len(e) for e in swrs)),
         "n_candidates": int(sum(len(e) for e in candidates)),
         "n_judged": len(jobs),
+        "n_windows": len(trajectories),
         "untraveled": missing,
         "swr_rows": np.concatenate(swrs),
         "rec": rec,
@@ -1112,6 +1117,7 @@ def test_per_visit_counts_on_js14(js14):
     assert js14["n_swrs"] == recorded["n_swrs"]
     assert js14["n_candidates"] == recorded["n_candidates"]
     assert js14["n_judged"] == recorded["n_judged"]
+    assert js14["n_windows"] == recorded["n_windows"]
     assert _criterion(summary) == recorded["criterion"]
 
 
@@ -1172,6 +1178,7 @@ def test_per_visit_counts_of_the_six_rats():
             "n_swrs",
             "n_candidates",
             "n_judged",
+            "n_windows",
             "ours_only",
             "lab_code_only",
         ):
