@@ -499,6 +499,19 @@ give the measured rates:
 
 ### Datasets
 
+- `aery_jones_2026`: Aery Jones et al. (2026) mouse medial entorhinal cortex
+  and CA1 Neuropixels units on an X-maze, all 218 sessions of DANDI 001701
+  (CC-BY-4.0), 12 mice over 20 days of a match- then nonmatch-to-sample task.
+  The default (402 units, 276 in medial entorhinal cortex) is checked by hand.
+  The environment is the maze's four 50 cm arms and centre arm fitted to the
+  tracked samples, linearized as in the paper, with the four reward ports as
+  regions; `rec.lfp` is the one LFP channel per probe. The files hold no trial
+  table. 61 sessions whose stored camera rate is too low (51 or 59 Hz) are
+  refused by the units check, and the summary says why. In the 104 files with
+  two probes the units cannot be assigned to a probe, so their `brain_region`
+  is missing. Head direction is labelled degrees but stored in radians, and
+  does not follow movement in 116 sessions; the summary of each session says
+  which.
 - `load("huszar_2022")` no longer raises `KeyError` for its reward table after
   `ndx_events` has been imported in the same Python session, and `kanter_2025`
   and `valero_2022` no longer show pynwb's "Ignoring ... cached namespace"

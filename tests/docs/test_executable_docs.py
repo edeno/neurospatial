@@ -39,6 +39,7 @@ OPT_IN = (
     "docs/user-guide/behavior-around-events.md",
     "docs/user-guide/video-annotation.md",
     "docs/user-guide/datasets.md",
+    "docs/datasets/aery_jones_2026.md",
     "docs/datasets/bhattarai_2020.md",
     "docs/datasets/carey_2019.md",
     "docs/datasets/comrie_2026.md",
