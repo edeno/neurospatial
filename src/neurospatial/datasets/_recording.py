@@ -1114,6 +1114,11 @@ def nwb_unit_table(
     return out, tuple(dict.fromkeys(out["brain_region"].dropna().astype(str)))
 
 
+def is_url(source: object) -> bool:
+    """Whether a session's source is a web address rather than a local path."""
+    return isinstance(source, str) and source.startswith(("https://", "http://"))
+
+
 def interval_rows(table: pd.DataFrame) -> NDArray[np.float64]:
     """The ``(n, 2)`` [start, stop) rows of an NWB interval table, sorted by start.
 

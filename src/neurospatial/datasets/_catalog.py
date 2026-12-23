@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from neurospatial._exceptions import InputError, _format_error
 from neurospatial.datasets._checks import Stated
 from neurospatial.datasets._lfp import LFPFile
-from neurospatial.datasets._recording import Provenance
+from neurospatial.datasets._recording import Provenance, is_url
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -74,7 +74,13 @@ class DatasetInfo:
         The archive and record, with its pinned version where it has one.
     stated : Stated
         The sampling rate and position span the checks compare each session
-        with, and a speed limit where a source states one.
+        with, and a speed limit where a source states one. A session whose
+        row states its own (tracked by other means than the rest) has them
+        here, in its own :attr:`SessionEntry.info`.
+    stream_only : str
+        Why the sessions' files are read by byte range rather than downloaded
+        (the registry's ``archive.stream_only``), for files too large to keep;
+        empty for files that are downloaded.
     """
 
     dataset: str
@@ -86,6 +92,7 @@ class DatasetInfo:
     license: str
     archive: str
     stated: Stated
+    stream_only: str = ""
 
 
 @dataclass(frozen=True)
@@ -149,7 +156,8 @@ class SessionEntry:
     Attributes
     ----------
     info : DatasetInfo
-        The dataset the session belongs to.
+        The dataset the session belongs to, with the facts stated for this
+        session.
     session : str
         The archive's own session id.
     archive : str
@@ -190,15 +198,6 @@ class SessionEntry:
     lfp_files : tuple of LFPFile
         The files that hold the session's LFP, fetched only on request; empty
         where the archive has none. The loader builds ``rec.lfp`` from them.
-    stream_only : str
-        Why the session's file is read by byte range rather than downloaded
-        (the registry's ``archive.stream_only``), for files too large to keep;
-        empty for a file that is downloaded.
-    own_stated : Stated or None
-        The facts the checks compare this session with, where its row states
-        its own (a ``stated`` block whose entries replace the dataset's: a
-        session tracked by other means than the rest); None to use the
-        dataset's. :attr:`stated` gives whichever applies.
     """
 
     info: DatasetInfo
@@ -219,13 +218,6 @@ class SessionEntry:
     members: tuple[Member, ...] = ()
     videos: tuple[VideoAsset, ...] = ()
     lfp_files: tuple[LFPFile, ...] = ()
-    stream_only: str = ""
-    own_stated: Stated | None = None
-
-    @property
-    def stated(self) -> Stated:
-        """The facts the checks compare this session with: its row's, else the dataset's."""
-        return self.info.stated if self.own_stated is None else self.own_stated
 
     @property
     def download_url(self) -> str:
@@ -266,7 +258,7 @@ class SessionEntry:
         """
         from neurospatial._results import software_version
 
-        if isinstance(source, str) and source.startswith(("https://", "http://")):
+        if is_url(source):
             fetched = datetime.now(timezone.utc)
         else:
             mtime = Path(source).stat().st_mtime
@@ -341,15 +333,17 @@ def _read(registry: dict[str, Any], name: str) -> tuple[SessionEntry, ...]:
             license=registry["license"],
             archive=_archive_name(archive),
             stated=_stated(registry["stated"], name),
+            stream_only=str(archive.get("stream_only", "")),
         )
         entries = tuple(
             _entry(
-                info,
+                replace(
+                    info, stated=_stated({**registry["stated"], **row["stated"]}, name)
+                )
+                if "stated" in row
+                else info,
                 row,
                 registry["paper_citation"],
-                stream_only=str(archive.get("stream_only", "")),
-                stated=registry["stated"],
-                registry_name=name,
             )
             for row in registry["sessions"]
         )
@@ -420,20 +414,11 @@ def _archive_name(archive: dict[str, Any]) -> str:
     return str(archive["name"])
 
 
-def _entry(
-    info: DatasetInfo,
-    row: dict[str, Any],
-    paper: str,
-    *,
-    stream_only: str,
-    stated: dict[str, Any],
-    registry_name: str,
-) -> SessionEntry:
+def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
     """One session row, with its download location and checksums checked.
 
     A row from an archive other than the dataset's gives its own
-    ``license`` and ``data_citation``; a row with its own ``stated`` block
-    replaces those entries of the dataset's ``stated``; a row read from
+    ``license`` and ``data_citation``; a row read from
     members of the archive at its ``url`` (a zip, read by byte range, or a
     CRCNS ``.tar.gz``, read from its start) gives ``members``, each with
     ``path``, ``sha256`` and ``size_bytes``, and a member that is a file of
@@ -496,12 +481,6 @@ def _entry(
         members=members,
         videos=videos,
         lfp_files=lfp_files,
-        stream_only=stream_only,
-        own_stated=(
-            _stated({**stated, **row["stated"]}, registry_name)
-            if "stated" in row
-            else None
-        ),
     )
 
 

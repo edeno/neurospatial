@@ -104,7 +104,11 @@ from numpy.typing import NDArray
 from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._recording import Conversion, Recording
-from neurospatial.datasets._tracks import nearest_segment, placement_tolerance
+from neurospatial.datasets._tracks import (
+    nearest_segment,
+    placement_tolerance,
+    track_graph,
+)
 
 if TYPE_CHECKING:
     from neurospatial import Environment
@@ -426,27 +430,16 @@ def _declared_tracks(
     session: str,
 ) -> tuple[Environment, Conversion, float | None]:
     """The tracks of the first exposure as one graph, placed by the drawn lines."""
-    import networkx as nx
-
     from neurospatial import Environment
 
-    graph = nx.Graph()
-    order = []
-    node = 0
-    starts, ends = [], []
-    for line in lines[:2]:
-        first = node
-        for point in line:
-            graph.add_node(node, pos=tuple(point.tolist()))
-            node += 1
-        for a in range(first, node - 1):
-            length = float(np.linalg.norm(line[a - first + 1] - line[a - first]))
-            graph.add_edge(a, a + 1, distance=length)
-            order.append((a, a + 1))
-            starts.append(line[a - first])
-            ends.append(line[a - first + 1])
+    nodes = dict(enumerate(np.concatenate(lines[:2])))
+    second_track = len(lines[0])  # its first node, not joined to the one before
+    order = [(k - 1, k) for k in range(1, len(nodes)) if k != second_track]
+    graph = track_graph(nodes, order)
     distance = nearest_segment(
-        positions[on_track], np.array(starts), np.array(ends)
+        positions[on_track],
+        np.array([nodes[a] for a, _ in order]),
+        np.array([nodes[b] for _, b in order]),
     ).distance
     width, quantile, evidence = placement_tolerance(
         distance,

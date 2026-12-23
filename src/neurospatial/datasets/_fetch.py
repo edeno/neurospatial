@@ -614,10 +614,11 @@ def open_nwb(source: str) -> Iterator[Any]:
         with its own version.
     """
     from neurospatial._optional import require_optional
+    from neurospatial.datasets._recording import is_url
 
     pynwb = require_optional("pynwb", extra="datasets", purpose="reading NWB files")
     h5py = require_optional("h5py", extra="datasets", purpose="reading NWB files")
-    if not source.startswith(("https://", "http://")):
+    if not is_url(source):
         with h5py.File(source, "r") as h5, _nwb_io(pynwb, h5, source) as io:
             yield io.read()
         return

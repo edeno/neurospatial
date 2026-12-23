@@ -84,6 +84,7 @@ from neurospatial.datasets._recording import (
     Conversion,
     Recording,
     interval_rows,
+    is_url,
     nwb_unit_table,
     tracked_mask,
 )
@@ -729,7 +730,7 @@ def _lfp_source(
     """The session's LFP, where a sibling file holds it; nothing is read here."""
     if not entry.lfp_files:
         return None
-    streamed = isinstance(source, str) and source.startswith(("https://", "http://"))
+    streamed = is_url(source)
     return LFPSource(
         dataset=entry.info.dataset,
         files=entry.lfp_files,

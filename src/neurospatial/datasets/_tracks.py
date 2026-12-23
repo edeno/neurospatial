@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -140,16 +140,20 @@ _EDGE_POINTS = 25
 _FIT_SEED = 0
 
 
+# A track graph's node: a name, or a number where the source draws only points.
+_Node = TypeVar("_Node", str, int)
+
+
 def track_graph(
-    nodes: Mapping[str, NDArray[np.float64]], edges: Sequence[tuple[str, str]]
+    nodes: Mapping[_Node, NDArray[np.float64]], edges: Sequence[tuple[_Node, _Node]]
 ) -> nx.Graph:
     """A track graph with the node positions, and the edges at their lengths.
 
     Parameters
     ----------
-    nodes : mapping of str to ndarray, shape (2,)
+    nodes : mapping of str or int to ndarray, shape (2,)
         Each node's position, in insertion order.
-    edges : sequence of (str, str)
+    edges : sequence of (node, node)
         The track's edges.
 
     Returns

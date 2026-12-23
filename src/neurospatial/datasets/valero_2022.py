@@ -103,6 +103,7 @@ from neurospatial.datasets._recording import (
     Conversion,
     Recording,
     interval_rows,
+    is_url,
     nwb_unit_table,
     tracked_mask,
 )
@@ -595,7 +596,7 @@ def _video(
             "scripts/fit_video_led_calibration.py for this session)",
         ),
     )
-    streamed = source.startswith(("https://", "http://"))
+    streamed = is_url(source)
     camera = VideoSource(
         dataset=entry.info.dataset,
         external_file=external,

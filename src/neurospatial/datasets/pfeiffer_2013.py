@@ -108,7 +108,6 @@ __all__ = [
 ]
 
 _PAPER = "Pfeiffer & Foster 2013"
-_PAPER_2015 = "Pfeiffer & Foster 2015"
 _MABOUDI = "Maboudi et al. 2018"
 _KRAUSE = (
     "Krause & Drugowitsch 2022's code (DrugowitschLab/HippocampalSWRDynamics at "
@@ -856,7 +855,7 @@ def load_session(
                 "seconds",
                 "inferred",
                 "nelpy stores times in seconds; the position samples are a "
-                f"median {1e3 / entry.stated.sampling_rate:.1f} ms apart "
+                f"median {1e3 / entry.info.stated.sampling_rate:.1f} ms apart "
                 f"(the paper's camera ran at 60 Hz) and the spikes, the position "
                 "and the 322 windows lie within one span, "
                 f"{support[0, 0]:.1f} to {support[-1, 1]:.1f} s",

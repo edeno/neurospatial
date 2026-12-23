@@ -368,7 +368,7 @@ def test_lfp_file_carries_the_sessions_stream_only_reason(synthetic, entry):
     path, *_ = synthetic
     rec = shin_2019.load_session(entry, path)
     (file,) = rec.lfp.files
-    assert file.stream_only == entry.stream_only != ""
+    assert file.stream_only == entry.info.stream_only != ""
 
 
 def test_byte_ranges_are_retried_and_reassembled(monkeypatch):
@@ -416,7 +416,7 @@ def test_load_streams_a_stream_only_session_that_is_not_cached(
     pytest.importorskip("pynwb")
     from neurospatial.datasets import _load, shin_2019
 
-    assert entry.stream_only
+    assert entry.info.stream_only
     seen = {}
     monkeypatch.setattr(_load, "_stream_url", lambda e: "https://streamed")
     monkeypatch.setattr(

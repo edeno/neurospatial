@@ -94,6 +94,8 @@ from neurospatial.datasets._params import alternate_within
 from neurospatial.datasets._recording import (
     Conversion,
     Recording,
+    interval_rows,
+    is_url,
     tracked_mask,
 )
 from neurospatial.datasets._tracks import (
@@ -665,8 +667,6 @@ MAZE_SIDE = 80.0
 TRACK_WIDTH = 7.0
 #: The LFP's stated rate, Hz.
 LFP_RATE = 1500.0
-#: The centre well's number in the trials table.
-CENTRE_WELL = 1
 #: The share of samples the placement tolerance holds.
 _TOLERANCE_QUANTILE = 0.99
 #: Rows read per byte-range request of the LFP, and requests at once.
@@ -784,10 +784,8 @@ def load_session(
         }
         row_groups = np.array([str(group.name) for group in electrodes["group"]])
         electrodes = electrodes[["group_name", "label", "location"]]
-        epoch_rows = (
-            read_intervals(nwb, interval_name="epoch intervals")
-            .intervals_table()[["start_time", "stop_time"]]
-            .to_numpy(dtype=np.float64)
+        epoch_rows = interval_rows(
+            read_intervals(nwb, interval_name="epoch intervals").intervals_table()
         )
         table = nwb.trials.to_dataframe().reset_index()
         described = {
@@ -815,10 +813,8 @@ def load_session(
         raise ValueError(msg)
     times = np.asarray(position.times, dtype=np.float64)
     positions = np.asarray(position.positions, dtype=np.float64)
-    order = np.argsort(epoch_rows[:, 0], kind="stable")
-    epoch_rows = epoch_rows[order]
     table = table.sort_values("start_time", kind="stable")
-    trial_rows = table[["start_time", "stop_time"]].to_numpy(dtype=np.float64)
+    trial_rows = interval_rows(table)
     holds = np.array(
         [
             ((trial_rows[:, 0] >= a) & (trial_rows[:, 0] < b)).any()
@@ -928,7 +924,7 @@ def _direct(source: str) -> str:
     S3; following it once makes each later byte-range read one request instead
     of two. A local path is returned unchanged.
     """
-    if not source.startswith(("https://", "http://")):
+    if not is_url(source):
         return source
 
     request = urllib.request.Request(source, method="HEAD")
@@ -981,13 +977,22 @@ def _unit_table(
     return table
 
 
+def _areas_both_ways(
+    tetrodes: NDArray[np.int_], electrodes: Any
+) -> tuple[NDArray[np.str_], NDArray[np.str_]]:
+    """Each unit's area, its ``electrodes`` value read as a tetrode and as a row."""
+    locations = _tetrode_locations(electrodes, "")
+    rows = electrodes["location"].to_numpy(dtype=str)
+    by_tetrode = np.array([locations[int(k)] for k in tetrodes])
+    by_row = np.where(
+        tetrodes < len(rows), rows[np.clip(tetrodes, 0, len(rows) - 1)], "none"
+    )
+    return by_tetrode, by_row
+
+
 def _region_conversion(tetrodes: NDArray[np.int_], electrodes: Any) -> Conversion:
     """Why a unit's ``electrodes`` value is a tetrode number, with the counts."""
-    locations = _tetrode_locations(electrodes, "")
-    by_tetrode = np.array([locations[int(k)] for k in tetrodes])
-    rows = electrodes["location"].to_numpy(dtype=str)
-    in_range = tetrodes < len(rows)
-    by_row = np.where(in_range, rows[np.clip(tetrodes, 0, len(rows) - 1)], "none")
+    by_tetrode, by_row = _areas_both_ways(tetrodes, electrodes)
     counts = ", ".join(
         f"{area} {int(np.sum(by_tetrode == area))}" for area in sorted(set(by_tetrode))
     )
@@ -1023,12 +1028,7 @@ def _electrode_watch_out(
     ``group_objects``, each object's location) puts on another tetrode, when
     those objects are numbered differently from ``group_name``.
     """
-    locations = _tetrode_locations(electrodes, "")
-    rows = electrodes["location"].to_numpy(dtype=str)
-    by_tetrode = np.array([locations[int(k)] for k in tetrodes])
-    by_row = np.where(
-        tetrodes < len(rows), rows[np.clip(tetrodes, 0, len(rows) - 1)], "none"
-    )
+    by_tetrode, by_row = _areas_both_ways(tetrodes, electrodes)
     wrong = int(np.sum(by_row != by_tetrode))
     text = (
         "The units table's 'electrodes' column holds each unit's tetrode number, "
@@ -1308,7 +1308,7 @@ def _lfp_source(
     unit: str,
 ) -> LFPSource:
     """The file's LFP, read by byte range on request; nothing is read here."""
-    streamed = isinstance(source, str) and source.startswith(("https://", "http://"))
+    streamed = is_url(source)
     names = _channel_names(electrodes)
     numbers = _tetrode_numbers(electrodes)
     channels = {
@@ -1331,7 +1331,7 @@ def _lfp_source(
                 sha256=entry.sha256,
                 size_bytes=entry.size_bytes,
                 asset_id=entry.asset_id,
-                stream_only=entry.stream_only,
+                stream_only=entry.info.stream_only,
             ),
         ),
         sampling_rate=LFP_RATE,
@@ -1439,7 +1439,7 @@ def _read_lfp_windows(
             and data.compression is None
             and data.dtype == np.dtype("<f8")
         )
-        ranged = location.startswith(("https://", "http://")) and contiguous
+        ranged = is_url(location) and contiguous
         offset = int(data.id.get_offset()) if ranged else 0
         found = []
         for first, stop in bounds:

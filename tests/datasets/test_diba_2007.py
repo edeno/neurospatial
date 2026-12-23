@@ -113,7 +113,7 @@ def _spikes_only(tmp_path, **metadata):
     payload = (folder / f"{SESSION}.eeg").read_bytes()
     registry = _registry(SESSION, len(payload), hashlib.sha256(payload).hexdigest())
     entry = _read(registry, "diba_2007.json")[0]
-    rec = run_checks(diba_2007.load_session(entry, folder), stated=entry.stated)
+    rec = run_checks(diba_2007.load_session(entry, folder), stated=entry.info.stated)
     return rec, eeg
 
 

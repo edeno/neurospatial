@@ -127,12 +127,12 @@ def load(
     from neurospatial.datasets._fetch import cache_root
 
     streamed = stream or (
-        bool(entry.stream_only) and not _cached(cache_root(cache), entry)
+        bool(entry.info.stream_only) and not _cached(cache_root(cache), entry)
     )
     source = _stream_url(entry) if streamed else fetch_session(entry, cache=cache)
     rec: Recording = module.load_session(entry, source)
     return run_checks(
-        rec, stated=entry.stated, accept_failed_checks=accept_failed_checks
+        rec, stated=entry.info.stated, accept_failed_checks=accept_failed_checks
     )
 
 
@@ -219,13 +219,13 @@ def fetch_all(dataset: str, *, cache: Path | None = None) -> list[Path]:
     entries = sessions(dataset)
     root = cache_root(cache)
     missing = [e for e in entries if not _cached(root, e)]
-    if too_large := [e for e in missing if e.stream_only]:
+    if too_large := [e for e in missing if e.info.stream_only]:
         names = [entry.session for entry in too_large]
         shown = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
         raise InputError(
             _format_error(
                 f"fetch_all({dataset!r}) cannot download {len(names)} of its "
-                f"sessions ({shown}): {too_large[0].stream_only}.",
+                f"sessions ({shown}): {too_large[0].info.stream_only}.",
                 why=f"their files total {_size(sum(e.size_bytes for e in too_large))}; "
                 "the registry marks them stream-only, read by byte range and "
                 "never downloaded.",

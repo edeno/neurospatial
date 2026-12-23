@@ -90,6 +90,7 @@ import os
 import re
 import warnings
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
@@ -125,6 +126,7 @@ from neurospatial.datasets._tracks import (
     nearest_segment,
     placement_tolerance,
     principal_line,
+    track_graph,
 )
 
 if TYPE_CHECKING:
@@ -220,7 +222,6 @@ EPOCHS = {
 }
 #: The rat whose tetrodes 1 to 8 are in CA1 and 9 to 16 in MEC (the README).
 REVERSED_RAT = "R2142"
-#: Truncation of the Z fit's squared distances, cm, and the samples it uses.
 #: Directions of travel are binned in degrees; the diagonal's peak lies at
 #: least this far from the runways'; a sample within the tolerance of a peak
 #: belongs to it.
@@ -857,6 +858,11 @@ def _light_bearing(trial: _Trial) -> float:
         raise ValueError(msg) from exc
 
 
+#: The Z's ends and corners in order along the track, and its runways.
+_Z_NODES = ("start", "corner_1", "corner_2", "end")
+_Z_EDGES = tuple(pairwise(_Z_NODES))
+
+
 def z_track_graph(nodes: NDArray[np.float64]) -> nx.Graph:
     """The Z-track as a graph of its four ends and corners.
 
@@ -872,19 +878,7 @@ def z_track_graph(nodes: NDArray[np.float64]) -> nx.Graph:
         Nodes ``start``, ``corner_1``, ``corner_2`` and ``end`` with ``pos``;
         edges along the track with ``distance``, cm.
     """
-    import networkx as nx
-
-    names = ("start", "corner_1", "corner_2", "end")
-    graph = nx.Graph()
-    for name, point in zip(names, nodes, strict=True):
-        graph.add_node(name, pos=(float(point[0]), float(point[1])))
-    for (a, pa), (b, pb) in zip(
-        zip(names, nodes, strict=True),
-        zip(names[1:], nodes[1:], strict=True),
-        strict=False,
-    ):
-        graph.add_edge(a, b, distance=float(np.linalg.norm(pb - pa)))
-    return graph
+    return track_graph(dict(zip(_Z_NODES, nodes, strict=True)), _Z_EDGES)
 
 
 def _axial_peaks(angle: NDArray[np.float64]) -> tuple[float, float]:
@@ -1197,7 +1191,7 @@ def _declared_track(
     graph = z_track_graph(nodes)
     env = Environment.from_graph(
         graph,
-        [("start", "corner_1"), ("corner_1", "corner_2"), ("corner_2", "end")],
+        list(_Z_EDGES),
         bin_size=BIN_SIZE,
         units="cm",
         name=f"olafsdottir_2016 {session}",
@@ -1217,13 +1211,11 @@ def _declared_track(
     return env, nodes, width, placement
 
 
-def _read_cut_for(
-    trial: _Trial, tetrode: int, n_spikes: int
-) -> NDArray[np.int64] | None:
-    """The trial's clusters for a tetrode, checked against its spikes; None without a cut."""
+def _read_cut_for(trial: _Trial, tetrode: int, n_spikes: int) -> NDArray[np.int64]:
+    """The trial's clusters for a tetrode, checked; all UNSORTED without a cut."""
     path = trial.cuts.get(tetrode)
     if path is None:
-        return None
+        return np.full(n_spikes, UNSORTED, dtype=np.int64)
     clusters, cut_for = read_cut(path)
     if cut_for != trial.stem or clusters.size != n_spikes:
         msg = (
@@ -1232,6 +1224,12 @@ def _read_cut_for(
         )
         raise ValueError(msg)
     return clusters
+
+
+def _tetrode_scale(settings: Any, tetrode: int) -> NDArray[np.float64]:
+    """Microvolts per stored unit of each of a tetrode's channels."""
+    channels = tetrode_channels(tetrode)
+    return np.array([microvolts_per_unit(settings, ch, 1) for ch in channels])
 
 
 class _Lost(NamedTuple):
@@ -1272,20 +1270,11 @@ def _tetrode_spikes(trials: list[_Trial], tetrode: int) -> _Spikes:
         if path is None:
             continue
         spikes = read_tetrode(path)
-        scale = np.array(
-            [
-                microvolts_per_unit(trial.settings, ch, 1)
-                for ch in tetrode_channels(tetrode)
-            ]
-        )
+        scale = _tetrode_scale(trial.settings, tetrode)
         n = spikes.times.size
         cut = _read_cut_for(trial, tetrode, n + spikes.n_lost)
         if spikes.n_lost:
-            gone = (
-                ()
-                if cut is None
-                else tuple(int(c) for c in np.unique(cut[n:]) if c > 0)
-            )
+            gone = tuple(int(c) for c in np.unique(cut[n:]) if c > 0)
             lost.append(
                 _Lost(
                     path.name, n, spikes.n_lost,
@@ -1293,16 +1282,14 @@ def _tetrode_spikes(trials: list[_Trial], tetrode: int) -> _Spikes:
                     trial.start + trial.duration, gone,
                 )
             )  # fmt: skip
-            cut = None if cut is None else cut[:n]
-        ids = np.full(n, UNSORTED, dtype=np.int64) if cut is None else cut
+        ids = cut[:n]
         times.append(spikes.times + trial.start)
         amplitudes.append((spikes.waveforms.max(axis=2) * scale).astype(np.float32))
         clusters.append(ids)
         which.append(np.full(n, index))
-        if cut is not None:
-            for cluster in np.unique(cut[cut > 0]):
-                waves = spikes.waveforms[cut == cluster].astype(np.float64)
-                means[index, int(cluster)] = waves.mean(axis=0) * scale[:, None]
+        for cluster in np.unique(ids[ids > 0]):
+            waves = spikes.waveforms[ids == cluster].astype(np.float64)
+            means[index, int(cluster)] = waves.mean(axis=0) * scale[:, None]
     if not times:
         empty = np.empty(0)
         return _Spikes(empty, np.empty((0, 4), np.float32), empty.astype(np.int64),
@@ -1335,11 +1322,7 @@ def read_waveforms(
     tetrode = int(electrode[1:])
     parts = []
     for tetrode_file, set_file in files[electrode]:
-        settings = read_set(folder / set_file)
-        scale = np.array(
-            [microvolts_per_unit(settings, ch, 1) for ch in tetrode_channels(tetrode)],
-            dtype=np.float32,
-        )
+        scale = _tetrode_scale(read_set(folder / set_file), tetrode).astype(np.float32)
         waves = read_tetrode(folder / tetrode_file).waveforms
         parts.append(waves.astype(np.float32) * scale[None, :, None])
     return np.concatenate(parts)
@@ -1445,7 +1428,6 @@ def _lfp_source(
     entry: SessionEntry, trials: list[_Trial], rat: str, folder: Path
 ) -> LFPSource | None:
     """The day's ``.egf`` LFP, one channel per file; nothing fetched."""
-    from neurospatial.datasets._lfp import LFPFile
 
     if not entry.lfp_files:
         return None
@@ -1468,12 +1450,7 @@ def _lfp_source(
             raise ValueError(msg)
         label = _channel_name(channel)
         layout[name] = (label, trial.start, channel)
-        files.append(
-            LFPFile(
-                path=file.path, sha256=file.sha256, size_bytes=file.size_bytes,
-                url=file.url, member=file.member, channels=(label,),
-            )
-        )  # fmt: skip
+        files.append(replace(file, channels=(label,)))
         tetrode = channel // 4 + 1
         described.setdefault(
             label,

@@ -187,14 +187,16 @@ def test_lfp_files_are_read_at_the_sessions_own_location():
 def test_a_row_can_state_its_own_facts():
     """A row's ``stated`` entries replace the dataset's for that session only."""
     registry = _registry("forli_2025")
+    row = registry["sessions"][0]
     own = {"value": 60.0, "basis": "inferred", "source": "tracked by other means"}
-    registry["sessions"][0]["stated"] = {"sampling_rate": own}
-    first, *rest = _read(registry, "forli_2025.json")
-    assert first.stated.sampling_rate == 60.0
-    assert first.stated.sampling_rate_basis == "inferred"
-    assert first.stated.position_span == first.info.stated.position_span
+    registry["sessions"].append(
+        {**row, "session": "other", "default": False, "stated": {"sampling_rate": own}}
+    )
+    first, other = _read(registry, "forli_2025.json")
+    assert other.info.stated.sampling_rate == 60.0
+    assert other.info.stated.sampling_rate_basis == "inferred"
+    assert other.info.stated.position_span == first.info.stated.position_span
     assert first.info.stated.sampling_rate != 60.0
-    assert all(entry.stated is entry.info.stated for entry in rest)
 
 
 def test_members_of_a_crcns_archive_download_the_archive():
