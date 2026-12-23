@@ -425,7 +425,10 @@
   so nelpy objects with HMMs and tuning curves can be read without running
   them. A pickle may call the functions the readers allow but not change
   them: one that tries (a `BUILD` on `numpy.dtype` that set its defaults
-  made every later read in the process fail) is refused.
+  made every later read in the process fail) is refused. So is an array whose
+  pickled state is set twice, or does not hold the data its shape and dtype
+  need: NumPy trusts that state, and a crafted `.npz` or `dill` file could crash
+  Python.
 - Worked result, not possible yet (its criterion is not met): on the one
   session with positions, `ripple_detection`'s
   `diba_2007` events judged with `DIBA_BUZSAKI_2007` put 41 of 46 significant

@@ -15,12 +15,14 @@ class's code, and ``dill``'s module and attribute helpers resolve only to
 NumPy's array and scalar reconstructors.
 
 Each function an allow-list resolves is wrapped in :class:`Sealed`, so a
-pickle can call it but cannot change it for later reads.
+pickle can call it but cannot change it for later reads. Arrays are rebuilt
+as :class:`_PickledArray`, which checks the state NumPy would trust.
 """
 
 from __future__ import annotations
 
 import io
+import math
 import pickle
 import pickletools
 import zipfile
@@ -115,12 +117,56 @@ class Sealed:
 _NDARRAY = object()
 
 
+class _PickledArray(np.ndarray):
+    """An array whose pickled state is checked, and set only once.
+
+    ``ndarray.__setstate__`` stores the new dtype before it checks the data,
+    so a second BUILD could turn the raw bytes of a float array into object
+    pointers, and it reads a list of objects without comparing its length
+    with the shape. Either crashes the interpreter. ``np.asarray`` gives the
+    plain array.
+    """
+
+    def __setstate__(self, state: Any, /) -> None:
+        """Set the array NumPy pickled: version, shape, dtype, order and data."""
+        problem = (
+            "a second state"
+            if self.__dict__.get("_built", False)
+            else _array_state_problem(state)
+        )
+        if problem is not None:
+            msg = f"refusing an array with {problem}"
+            raise pickle.UnpicklingError(msg)
+        super().__setstate__(state)
+        self._built = True
+
+
+def _array_state_problem(state: Any) -> str | None:
+    """What makes ``state`` unlike the state NumPy pickles for an array, if anything."""
+    if not isinstance(state, tuple) or len(state) != 5:
+        return "a state that is not (version, shape, dtype, order, data)"
+    _, shape, dtype, _, data = state
+    if not isinstance(shape, tuple) or any(
+        type(length) is not int or length < 0 for length in shape
+    ):
+        return f"shape {shape!r:.60}"
+    if not isinstance(dtype, np.dtype):
+        return f"dtype {dtype!r:.60}"
+    expected = list if dtype.hasobject else (bytes, str)
+    if not isinstance(data, expected):
+        return f"dtype {dtype} and its data as {type(data).__name__}"
+    size = math.prod(shape) * (1 if dtype.hasobject else dtype.itemsize)
+    if len(data) != size:
+        return f"shape {shape} and dtype {dtype} but {len(data)} items of data"
+    return None
+
+
 def _safe_reconstruct(cls: Any, shape: Any, dtype_code: Any) -> np.ndarray:
     """``_reconstruct`` of an empty placeholder array, the only call NumPy pickles make."""
     if cls is not _NDARRAY or shape != (0,) or dtype_code != b"b":
         msg = f"refusing _reconstruct({cls!r}, {shape!r}, {dtype_code!r})"
         raise pickle.UnpicklingError(msg)
-    array: np.ndarray = _reconstruct()(np.ndarray, (0,), b"b")
+    array: np.ndarray = _reconstruct()(_PickledArray, (0,), b"b")
     return array
 
 

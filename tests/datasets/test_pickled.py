@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import pickle
+import zipfile
 
 import numpy as np
 import pytest
@@ -16,6 +17,7 @@ from neurospatial.datasets._pickled import (
     SpikeUnpickler,
     pickle_imports,
     read_dill_pickle,
+    read_npz,
 )
 
 # A dill-style pickle, written opcode by opcode: {"f": a function built by
@@ -133,3 +135,74 @@ def test_a_dill_pickle_with_an_unlisted_dtype_is_refused():
         DillUnpickler(io.BytesIO(stream), ()).load()
     listed = b"\x80\x02cnumpy\ndtype\nVf8\n\x89\x88\x87R."
     assert DillUnpickler(io.BytesIO(listed), ()).load() == np.dtype("f8")
+
+
+_F8 = b"cnumpy\ndtype\nVf8\n\x89\x88\x87R"
+_O8 = b"cnumpy\ndtype\nVO8\n\x89\x88\x87R"
+_BYTES = b"C\x08AAAAAAAA"  # 8 bytes, one f8 or one object pointer
+
+_NEW_ARRAY = {
+    "npz": b"\x80\x03cnumpy.core.multiarray\n_reconstruct\n",
+    "dill": b"\x80\x03cdill.dill\n_get_attr\ncdill.dill\n_import_module\n"
+    b"Vnumpy.core.multiarray\n\x85RV_reconstruct\n\x86R",
+}
+
+
+def _state(shape, dtype, data):
+    """BUILD with NumPy's array state: version, shape, dtype, order, data."""
+    return b"(K\x01" + shape + dtype + b"\x89" + data + b"tb"
+
+
+# The first would crash Python by reading raw bytes as object pointers, the
+# second by reading 255 objects from a list of one.
+_CRASHING_STATES = {
+    "bytes as pointers": (
+        _state(b"K\x01\x85", _F8, _BYTES) + _state(b"K\x01\x85", _O8, _BYTES),
+        "a second state",
+    ),
+    "short list": (_state(b"K\xff\x85", _O8, b"]K\x01a"), "1 items of data"),
+    "raw objects": (_state(b"K\x01\x85", _O8, _BYTES), "its data as bytes"),
+    "short bytes": (_state(b"K\x02\x85", _F8, _BYTES), "8 items of data"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CRASHING_STATES))
+@pytest.mark.parametrize("reader", sorted(_NEW_ARRAY))
+def test_an_array_state_that_would_crash_numpy_is_refused(tmp_path, reader, name):
+    """Both readers refuse the file before NumPy trusts the state."""
+    states, match = _CRASHING_STATES[name]
+    stream = (
+        _NEW_ARRAY[reader] + b"cnumpy\nndarray\nK\x00\x85C\x01b\x87R" + states + b"."
+    )
+    if reader == "dill":
+        path = tmp_path / "session.nel"
+        path.write_bytes(stream)
+        with pytest.raises(pickle.UnpicklingError, match=match):
+            read_dill_pickle(path, ())
+        return
+    header = io.BytesIO()
+    np.lib.format.write_array_header_1_0(
+        header, {"descr": "|O", "fortran_order": False, "shape": ()}
+    )
+    path = tmp_path / "spikes.npz"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("spikes.npy", header.getvalue() + stream)
+    with pytest.raises(pickle.UnpicklingError, match=match):
+        read_npz(path)
+
+
+def test_arrays_of_every_layout_read_back():
+    """Shapes, orders and nested object arrays NumPy pickles survive the checks."""
+    arrays = {
+        "empty": np.empty((0, 3)),
+        "scalar": np.array(2.5),
+        "fortran": np.asfortranarray(np.arange(6.0).reshape(2, 3)),
+        "objects": np.array([[np.arange(2.0), None]], dtype=object),
+    }
+    for protocol in (3, 4):
+        stream = io.BytesIO(pickle.dumps(arrays, protocol=protocol))
+        out = SpikeUnpickler(stream).load()
+        for name in ("empty", "scalar", "fortran"):
+            np.testing.assert_array_equal(np.asarray(out[name]), arrays[name])
+        assert out["objects"].shape == (1, 2)
+        np.testing.assert_array_equal(out["objects"][0, 0], [0.0, 1.0])
