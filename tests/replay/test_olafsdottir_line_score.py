@@ -136,6 +136,57 @@ def test_min_on_track_outside_0_to_1_is_refused(track, event, value):
         )
 
 
+class TestNoLineIsSlowEnough:
+    """Every line at min_speed crosses the 40 cm track before min_on_track.
+
+    The event lasts 60 ms, so a line at 2000 cm/s travels 120 cm and is on the
+    track for at most 3 of the 7 time bins, 20 cm apart (0, 20 and 40 cm).
+    """
+
+    OPTIONS = {"band": 6.0, "zero_rows": "zero", "off_track": "zero"}  # noqa: RUF012
+
+    def test_refused_with_the_speed_that_is_too_fast(self, track, event):
+        with pytest.raises(
+            ValueError,
+            match=r"no line to score[\s\S]*min_on_track 0.5[\s\S]*travels 12\d",
+        ):
+            detect_trajectory_radon(
+                track,
+                *event,
+                min_speed=2000.0,
+                max_speed=3000.0,
+                min_on_track=0.5,
+                **self.OPTIONS,
+            )
+
+    def test_a_share_some_line_reaches_is_searched(self, track, event):
+        result = detect_trajectory_radon(
+            track,
+            *event,
+            min_speed=1000.0,
+            max_speed=3000.0,
+            min_on_track=0.5,
+            **self.OPTIONS,
+        )
+        # On the track for at least 3.5 time bins: 3 steps of 10 ms in 40 cm.
+        assert 1000.0 - 1e-6 <= abs(result.speed) <= 40.0 / 0.03 + 1e-6
+
+    def test_random_lines_name_min_on_track(self, track, event):
+        with pytest.raises(
+            ValueError, match=r"min_on_track 0.5[\s\S]*lower min_on_track"
+        ):
+            detect_trajectory_radon(
+                track,
+                *event,
+                min_speed=2000.0,
+                max_speed=3000.0,
+                min_on_track=0.5,
+                n_lines=500,
+                rng=0,
+                **self.OPTIONS,
+            )
+
+
 @pytest.mark.parametrize("option", [{"off_track": "zero"}, {"min_on_track": 0.5}])
 def test_options_for_lines_leaving_the_track_need_lines_that_can(track, event, option):
     posterior, times = event

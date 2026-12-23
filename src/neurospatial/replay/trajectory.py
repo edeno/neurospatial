@@ -1752,7 +1752,8 @@ def detect_trajectory_radon(
         ``line_ends="on_track"``); if ``n_lines`` is
         not a positive integer or ``rng`` an int below 0,
         or if no random line is both within the speed range and on the
-        track; if no speed of the dense grid reaches ``min_speed``.
+        track; if no speed of the dense grid reaches ``min_speed``, or no
+        line that fast is on the track for ``min_on_track`` of the time bins.
 
     See Also
     --------
@@ -2440,9 +2441,7 @@ class _ReplayLines:
             if n_lines is None
             else self._random_lines(n_lines, line_stream)
         )
-        if self.random:
-            self._require_a_searched_line(operation, line_stream)
-        elif not np.any(np.abs(self.speeds) >= self.min_speed - 1e-9):
+        if not self.random and not np.any(np.abs(self.speeds) >= self.min_speed - 1e-9):
             raise ValueError(
                 _format_error(
                     f"{operation} searches speeds up to "
@@ -2455,8 +2454,36 @@ class _ReplayLines:
                     fix="lower min_speed, raise max_speed or widen band",
                 )
             )
+        if self.random:
+            self._require_a_random_line(operation, line_stream)
+        elif self.min_on_track > 0:
+            self._require_a_grid_line(operation)
 
-    def _require_a_searched_line(
+    def _require_a_grid_line(self, operation: str) -> None:
+        """Refuse a grid of which no line is on the track for long enough."""
+        magnitudes = np.abs(self.speeds)
+        # Slow lines stay on the track longest, so the first speed usually passes.
+        for speed in self.speeds[np.argsort(magnitudes, kind="stable")]:
+            *_, in_speed_range, placed = self._search_mask(
+                np.full(self.start_positions.shape, speed), self.start_positions
+            )
+            if np.any(in_speed_range & placed):
+                return
+        slowest = float(magnitudes[magnitudes >= self.min_speed - 1e-9].min())
+        raise ValueError(
+            _format_error(
+                f"{operation} has no line to score: every line of at least "
+                f"min_speed {self.min_speed:g} units/s is on the track for a "
+                f"smaller share of the {self.elapsed.size} time bins than "
+                f"min_on_track {self.min_on_track:g}.",
+                why=f"the slowest of them, {slowest:g} units/s, travels "
+                f"{slowest * float(self.elapsed[-1]):g} units during the event, "
+                f"on a track {self.length:g} units long",
+                fix="lower min_speed or min_on_track",
+            )
+        )
+
+    def _require_a_random_line(
         self, operation: str, line_stream: tuple[Any, tuple[int, ...]]
     ) -> None:
         """Refuse random lines of which none is searched."""
@@ -2474,6 +2501,8 @@ class _ReplayLines:
         where = (
             "at the first and last time bins"
             if self.line_ends == "on_track"
+            else f"for at least min_on_track {self.min_on_track:g} of the time bins"
+            if self.min_on_track > 0
             else "at some time bin"
         )
         raise ValueError(
@@ -2487,8 +2516,9 @@ class _ReplayLines:
                 "event's image of time bins by position bins, so few lines, "
                 "or a narrow speed range, can leave none to score",
                 fix="draw more lines (Maboudi et al. 2018 drew n_lines=35000), "
-                "widen the range between min_speed and max_speed, or search "
-                "the dense grid with n_lines=None",
+                "widen the range between min_speed and max_speed, "
+                + ("lower min_on_track, " if self.min_on_track > 0 else "")
+                + "or search the dense grid with n_lines=None",
             )
         )
 
