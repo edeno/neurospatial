@@ -221,6 +221,36 @@ def test_members_of_a_crcns_archive_download_the_archive():
     assert entry.download_bytes == 1000 + 7
 
 
+@pytest.mark.parametrize(
+    ("location", "download_bytes"),
+    [
+        ({"url": "crcns", "member": "top/s/s.eeg"}, 1000),
+        ({"url": "https://x/s.zip", "member": "top/s/s.eeg"}, 60),
+        ({"url": "crcns"}, 60),
+    ],
+    ids=["in the tar.gz", "in a zip", "beside the tar.gz"],
+)
+def test_lfp_in_a_crcns_archive_downloads_the_archive(location, download_bytes):
+    """An LFP member of the session's .tar.gz costs the archive; other files their own size."""
+    from neurospatial.datasets._fetch import crcns_url
+
+    registry = _registry("forli_2025")
+    row = registry["sessions"][0]
+    row.pop("asset_id", None)
+    crcns = crcns_url("hc-3/top/s.tar.gz")
+    row["url"] = crcns if location["url"] == "crcns" else location["url"]
+    row["size_bytes"] = 1000
+    file = {"path": "s/s.eeg", "sha256": "c" * 64, "size_bytes": 60}
+    if "member" in location:
+        file["member"] = location["member"]
+    else:
+        file["url"] = crcns_url("hc-3/top/s.eeg")
+    row["lfp_files"] = [file]
+    (lfp,) = _read(registry, "forli_2025.json")[0].lfp_files
+    assert lfp.size_bytes == 60
+    assert lfp.download_bytes == download_bytes
+
+
 def _builder():
     path = ROOT / "scripts" / "build_dataset_registry.py"
     spec = importlib.util.spec_from_file_location("build_dataset_registry", path)

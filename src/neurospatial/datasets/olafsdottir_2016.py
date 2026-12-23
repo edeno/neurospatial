@@ -1354,7 +1354,7 @@ def read_session_lfp(
     sources: tuple[str | Path, ...],
     channels: tuple[str, ...],
     *,
-    layout: Mapping[str, tuple[str, float, int]],
+    layout: Mapping[str, tuple[str, float, float]],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Read ``.egf`` channels of the day's trials, in microvolts on the day's clock.
 
@@ -1364,15 +1364,15 @@ def read_session_lfp(
         The fetched ``.egf`` files holding ``channels``.
     channels : tuple of str
         ``"T<tetrode>.<channel>"`` names, in the order of the returned columns.
-    layout : Mapping[str, tuple of (str, float, int)]
+    layout : Mapping[str, tuple of (str, float, float)]
         For each ``.egf`` file name: the channel it holds, its trial's start
-        on the day's clock (s), and its recording channel from 0.
+        on the day's clock (s), and its microvolts per stored unit, from its
+        trial's ``.set`` file.
 
     Returns
     -------
     samples : ndarray, shape (n_time, n_channels)
-        Microvolts: stored values x ``microvolts_per_unit`` of the trial's
-        ``.set`` file.
+        Microvolts: stored values x the file's microvolts per stored unit.
     times : ndarray, shape (n_time,)
         Seconds on the day's clock: sample ``k`` (from 1) of a trial at its
         start plus ``k / 4800``.
@@ -1398,11 +1398,7 @@ def read_session_lfp(
         for name in channels:
             path = held[name]
             samples, rate, _ = read_continuous(path)
-            stem = path.name.split(".egf")[0]
-            settings = read_set(path.parent / f"{stem}.set")
-            block.append(
-                samples * microvolts_per_unit(settings, layout[path.name][2], 2)
-            )
+            block.append(samples * layout[path.name][2])
         if len({len(column) for column in block}) != 1:
             msg = f"the channels of the trial at {start:g} s differ in length"
             raise ValueError(msg)
@@ -1431,7 +1427,7 @@ def _lfp_source(
 
     if not entry.lfp_files:
         return None
-    layout: dict[str, tuple[str, float, int]] = {}
+    layout: dict[str, tuple[str, float, float]] = {}
     files = []
     described: dict[str, str] = {}
     for file in entry.lfp_files:
@@ -1449,7 +1445,8 @@ def _lfp_source(
             )
             raise ValueError(msg)
         label = _channel_name(channel)
-        layout[name] = (label, trial.start, channel)
+        scale = microvolts_per_unit(trial.settings, channel, 2)
+        layout[name] = (label, trial.start, scale)
         files.append(replace(file, channels=(label,)))
         tetrode = channel // 4 + 1
         described.setdefault(

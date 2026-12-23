@@ -212,6 +212,35 @@ def test_zip_member_is_read_by_its_own_checksum(tmp_path):
     assert samples.ravel().tolist() == [3.0, 3.0, 3.0]
 
 
+def test_the_notice_counts_the_archive_a_member_is_read_from(tmp_path, monkeypatch):
+    """Reaching a member of a CRCNS .tar.gz reads up to the whole archive."""
+    from neurospatial.datasets import _fetch
+
+    data = b"3\n3\n3\n"
+
+    def fetch_members(url, members, *, subdir, cache):
+        path = cache / subdir / "a.txt"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        return dict.fromkeys(members, path)
+
+    monkeypatch.setattr(_fetch, "fetch_members", fetch_members)
+    file = LFPFile(
+        path="s1/a.txt",
+        sha256=_digest(data),
+        size_bytes=len(data),
+        url=_fetch.crcns_url("hc-3/top/s1.tar.gz"),
+        member="top/s1/a.txt",
+        archive_size_bytes=2_000_000_000,
+    )
+    source = _source(
+        tmp_path, files=(file,), channels={"a": "tetrode 1"}, ripple_channels=()
+    )
+    assert source.size_bytes == len(data)
+    with pytest.warns(DownloadWarning, match=r"demo LFP: 2 GB in 1 file"):
+        source.fetch(cache=tmp_path / "cache")
+
+
 def test_a_file_naming_no_channels_is_always_fetched(tmp_path):
     """A file listing no channels (one per trial) is needed for any channel."""
     source = _source(tmp_path)
@@ -340,8 +369,13 @@ def _stream_only_source(tmp_path, monkeypatch):
 def test_a_stream_only_file_is_streamed_without_stream(tmp_path, monkeypatch):
     """fetch() never downloads a stream-only file; other files are downloaded."""
     source, seen = _stream_only_source(tmp_path, monkeypatch)
-    with pytest.warns(DownloadWarning, match=r"demo LFP: 39 B in 1 file\(s\)"):
+    with pytest.warns(DownloadWarning) as caught:
         source.fetch(["big", "a"])
+    streaming, downloading = (str(warning.message) for warning in caught)
+    assert "Streaming demo LFP: reading 1 file(s) of 40 GB" in streaming
+    assert "each file is 40 GB" in streaming
+    assert "demo LFP: 39 B in 1 file(s)" in downloading
+    assert {warning.filename for warning in caught} == {__file__}
     assert seen == ["https://stream/x", tmp_path / "cache" / "demo" / "s1" / "a.txt"]
 
 
@@ -352,6 +386,14 @@ def test_a_stream_only_file_in_the_cache_is_read_from_it(tmp_path, monkeypatch):
     cached.write_bytes(b"big")
     source.fetch(["big"])
     assert seen == [cached]
+
+
+def test_streaming_that_was_asked_for_is_not_announced(tmp_path, monkeypatch):
+    source, seen = _stream_only_source(tmp_path, monkeypatch)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        source.fetch(["big"], stream=True)
+    assert seen == ["https://stream/x"]
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -383,6 +385,20 @@ def test_lfp_reader_gives_microvolts_on_the_days_clock(day):
         microvolts_per_unit({"ADC_fullscale_mv": "1500", "gain_ch_32": "9000"}, 32, 2)
         == scale
     )
+
+
+def test_lfp_fetched_into_another_cache_needs_no_other_file(day, tmp_path):
+    """Only the ``.egf`` files are fetched there, not the trials' ``.set`` files."""
+    rec, _, folder, *_ = day
+    names = [Path(file.path).name for file in rec.lfp.files]
+    here = rec.lfp.reader(tuple(folder / name for name in names), ("T9.1",))
+    held = tmp_path / rec.lfp.dataset / SESSION
+    held.mkdir(parents=True)
+    for name in names:
+        shutil.copy(folder / name, held)
+    there = rec.lfp.fetch(cache=tmp_path)
+    for expected, found in zip(here, there, strict=True):
+        np.testing.assert_array_equal(found, expected)
 
 
 def test_runways_along_the_x_axis_are_one_direction_across_0_and_180_degrees():

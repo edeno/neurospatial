@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from neurospatial._exceptions import InputError, _format_error
-from neurospatial.datasets._catalog import SessionEntry, sessions
+from neurospatial.datasets._catalog import Member, SessionEntry, sessions
 from neurospatial.datasets._errors import DownloadWarning
 
 if TYPE_CHECKING:
@@ -210,7 +210,8 @@ def fetch_all(dataset: str, *, cache: Path | None = None) -> list[Path]:
         If the dataset is unknown, or a session not yet cached is
         stream-only (its registry says its file is too large to download).
     OSError
-        If the cache's disk has less free space than the download needs.
+        If the cache's disk has less free space than the files it would keep
+        need. Reading a member of an archive downloads more than it keeps.
     ValueError
         If a downloaded file's SHA-256 differs from the pinned one.
     """
@@ -243,11 +244,12 @@ def fetch_all(dataset: str, *, cache: Path | None = None) -> list[Path]:
         warnings.warn(sizes, DownloadWarning, stacklevel=2)
     else:
         logger.info(sizes)
+    stored = sum(_missing_stored_bytes(root, entry) for entry in missing)
     free = shutil.disk_usage(root).free
-    if needed > free:
+    if stored > free:
         raise OSError(
             _format_error(
-                f"Fetching {dataset} needs {_size(needed)} for {len(missing)} "
+                f"Storing {dataset} needs {_size(stored)} for {len(missing)} "
                 f"sessions, but {root} has {_size(free)} free.",
                 why="a download that fills the disk stops partway.",
                 fix="free space, or pass cache= (or set NEUROSPATIAL_DATA_DIR) "
@@ -336,9 +338,23 @@ def _missing_bytes(root: Path, entry: SessionEntry) -> int:
 
     if not entry.members:
         return entry.size_bytes
+    return archive_bytes(entry.url, entry.size_bytes, _missing_members(root, entry))
+
+
+def _missing_stored_bytes(root: Path, entry: SessionEntry) -> int:
+    """The bytes the session's files not yet in the cache will take there.
+
+    An archive is read as it downloads and only the members are kept.
+    """
+    if not entry.members:
+        return entry.size_bytes
+    return sum(member.size_bytes for member in _missing_members(root, entry))
+
+
+def _missing_members(root: Path, entry: SessionEntry) -> list[Member]:
+    """The session's members not yet in the cache."""
     folder = root / entry.info.dataset / entry.session
-    missing = [m for m in entry.members if not (folder / Path(m.path).name).exists()]
-    return archive_bytes(entry.url, entry.size_bytes, missing)
+    return [m for m in entry.members if not (folder / Path(m.path).name).exists()]
 
 
 def _stream_url(entry: SessionEntry) -> str:

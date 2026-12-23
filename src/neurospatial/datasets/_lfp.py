@@ -88,6 +88,9 @@ class LFPFile:
         DANDI file too large to keep (a session's whole NWB file); empty for
         a file that is downloaded. :meth:`LFPSource.fetch` streams such a
         file whatever its ``stream`` says, unless it is already in the cache.
+    archive_size_bytes : int or None, default None
+        The size of the archive at ``url``, for a ``member`` of one; None
+        where it is not known.
 
     Raises
     ------
@@ -104,6 +107,7 @@ class LFPFile:
     member: str | None = None
     channels: tuple[str, ...] = ()
     stream_only: str = ""
+    archive_size_bytes: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "channels", tuple(self.channels))
@@ -148,6 +152,24 @@ class LFPFile:
             return dandi_asset_url(self.asset_id)
         assert self.url is not None  # checked at construction
         return self.url
+
+    @property
+    def download_bytes(self) -> int:
+        """The bytes a download of the file reads.
+
+        A member of a CRCNS ``.tar.gz`` is read from the archive's start, so
+        it costs up to the whole archive; any other file costs its own size.
+        """
+        from neurospatial.datasets._fetch import crcns_path
+
+        if (
+            self.member is not None
+            and self.archive_size_bytes is not None
+            and self.url is not None
+            and crcns_path(self.url) is not None
+        ):
+            return self.archive_size_bytes
+        return self.size_bytes
 
 
 @dataclass(frozen=True)
@@ -274,7 +296,8 @@ class LFPSource:
         """Download the LFP once, verified, and read it.
 
         A download not yet cached is announced first with a
-        :class:`~neurospatial.datasets.DownloadWarning` giving its size.
+        :class:`~neurospatial.datasets.DownloadWarning` giving its size, and
+        so is a file streamed because it is too large to download.
 
         Parameters
         ----------
@@ -355,7 +378,20 @@ class LFPSource:
             )
         files = self._files_of(chosen)
         root = Path(cache) if cache is not None else self.cache
-        streamed = {file for file in files if stream or self._too_large(file, root)}
+        too_large = [file for file in files if self._too_large(file, root)]
+        if too_large and not stream:
+            from neurospatial.datasets._load import _size
+
+            warnings.warn(
+                f"Streaming {self.dataset} LFP: reading {len(too_large)} file(s) "
+                f"of {_size(sum(file.size_bytes for file in too_large))} by byte "
+                "range, whatever the channels up to all of the LFP in them, and "
+                "caching nothing, so every fetch reads it again "
+                f"({too_large[0].stream_only})",
+                DownloadWarning,
+                stacklevel=2,
+            )
+        streamed = set(files) if stream else set(too_large)
         kept = tuple(file for file in files if file not in streamed)
         downloaded = dict(zip(kept, self._download(kept, root), strict=True))
         sources = tuple(
@@ -408,7 +444,7 @@ class LFPSource:
         folder = cache_root(cache) / self.dataset
         missing = [file for file in files if not (folder / file.path).exists()]
         if missing:
-            total = _size(sum(file.size_bytes for file in missing))
+            total = _size(sum(file.download_bytes for file in missing))
             warnings.warn(
                 f"Downloading {self.dataset} LFP: {total} in {len(missing)} "
                 f"file(s) from {missing[0].download_url} into {folder}",

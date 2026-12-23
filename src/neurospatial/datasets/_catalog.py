@@ -455,7 +455,10 @@ def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
         for video in row.get("videos", ())
     )
     lfp_files = tuple(
-        _lfp_file(item, asset_id=asset_id, url=url) for item in row.get("lfp_files", ())
+        _lfp_file(
+            item, asset_id=asset_id, url=url, archive_size_bytes=int(row["size_bytes"])
+        )
+        for item in row.get("lfp_files", ())
     )
     location = row.get("asset_path") or row.get("file_name") or str(url)
     return SessionEntry(
@@ -484,7 +487,9 @@ def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
     )
 
 
-def _lfp_file(item: dict[str, Any], *, asset_id: Any, url: Any) -> LFPFile:
+def _lfp_file(
+    item: dict[str, Any], *, asset_id: Any, url: Any, archive_size_bytes: int
+) -> LFPFile:
     """One ``lfp_files`` row; without a location of its own, the session's."""
     own = item.get("asset_id") is not None or item.get("url") is not None
     return LFPFile(
@@ -495,6 +500,9 @@ def _lfp_file(item: dict[str, Any], *, asset_id: Any, url: Any) -> LFPFile:
         asset_id=item.get("asset_id") if own else asset_id,
         member=item.get("member"),
         channels=tuple(item.get("channels", ())),
+        archive_size_bytes=(
+            archive_size_bytes if item.get("member") and not own else None
+        ),
     )
 
 

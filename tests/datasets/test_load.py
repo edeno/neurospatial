@@ -270,11 +270,54 @@ def test_fetch_all_refuses_without_room(synthetic, monkeypatch):
     usage = types.SimpleNamespace(total=10_000, used=9_000, free=1_000)
     monkeypatch.setattr(_load.shutil, "disk_usage", lambda path: usage)
     with (
-        pytest.raises(OSError, match=r"needs 1.1 kB for 2 sessions.*1 kB free"),
+        pytest.raises(
+            OSError, match=r"Storing .* needs 1.1 kB for 2 sessions.*1 kB free"
+        ),
         pytest.warns(DownloadWarning, match="2 to download"),
     ):
         fetch_all(DATASET, cache=synthetic.cache)
     assert not (synthetic.cache / DATASET).exists()
+
+
+def test_fetch_all_needs_room_only_for_the_members_it_keeps(synthetic, monkeypatch):
+    """Two 40 B members of a 1 MB CRCNS archive need 80 B of disk, not 1 MB."""
+    from neurospatial.datasets._fetch import crcns_url
+
+    registry = synthetic.registry
+    first = registry["sessions"][0]
+    registry["sessions"] = [
+        {
+            **first,
+            "url": crcns_url("hc-3/top/s.tar.gz"),
+            "size_bytes": 1_000_000,
+            "members": [
+                {"path": f"top/s/{name}", "sha256": "0" * 64, "size_bytes": 40}
+                for name in ("s.clu.1", "s.res.1")
+            ],
+        }
+    ]
+    synthetic.registry_path.write_text(json.dumps(registry))
+    fetched = []
+    monkeypatch.setattr(
+        _load, "fetch_session", lambda entry, *, cache: fetched.append(entry.session)
+    )
+    announced = r"1 to download \(1 MB\)"
+
+    def with_free(free):
+        usage = types.SimpleNamespace(total=10_000, used=0, free=free)
+        monkeypatch.setattr(_load.shutil, "disk_usage", lambda path: usage)
+
+    with_free(79)
+    with (
+        pytest.raises(OSError, match=r"needs 80 B.*79 B free"),
+        pytest.warns(DownloadWarning, match=announced),
+    ):
+        fetch_all(DATASET, cache=synthetic.cache)
+    assert fetched == []
+    with_free(80)
+    with pytest.warns(DownloadWarning, match=announced):
+        fetch_all(DATASET, cache=synthetic.cache)
+    assert fetched == [first["session"]]
 
 
 def test_fetch_all_refuses_a_stream_only_session_before_downloading(synthetic):

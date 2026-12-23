@@ -417,7 +417,9 @@
 - Registries can name sessions read from members of a CRCNS `.tar.gz`
   (`_fetch.crcns_url`): one stream of the archive fetches every member
   needed, the LFP member likewise on request, and the download warning gives
-  the archive's size only when a member is missing. A row can state its own
+  the archive's size only when a member is missing, for the LFP too.
+  `fetch_all` compares the free disk space with the members it keeps, not with
+  the archives it reads. A row can state its own
   checked facts (`stated`), for a session tracked by other means than the
   rest of its dataset.
 - Readers for NeuroSuite `.xml`, `.res`/`.clu` and `.eeg` files, and
@@ -484,6 +486,8 @@
   file now carries the session's stream-only reason (`LFPFile.stream_only`),
   so `fetch()` streams it unless it is cached, and `fetch_all` refuses a
   dataset with an uncached stream-only session before downloading anything.
+  `fetch()` announces such a stream with a `DownloadWarning`, since it reads
+  gigabytes and caches nothing.
 - `rec.units["brain_region"]` reads the units table's `electrodes` column as
   the tetrode numbers it holds. pynwb reads it as rows of the electrodes table,
   which puts 35 of JS14's 72 units in the wrong area. The watch-out also warns
