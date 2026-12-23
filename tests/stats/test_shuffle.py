@@ -638,3 +638,25 @@ class TestShuffleTestResult:
             shuffle_type="time_bins",
         )
         assert result.is_significant(alpha=alpha) is expected
+
+
+@pytest.mark.parametrize(
+    ("alternative", "strictly", "ties"),
+    [("less", 1, 2), ("greater", 2, 2), ("two-sided", 1, 2)],
+)
+def test_p_values_with_ties_counted_or_left_out(alternative, strictly, ties):
+    """Null scores 1, 3, 3, 5, 6 around an event at 3; one 3 is off by round-off."""
+    from neurospatial.stats.shuffle import _shuffle_p_values
+
+    null = np.array([1.0, 3.0, 3.0 * (1 + 1e-15), 5.0, 6.0])
+    sides = 2 if alternative == "two-sided" else 1
+    for count_ties, k in ((True, strictly + ties), (False, strictly)):
+        for plus_one, tail in ((True, (k + 1) / 6), (False, k / 5)):
+            if count_ties and alternative != "greater":
+                # Counting ties compares exactly: the score just above 3 is
+                # not at most 3.
+                tail -= 1 / (6 if plus_one else 5)
+            p = _shuffle_p_values(
+                3.0, null, alternative, plus_one=plus_one, count_ties=count_ties
+            )
+            assert p == pytest.approx(min(sides * tail, 1.0))

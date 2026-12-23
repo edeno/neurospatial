@@ -57,6 +57,14 @@
   permutation that reverses a short straight line. Where the sources do not
   settle the rule (a percentile without its definition, or no formula), the
   notes say so and the preset keeps the defaults.
+- `WU_2017` does not hold its alpha on events of 2 to 4 time bins with spikes,
+  because its paper does not count shuffles that tie the event: of 600
+  simulated events with random positions it calls 30% with 3 bins and 8% with 4
+  replay, and every event with 2 bins. The notes and the replay guide say so,
+  and how to require more time bins.
+- `ReplayMethod` refuses `p_ties="exclude"` when the shuffles only test whether
+  a segment is found (such as `IGATA_2021`'s), where a shuffle can only tie the
+  event and every event with a segment would have the smallest p-value.
 - `bhattarai_2020`: with ties excluded, the 534 bursts without the SWR
   requirement give 148 replays, not 147 (27.7%, against the permuted-cell
   null's 95th percentile of 19.9%, now pinned; the 20.1% recorded before is not

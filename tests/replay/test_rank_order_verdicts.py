@@ -141,6 +141,39 @@ def test_diba_prefers_the_template_with_more_cells(place_code):
     assert chosen.template == "all"
 
 
+def test_diba_breaks_a_tie_in_cells_by_the_size_of_rho_not_its_sign():
+    """Reverse replay of one direction: rho = -1 beats a weak positive rho.
+
+    12 cells have fields in order along "right_runs" and in a random order
+    along "left_runs". They fire in the reverse of "right_runs", so both
+    templates have 12 active cells and "right_runs" has the larger |rho|.
+    """
+    env = Environment.linear_track(
+        endpoints=[[0.0, 0.0], [200.0, 0.0]], bin_size=4.0, units="cm"
+    )
+    x = env.bin_centers[:, 0]
+    centers = np.linspace(5.0, 195.0, 12)
+    shuffled = np.random.default_rng(1).permutation(centers)
+    templates = {
+        "left_runs": 20 * np.exp(-((x - shuffled[:, None]) ** 2) / 200),
+        "right_runs": 20 * np.exp(-((x - centers[:, None]) ** 2) / 200),
+    }
+    spikes = _firing(range(11, -1, -1), n_cells=12, step=0.01)
+    other = stats.spearmanr(-centers, shuffled).statistic
+    assert 0 < other < 0.5  # a choice by signed rho would take "left_runs"
+    result = detect_rank_order_replay(
+        env,
+        spikes,
+        (1.0, 1.12),
+        templates,
+        rank_order_method=DIBA_BUZSAKI_2007,
+        rng=0,
+    )
+    assert result.template == "right_runs"
+    assert result.score == pytest.approx(-1.0)
+    assert result.is_replay
+
+
 def test_only_the_chosen_template_is_shuffled(place_code, monkeypatch):
     """The template is chosen without p-values, so one cell-order test runs.
 

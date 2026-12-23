@@ -632,7 +632,10 @@ class ReplayMethod:
         ties, one the shuffle cannot change (a two-bin line under time-bin
         permutation, or a shuffle that leaves the posterior as it is), has
         ``k = 0`` and is always called replay, whatever it holds, as it is
-        under those papers' rule. Unused without nulls.
+        under those papers' rule. ``"exclude"`` is refused when the shuffles
+        only test whether a segment is found (``segmentation`` without a
+        ``score`` or ``tested_quantities``): such a shuffle can only tie the
+        event. Unused without nulls.
     p_comparison : {"<", "<="}
         How the p-value is compared with ``alpha``: ``p < alpha``, or ``p <=
         alpha`` for a paper that keeps an event at the threshold. Equality
@@ -826,6 +829,24 @@ class ReplayMethod:
         _check_p_rule(
             self.p_count, self.p_ties, self.p_comparison, f"ReplayMethod {self.name!r}"
         )
+        if (
+            self.p_ties == "exclude"
+            and self.nulls
+            and self.score is None
+            and not self.tested_quantities
+        ):
+            raise ValueError(
+                _format_error(
+                    f"ReplayMethod {self.name!r}: p_ties='exclude' cannot be used "
+                    "when the shuffles test whether a trajectory segment is found.",
+                    why="an event either has a segment or not, so a shuffle with "
+                    "one can only tie the event: with ties left out no shuffle "
+                    "would count, and every event with a segment would have "
+                    "the smallest p-value",
+                    fix="use p_ties='count', or give a score or "
+                    "tested_quantities to test",
+                )
+            )
         if not (self.nulls or self.criteria or self.segmentation is not None):
             raise ValueError(
                 _format_error(
@@ -4427,6 +4448,15 @@ WU_2017 = ReplayMethod(
         "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
         "null loses the correlation of overlapping rows, and a 5% test "
         "rejected 11.5% of simulated events with no sequence, against 5.2% on "
+        "The test does not hold its alpha on events of 2 to 4 time bins with "
+        "spikes. An order of the bins and its reverse have the same R², so 3 "
+        "bins have 3 different R² values and 4 bins 12, and an event already "
+        "in its best order has p = 0: by chance 1 event in 3 and 1 in 12. Of "
+        "600 simulated events with positions drawn at random, 30% with 3 "
+        "bins and 8% with 4 were called replay, and 4 to 8% with 5 to 12. "
+        "Every event with 2 bins is. The paper states no smallest number of "
+        "time bins; to require one, add ReplayCriterion('n_time_bins', '>=', "
+        "5) to criteria.",
         "tiled 20 ms bins.",
         "Mou et al. (2022; Mou, X., Pokhrel, A., Suresh, P., & Ji, D., "
         "Observational learning promotes hippocampal remote awake replay "

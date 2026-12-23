@@ -20,7 +20,7 @@ from neurospatial.replay import (
     matched_alpha,
     weighted_correlation,
 )
-from neurospatial.replay.methods import DIBA_BUZSAKI_2007
+from neurospatial.replay.methods import DIBA_BUZSAKI_2007, IGATA_2021
 from neurospatial.stats.shuffle import ShuffleTestResult
 
 DT = 0.02
@@ -295,3 +295,34 @@ def test_an_event_every_shuffle_ties_passes_only_when_ties_are_excluded(
     assert np.all(test.null_scores == test.observed_score)
     assert result.p_value == (1.0 if p_ties == "count" else 0.0)
     assert result.is_replay is is_replay
+
+
+def test_ties_cannot_be_excluded_when_the_shuffles_only_look_for_a_segment():
+    """A shuffle with a segment ties the event, so none could count against it."""
+    with pytest.raises(ValueError, match="trajectory segment is found"):
+        dataclasses.replace(IGATA_2021, p_ties="exclude")
+    with_score = dataclasses.replace(
+        IGATA_2021, score=weighted_correlation, p_ties="exclude"
+    )
+    assert with_score.p_ties == "exclude"
+
+
+@pytest.mark.parametrize(("p_ties", "p_value"), [("count", 1.0), ("exclude", 0.01)])
+def test_tested_quantities_count_ties_as_the_method_says(sweep, p_ties, p_value):
+    """A decoded position that never moves: every permutation has the same jump.
+
+    WIDLOSKI_FOSTER_2025 tests its mean jump this way. 99 ties of 99 give
+    100 / 100 when they count and 1 / 100 when they do not.
+    """
+    env, _, times = sweep
+    posterior = np.zeros((len(times), env.n_bins))
+    posterior[:, 5] = 1.0
+    method = _method(
+        score=None,
+        nulls=("time_bin_permutation",),
+        p_ties=p_ties,
+        tested_quantities={"mean_mean_jump": "less"},
+    )
+    result = detect_replay(env, posterior, times, replay_method=method, rng=0)
+    assert result.tested_p_values["mean_mean_jump"] == pytest.approx(p_value)
+    assert result.is_replay == (p_ties == "exclude")
