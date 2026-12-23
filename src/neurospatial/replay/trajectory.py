@@ -68,7 +68,7 @@ import contextlib
 import operator
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -2027,13 +2027,47 @@ def _require_closed_loop(env: Environment, operation: str) -> None:
     )
 
 
+class _LineOptions(NamedTuple):
+    """The checked options of one line search, which with its geometry identify it.
+
+    Attributes
+    ----------
+    band : float
+        Half-width of the band around a trajectory, in environment units.
+    max_speed : float
+        Largest speed searched, in environment units per second; ``np.inf``
+        with ``line_ends="on_track"`` for no bound beyond the track's.
+    min_speed : float
+        Smallest speed searched, in environment units per second.
+    wrap : bool
+        Whether the track is a closed loop.
+    line_ends, off_track, min_on_track, zero_rows
+        As for :func:`detect_trajectory_radon`.
+    n_lines : int or None
+        None for the dense grid; else the number of random lines.
+    line_stream : tuple
+        Identity of the random lines' stream, from :func:`_line_stream`.
+    """
+
+    band: float
+    max_speed: float
+    min_speed: float
+    wrap: bool
+    line_ends: str
+    off_track: str
+    min_on_track: float
+    zero_rows: str
+    n_lines: int | None
+    line_stream: tuple[Any, tuple[int, ...]]
+
+
 def _prepare_replay_lines(
     env: Environment,
     posterior: NDArray[np.float64],
     times: NDArray[np.float64],
     *,
-    band: float | None,
-    max_speed: float | None,
+    band: float | None = None,
+    max_speed: float | None = None,
     min_speed: float = 0.0,
     wrap: bool = False,
     line_ends: str = "any",
@@ -2111,26 +2145,9 @@ def _prepare_replay_lines(
             )
         )
     elapsed = times - times[0]
-    line_stream = _line_stream(rng)
-    reused = _REUSED_LINES.get()
-    key = None
-    if reused is not None:
-        arrays = (starts, stops, order, elapsed)
-        key = (
-            *(np.asarray(values).tobytes() for values in arrays),
-            *(band, speed_bound, min_speed, wrap, line_ends, off_track),
-            *(min_on_track, zero_rows, n_lines, line_stream),
-        )
-        if reused and reused[0] == key:
-            return reused[1], posterior
-    lines = _ReplayLines(
-        starts,
-        stops,
-        order,
-        elapsed,
-        float(band),
-        speed_bound,
-        operation,
+    options = _LineOptions(
+        band=float(band),
+        max_speed=speed_bound,
         min_speed=float(min_speed),
         wrap=bool(wrap),
         line_ends=line_ends,
@@ -2138,8 +2155,16 @@ def _prepare_replay_lines(
         min_on_track=float(min_on_track),
         zero_rows=zero_rows,
         n_lines=None if n_lines is None else int(n_lines),
-        line_stream=line_stream,
+        line_stream=_line_stream(rng),
     )
+    reused = _REUSED_LINES.get()
+    key = None
+    if reused is not None:
+        arrays = (starts, stops, order, elapsed)
+        key = (*(np.asarray(values).tobytes() for values in arrays), options)
+        if reused and reused[0] == key:
+            return reused[1], posterior
+    lines = _ReplayLines(starts, stops, order, elapsed, options, operation)
     if reused is not None:
         reused[:] = [key, lines]
     return lines, posterior
@@ -2344,31 +2369,10 @@ class _ReplayLines:
         Bin numbers in track order.
     elapsed : NDArray[np.float64], shape (n_time_bins,)
         Time of each time bin since the first, in seconds.
-    band : float
-        Half-width of the band around a trajectory, in environment units.
-    max_speed : float
-        Largest speed searched, in environment units per second; ``np.inf``
-        with ``line_ends="on_track"`` for no bound beyond the track's.
+    options : _LineOptions
+        The search's checked options.
     operation : str
         The calling function, for the refusal message.
-    min_speed : float, default=0.0
-        Smallest speed searched, in environment units per second.
-    wrap : bool, default=False
-        Whether the track is a closed loop.
-    line_ends : {"any", "on_track"}, default="any"
-        Which trajectories are searched (see :func:`detect_trajectory_radon`).
-    off_track : {"band_median", "bin_median", "zero"}, default="band_median"
-        What a time bin off the track holds (see
-        :func:`detect_trajectory_radon`).
-    min_on_track : float, default=0.0
-        Smallest share of the time bins on the track of a searched
-        trajectory.
-    zero_rows : {"refuse", "line_median", "zero"}, default="refuse"
-        How all-zero rows are scored (see :func:`detect_trajectory_radon`).
-    n_lines : int or None, default=None
-        None for the dense grid; else the number of random lines.
-    line_stream : tuple
-        Identity of the random lines' stream, from :func:`_line_stream`.
     """
 
     # Memory budgets, in array elements of 8 bytes: the nonzeros of one
@@ -2390,30 +2394,25 @@ class _ReplayLines:
         stops: NDArray[np.float64],
         order: NDArray[np.intp],
         elapsed: NDArray[np.float64],
-        band: float,
-        max_speed: float,
+        options: _LineOptions,
         operation: str,
-        *,
-        min_speed: float = 0.0,
-        wrap: bool = False,
-        line_ends: str = "any",
-        off_track: str = "band_median",
-        min_on_track: float = 0.0,
-        zero_rows: str = "refuse",
-        n_lines: int | None = None,
-        line_stream: tuple[Any, tuple[int, ...]] = (0, ()),
     ) -> None:
+        band, n_lines, line_stream = options.band, options.n_lines, options.line_stream
         self.order = order
-        self.min_speed = min_speed
-        self.max_speed = max_speed
         self.elapsed = elapsed
         self.band = band
-        self.wrap = wrap
-        self.line_ends = line_ends
-        self.off_track = off_track
-        self.min_on_track = min_on_track
-        self.zero_rows = zero_rows
+        self.max_speed = options.max_speed
+        self.min_speed = options.min_speed
+        self.wrap = options.wrap
+        self.line_ends = options.line_ends
+        self.off_track = options.off_track
+        self.min_on_track = options.min_on_track
+        self.zero_rows = options.zero_rows
         self.random = n_lines is not None
+        # Whether a time bin where a trajectory is off the track holds mass.
+        self.off_track_holds_mass = (
+            not self.wrap and self.line_ends == "any" and self.off_track != "zero"
+        )
         self.track_start, self.track_end = float(starts[0]), float(stops[-1])
         self.length = self.track_end - self.track_start
         n_on_track = int(np.ceil(self.length * _LINES_PER_BAND / band - 1e-9))
@@ -2443,12 +2442,12 @@ class _ReplayLines:
         )
         if self.random:
             self._require_a_searched_line(operation, line_stream)
-        elif not np.any(np.abs(self.speeds) >= min_speed - 1e-9):
+        elif not np.any(np.abs(self.speeds) >= self.min_speed - 1e-9):
             raise ValueError(
                 _format_error(
                     f"{operation} searches speeds up to "
                     f"{float(np.abs(self.speeds).max()):g} units/s, all below "
-                    f"min_speed {min_speed:g}.",
+                    f"min_speed {self.min_speed:g}.",
                     why="speeds are spaced so that neighboring trajectories end "
                     "band / 5 apart, so a short event has few, widely spaced "
                     "speeds; with line_ends='on_track' they reach the track's "
@@ -2656,7 +2655,7 @@ class _ReplayLines:
         n_cumulative = n_time * len(self.knots)
         values = np.zeros((n_cumulative + 2 * n_time + 1, n_events))
         values[:n_cumulative] = cumulative.reshape(n_events, -1).T
-        if not self.wrap and self.line_ends == "any" and self.off_track != "zero":
+        if self.off_track_holds_mass:
             off_track = (
                 np.median(mass, axis=-1)
                 if self.off_track == "bin_median"
@@ -3107,7 +3106,7 @@ class _ReplayLines:
             row_parts.append(row)
             column_parts.append(time * len(self.knots) + len(self.knots) - 1)
             weight_parts.append(laps / n_time)
-        if not self.wrap and self.line_ends == "any" and self.off_track != "zero":
+        if self.off_track_holds_mass:
             # Off-track time bins are those before the first and after the
             # last on the track (a trajectory is monotonic, so its time bins
             # on the track are a run): prefix sums of the off-track mass at

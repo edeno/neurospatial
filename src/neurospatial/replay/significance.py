@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import inspect
+import itertools
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
@@ -696,16 +697,18 @@ def replay_significance(
         decoded_posterior = _probability_rows(
             decoded_posterior, _OPERATION, allow_empty=True, takes_joint=True
         )
-    posterior = decoded_posterior
-    if empty_time_bins == "zero":
-        posterior = _zeroed_event_rows(posterior, spike_counts)
-    score, options = _unwrap_partial(score, dict(score_options or {}))
+    generator = np.random.default_rng(rng)
+    score, options, posterior, reads = _score_inputs(
+        score,
+        score_options,
+        decoded_posterior,
+        spike_counts,
+        empty_time_bins,
+        generator,
+    )
     spec = _score_specs().get(score)
     if use_absolute is None:
         use_absolute = spec is not None and spec.signed
-    generator = np.random.default_rng(rng)
-    if _takes_rng(score) and "rng" not in options:
-        options["rng"] = int(generator.integers(2**63 - 1))
     run = _nulls_to_run(nulls, spike_counts, encoding_models, dt, pseudo_event_pool)
     decoder = None
     if any(name in run for name in _DECODING_NULLS):
@@ -713,7 +716,6 @@ def replay_significance(
         assert encoding_models is not None
         assert dt is not None
         decoder = _EventDecoder(env, encoding_models, dt, prior, template)
-    reads = _share_reading(score, options)
     scorer = _scorer_for(
         score, track_env, _read_share(posterior, reads), times, options
     )
@@ -1125,28 +1127,29 @@ def _null_scores(
     return null_scores
 
 
-def _row_shuffles(posterior: Any, shuffled: Iterable[Any]) -> Iterable[Any]:
-    """Shuffles of each row on its own, of a share's rows given the template.
+def _row_shuffles(
+    posterior: Any,
+    shuffle: Callable[[NDArray[np.float64]], Iterable[NDArray[np.float64]]],
+) -> Iterable[Any]:
+    """``shuffle`` applied to each row on its own, of a share's rows given the template.
 
-    ``shuffled`` shuffles ``posterior``'s rows, or a :class:`_Share`'s
-    posterior given the template; each shuffled share keeps the template's
-    probability in each time bin.
+    Each shuffled :class:`_Share` keeps the template's probability in each
+    time bin.
     """
     if not isinstance(posterior, _Share):
-        return shuffled
-    return (posterior.with_rows(rows) for rows in shuffled)
+        return shuffle(posterior)
+    return (posterior.with_rows(rows) for rows in shuffle(posterior.conditional))
 
 
 def _column_cycle_shuffles(event: _EventShuffles) -> Iterable[Any]:
     """Each row shifted circularly along the track by a random distance."""
     from neurospatial.replay.nulls import shuffle_posterior_circular
 
-    posterior = event.posterior
     return _row_shuffles(
-        posterior,
-        shuffle_posterior_circular(
+        event.posterior,
+        lambda rows: shuffle_posterior_circular(
             event.track_env,
-            getattr(posterior, "conditional", posterior),
+            rows,
             n_shuffles=event.n_shuffles,
             rng=event.generator,
             **event.options["column_cycle"],
@@ -1250,12 +1253,11 @@ def _column_cycle_weighted_shuffles(
 
     pool = event.pool
     assert pool is not None  # _validated_pool runs for every pool null.
-    posterior = event.posterior
     return _row_shuffles(
-        posterior,
-        shuffle_posterior_weighted_circular(
+        event.posterior,
+        lambda rows: shuffle_posterior_weighted_circular(
             event.track_env,
-            getattr(posterior, "conditional", posterior),
+            rows,
             _pool_mean(pool),
             **event.options["column_cycle_weighted"],
             n_shuffles=event.n_shuffles,
@@ -1793,14 +1795,13 @@ def _require_reproducible_decode(decoded: Any, posterior: Any) -> None:
     A template's :class:`_Share` is compared by its posterior given the
     template and the template's probability.
     """
-
-    def parts(rows: Any) -> list[NDArray[np.float64]]:
-        if isinstance(rows, _Share):
-            return [rows.conditional, np.exp(rows.log_probability)]
-        return [np.asarray(rows, dtype=np.float64)]
-
-    pairs = list(zip(parts(decoded), parts(posterior), strict=False))
-    if len(parts(decoded)) != len(parts(posterior)) or not all(
+    pairs = [(decoded, posterior)]
+    if isinstance(posterior, _Share):
+        pairs = [
+            (decoded.conditional, posterior.conditional),
+            (np.exp(decoded.log_probability), np.exp(posterior.log_probability)),
+        ]
+    if not all(
         a.shape == b.shape and np.allclose(a, b, rtol=1e-5, atol=1e-7) for a, b in pairs
     ):
         raise ValueError(
@@ -2138,8 +2139,13 @@ def _share_reading(
     share's peak probabilities with chance. ``"conditional"``: the
     posterior given the template, rows that sum to 1, for every other score.
     """
-    spec = _score_specs().get(score)
-    return "conditional" if spec is None else spec.reads_share(options)
+    from neurospatial.replay.methods import _segment_detected, _trajectory_quantity
+
+    if score in (_segment_detected, _trajectory_quantity):
+        return "share"
+    if score is weighted_correlation and options.get("row_normalization") == "none":
+        return "weights"
+    return "conditional"
 
 
 def _read_share(posterior: Any, reads: _ShareReading) -> Any:
@@ -2147,6 +2153,28 @@ def _read_share(posterior: Any, reads: _ShareReading) -> Any:
     if not isinstance(posterior, _Share) or reads == "share":
         return posterior
     return posterior.weights if reads == "weights" else posterior.conditional
+
+
+def _score_inputs(
+    score: Callable[..., Any],
+    score_options: Mapping[str, Any] | None,
+    posterior: Any,
+    spike_counts: NDArray[Any] | None,
+    empty_time_bins: str,
+    rng: np.random.Generator | int | None,
+) -> tuple[Callable[..., Any], dict[str, Any], Any, _ShareReading]:
+    """The score, its options, the rows it scores and how it reads a share.
+
+    A tested and an untested score are prepared here alike: time bins without
+    spikes are zeroed, a ``functools.partial`` is unwrapped, and a sampled
+    score without its own ``rng`` draws one from ``rng``.
+    """
+    if empty_time_bins == "zero":
+        posterior = _zeroed_event_rows(posterior, spike_counts)
+    score, options = _unwrap_partial(score, dict(score_options or {}))
+    if _takes_rng(score) and "rng" not in options:
+        options["rng"] = int(np.random.default_rng(rng).integers(2**63 - 1))
+    return score, options, posterior, _share_reading(score, options)
 
 
 def _takes_rng(score: Callable[..., Any]) -> bool:
@@ -2191,9 +2219,6 @@ class _ScoreSpec:
         value is tested by default.
     undefined : str
         When the score is undefined, for the refusal of such an event.
-    reads_share : callable
-        How the score reads a template's share of a joint decode under its
-        options (see :func:`_share_reading`).
     moment_tables : Mapping[str, Any] or None
         Options, with their defaults, under which :func:`dataset_values`
         measures the score from moment tables; None when it cannot.
@@ -2202,9 +2227,6 @@ class _ScoreSpec:
     scorer: Callable[..., _Scorer]
     signed: bool = False
     undefined: str = ""
-    reads_share: Callable[[Mapping[str, Any]], _ShareReading] = lambda _: (
-        "conditional"
-    )
     moment_tables: Mapping[str, Any] | None = None
 
 
@@ -2216,17 +2238,6 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
         _CircularSequenceScorer,
         fit_circular_sequence,
     )
-    from neurospatial.replay.methods import _segment_detected, _trajectory_quantity
-
-    def segment_scorer(
-        env: Environment, posterior: Any, times: Any, **options: Any
-    ) -> _Scorer:
-        return _CallScorer(_segment_detected, env, posterior, times, options)
-
-    def quantity_scorer(
-        env: Environment, posterior: Any, times: Any, **options: Any
-    ) -> _Scorer:
-        return _CallScorer(_trajectory_quantity, env, posterior, times, options)
 
     return MappingProxyType(
         {
@@ -2236,25 +2247,10 @@ def _score_specs() -> Mapping[Callable[..., Any], _ScoreSpec]:
                 signed=True,
                 undefined="the weighted correlation is undefined when all of "
                 "the posterior mass is at one position or in one time bin",
-                reads_share=lambda options: (
-                    "weights"
-                    if options.get("row_normalization") == "none"
-                    else "conditional"
-                ),
                 moment_tables=MappingProxyType({"row_normalization": "per_time_bin"}),
             ),
             regression_line_score: _ScoreSpec(_RegressionLineScorer),
             fit_circular_sequence: _ScoreSpec(_CircularSequenceScorer),
-            # Segments read positions given the template and peaks from the
-            # share, in the event and in its shuffles.
-            _segment_detected: _ScoreSpec(
-                segment_scorer, reads_share=lambda _: "share"
-            ),
-            # Tested trajectory quantities read a share as the criteria and
-            # trajectory_metrics do: peaks from the share.
-            _trajectory_quantity: _ScoreSpec(
-                quantity_scorer, reads_share=lambda _: "share"
-            ),
         }
     )
 
@@ -2304,39 +2300,35 @@ class _Scorer:
         raise NotImplementedError
 
 
+# Shuffles scored together.
+_SCORER_BATCH = 256
+
+
+def _scores_in_batches(
+    rows: Iterable[NDArray[np.float64]],
+    n_shuffles: int,
+    score: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+) -> NDArray[np.float64]:
+    """``score`` of each shuffle's rows, stacked ``_SCORER_BATCH`` at a time."""
+    out = np.empty(n_shuffles)
+    filled = 0
+    shuffles = iter(rows)
+    while batch := list(itertools.islice(shuffles, _SCORER_BATCH)):
+        out[filled : filled + len(batch)] = score(np.stack(batch))
+        filled += len(batch)
+    return out
+
+
 class _RadonScorer(_Scorer):
     def __init__(
         self,
         env: Environment,
         posterior: Any,
         times: Any,
-        *,
-        band: float | None = None,
-        max_speed: float | None = None,
-        min_speed: float = 0.0,
-        wrap: bool = False,
-        line_ends: str = "any",
-        off_track: str = "band_median",
-        min_on_track: float = 0.0,
-        zero_rows: str = "refuse",
-        n_lines: int | None = None,
-        rng: np.random.Generator | int | None = 0,
+        **options: Any,
     ) -> None:
         self.lines, self.posterior = _prepare_replay_lines(
-            env,
-            posterior,
-            times,
-            band=band,
-            max_speed=max_speed,
-            min_speed=min_speed,
-            wrap=wrap,
-            line_ends=line_ends,
-            off_track=off_track,
-            min_on_track=min_on_track,
-            zero_rows=zero_rows,
-            n_lines=n_lines,
-            rng=rng,
-            operation=_OPERATION,
+            env, posterior, times, operation=_OPERATION, **options
         )
 
     def observe(self) -> Any:
@@ -2349,8 +2341,6 @@ class _RadonScorer(_Scorer):
 
 
 class _WeightedCorrelationScorer(_Scorer):
-    _BATCH = 256
-
     def __init__(
         self,
         env: Environment,
@@ -2376,31 +2366,18 @@ class _WeightedCorrelationScorer(_Scorer):
     def scores(
         self, posteriors: Iterable[NDArray[np.float64]], n_shuffles: int
     ) -> NDArray[np.float64]:
-        out = np.empty(n_shuffles)
-        batch: list[NDArray[np.float64]] = []
-        filled = 0
-        for shuffled in posteriors:
-            batch.append(
-                _validated_weights(
-                    shuffled, len(self.positions), self.row_normalization
-                )
-            )
-            if len(batch) == self._BATCH:
-                out[filled : filled + len(batch)] = _weighted_correlations(
-                    np.stack(batch), self.times, self.positions
-                )
-                filled += len(batch)
-                batch = []
-        if batch:
-            out[filled : filled + len(batch)] = _weighted_correlations(
-                np.stack(batch), self.times, self.positions
-            )
-        return out
+        weights = (
+            _validated_weights(shuffled, len(self.positions), self.row_normalization)
+            for shuffled in posteriors
+        )
+        return _scores_in_batches(
+            weights,
+            n_shuffles,
+            lambda batch: _weighted_correlations(batch, self.times, self.positions),
+        )
 
 
 class _RegressionLineScorer(_Scorer):
-    _BATCH = 256
-
     def __init__(
         self,
         env: Environment,
@@ -2429,9 +2406,9 @@ class _RegressionLineScorer(_Scorer):
     def observe(self) -> RegressionLineScoreResult:
         return self.observed
 
-    def _score_batch(self, batch: list[NDArray[np.float64]]) -> NDArray[np.float64]:
+    def _score_batch(self, batch: NDArray[np.float64]) -> NDArray[np.float64]:
         return _regression_line_scores(
-            np.stack(batch),
+            batch,
             self.times,
             self.starts,
             self.stops,
@@ -2442,19 +2419,11 @@ class _RegressionLineScorer(_Scorer):
     def scores(
         self, posteriors: Iterable[NDArray[np.float64]], n_shuffles: int
     ) -> NDArray[np.float64]:
-        out = np.empty(n_shuffles)
-        batch: list[NDArray[np.float64]] = []
-        filled = 0
-        for shuffled in posteriors:
-            rows = _probability_rows(shuffled, _OPERATION, allow_empty=True)
-            batch.append(rows[:, self.order])
-            if len(batch) == self._BATCH:
-                out[filled : filled + len(batch)] = self._score_batch(batch)
-                filled += len(batch)
-                batch = []
-        if batch:
-            out[filled : filled + len(batch)] = self._score_batch(batch)
-        return out
+        rows = (
+            _probability_rows(shuffled, _OPERATION, allow_empty=True)[:, self.order]
+            for shuffled in posteriors
+        )
+        return _scores_in_batches(rows, n_shuffles, self._score_batch)
 
 
 class _CallScorer(_Scorer):

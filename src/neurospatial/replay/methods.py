@@ -308,11 +308,15 @@ def _shuffle_p_floor(
     test, which doubles the smaller tail (``shuffle_pvalue``); 0 when the
     p-value is ``k / n``.
     """
-    if p_count == "k/n":
-        return 0.0
-    smallest = 1.0 / (n_shuffles + 1)
-    return min(2.0 * smallest, 1.0) if alternative == "two-sided" else smallest
+    plus_one = p_count == "(k+1)/(n+1)"
+    return float(_tail_p_values(0, 0, n_shuffles, alternative, plus_one=plus_one))
 
+
+# A recipe note for p_ties="exclude".
+_TIES_EXCLUDED_NOTE = (
+    "With ties excluded, an event that every shuffle ties, one the shuffle "
+    "cannot change, has k = 0 and is always called replay."
+)
 
 # How a method's p-value counts its shuffles, and compares with alpha.
 _P_COUNTS = ("(k+1)/(n+1)", "k/n")
@@ -336,13 +340,10 @@ def _counted_p_value(test: ShuffleTestResult, p_count: str, p_ties: str) -> floa
     leaves shuffles that tie the event out of ``k``; both are in the test's
     direction (twice the smaller tail, capped at 1, for a two-sided test).
     """
-    if p_count == "(k+1)/(n+1)" and p_ties == "count":
-        return float(test.p_value)
-    null = test.null_scores[~np.isnan(test.null_scores)]
     return float(
         _shuffle_p_values(
             test.observed_score,
-            null,
+            test.null_scores,
             test.alternative,
             plus_one=p_count == "(k+1)/(n+1)",
             count_ties=p_ties == "count",
@@ -352,8 +353,6 @@ def _counted_p_value(test: ShuffleTestResult, p_count: str, p_ties: str) -> floa
 
 def _method_p_value(method: ReplayMethod, result: ReplaySignificanceResult) -> float:
     """The largest p-value over ``result``'s nulls, counted as ``method`` counts."""
-    if method.p_count == "(k+1)/(n+1)" and method.p_ties == "count":
-        return float(result.p_value)
     return max(
         _counted_p_value(test, method.p_count, method.p_ties)
         for test in result.shuffles.values()
@@ -785,8 +784,6 @@ class ReplayMethod:
         object.__setattr__(
             self, "nulls", (given,) if isinstance(given, str) else tuple(given)
         )
-        from neurospatial.replay.significance import _checked_null_options
-
         # Refused where they are written, as replay_significance would refuse them.
         _checked_null_options(
             self.null_options, self.nulls, owner=f"ReplayMethod {self.name!r}"
@@ -999,9 +996,6 @@ class ReplayMethod:
                 "per null with n_shuffles."
             )
             raise ValueError(msg)
-        _checked_null_options(
-            self.null_options, self.nulls, f"ReplayMethod {self.name!r}"
-        )
         spreading = [name for name in self.nulls if name in _COUNT_CHANGING_NULLS]
         if spreading and self.empty_time_bins == "drop":
             raise ValueError(
@@ -2435,9 +2429,7 @@ def _measure_event(
             )
         rows, quantity_test = segmented.rows, segmented.quantity_test
         values.update(segmented.values)
-    if replay_method.empty_time_bins == "drop":
-        assert event.counts is not None
-        rows = rows[event.counts[rows].sum(axis=1) > 0]
+    rows = _kept_rows(replay_method, event, rows)
     posterior, times = event.posterior[rows], event.times[rows]
     counts = None if event.counts is None else event.counts[rows]
 
@@ -2673,8 +2665,6 @@ def _event_quantities(names: Sequence[str], measured: _Measured) -> dict[str, fl
                     measured.posterior,
                     measured.times,
                     spike_counts=measured.counts,
-                    metric=None,
-                    operation="trajectory_metrics()",
                 )
             value = float(getattr(metrics, name))
         values[name] = value
@@ -2727,6 +2717,17 @@ def _criteria_track_length(replay_method: ReplayMethod, env: Environment) -> flo
     return np.nan
 
 
+def _kept_rows(
+    replay_method: ReplayMethod, event: _Event, rows: NDArray[np.intp]
+) -> NDArray[np.intp]:
+    """``rows`` without the time bins without spikes, for a method that drops them."""
+    if replay_method.empty_time_bins != "drop":
+        return rows
+    assert event.counts is not None
+    kept: NDArray[np.intp] = rows[event.counts[rows].sum(axis=1) > 0]
+    return kept
+
+
 def _score_options(replay_method: ReplayMethod, seed: int | None) -> dict[str, Any]:
     """The score's options, with ``seed`` given to a sampled score.
 
@@ -2734,16 +2735,13 @@ def _score_options(replay_method: ReplayMethod, seed: int | None) -> dict[str, A
     not draw the seed from the shuffles' stream and draws the same shuffles
     as the tested quantities'.
     """
-    from neurospatial.replay.significance import _takes_rng
+    from neurospatial.replay.significance import _takes_rng, _unwrap_partial
 
     options = dict(replay_method.score_options)
-    if (
-        seed is not None
-        and replay_method.score is not None
-        and _takes_rng(replay_method.score)
-        and "rng" not in options
-    ):
-        options["rng"] = seed
+    if seed is not None and replay_method.score is not None:
+        score, given = _unwrap_partial(replay_method.score, options)
+        if _takes_rng(score) and "rng" not in given:
+            options["rng"] = seed
     return options
 
 
@@ -2836,25 +2834,18 @@ def _untested_score(
 
     A template's share is read as :func:`replay_significance` reads it.
     """
-    from neurospatial.replay.significance import (
-        _read_share,
-        _share_reading,
-        _takes_rng,
-        _unwrap_partial,
-        _zero_empty_rows,
-    )
+    from neurospatial.replay.significance import _read_share, _score_inputs
 
     assert replay_method.score is not None
-    if replay_method.empty_time_bins == "zero":
-        assert counts is not None
-        posterior = _zero_empty_rows(posterior, counts)
-    if _takes_rng(replay_method.score) and "rng" not in options:
-        # A sampled score draws from the method's seed, as it does in a test.
-        options["rng"] = int(np.random.default_rng(rng).integers(2**63 - 1))
-    posterior = _read_share(
-        posterior, _share_reading(*_unwrap_partial(replay_method.score, dict(options)))
+    score, options, scored, reads = _score_inputs(
+        replay_method.score,
+        options,
+        posterior,
+        counts,
+        replay_method.empty_time_bins,
+        rng,
     )
-    return float(replay_method.score(track_env, posterior, times, **options).score)
+    return float(score(track_env, _read_share(scored, reads), times, **options).score)
 
 
 class _Segmented(NamedTuple):
@@ -2980,12 +2971,9 @@ def _first_significant_segment(
     order = passing[np.argsort(-segments.time_bin_counts[passing], kind="stable")]
     quantity_test = None
     for candidate in order:
-        candidate_rows = _segment_rows(segmentation, segments, int(candidate))
-        if replay_method.empty_time_bins == "drop":
-            assert event.counts is not None
-            candidate_rows = candidate_rows[
-                event.counts[candidate_rows].sum(axis=1) > 0
-            ]
+        candidate_rows = _kept_rows(
+            replay_method, event, _segment_rows(segmentation, segments, int(candidate))
+        )
         found = _quantity_test(replay_method, event, candidate_rows, seed)
         significant = replay_method._passes_alpha(found.p_value, replay_method.alpha)
         if quantity_test is None or significant:
@@ -3255,14 +3243,7 @@ def _trajectory_quantity(
     """
     from neurospatial.replay.criteria import _trajectory_metrics
 
-    metrics, _ = _trajectory_metrics(
-        env,
-        posterior,
-        times,
-        spike_counts=None,
-        metric=None,
-        operation="trajectory_metrics()",
-    )
+    metrics, _ = _trajectory_metrics(env, posterior, times)
     return SimpleNamespace(score=float(getattr(metrics, quantity)))
 
 
@@ -4400,8 +4381,7 @@ KARLSSON_FRANK_2009 = ReplayMethod(
         "considered to be unlikely to occur by chance' (Online Methods). "
         "Ties do not count (p_ties='exclude'): only shuffles with a "
         "'greater' R² are in k.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "Carr et al. (2012; Carr, M. F., Karlsson, M. P., & Frank, L. M., "
         "Transient slow gamma synchrony underlies hippocampal memory replay, "
         "Neuron, 75(4), 700-713) used this method unchanged (15 ms bins, "
@@ -4443,8 +4423,7 @@ WU_2017 = ReplayMethod(
         "value. A candidate event was considered a replay if P < 0.05' "
         "(Methods). Ties do not count (p_ties='exclude'), as 'greater "
         "than' says.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
         "null loses the correlation of overlapping rows, and a 5% test "
         "rejected 11.5% of simulated events with no sequence, against 5.2% on "
@@ -5081,8 +5060,7 @@ WIDLOSKI_FOSTER_2025 = dataclasses.replace(
         "events less than the "
         "actual value' and p < 0.05; with 100 shuffles all these readings "
         "allow at most 4 smaller shuffles.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "The code leaves out zero jumps, between overlapping windows with "
         "the same spike counts. These decode to the same posterior under any "
         "permutation, so they are zero in the event and in every shuffle, "
@@ -5237,8 +5215,7 @@ WIKENHEISER_REDISH_2013 = ReplayMethod(
         "larger R² (see KARLSSON_FRANK_2009). With 10,000 shuffles, k / n and "
         "(k + 1) / (n + 1) give the same verdict at 0.05. Ties do not count "
         "(p_ties='exclude'), as in Karlsson & Frank's 'greater than'.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
     ),
 )
 
@@ -5451,8 +5428,7 @@ JADHAV_2016 = dataclasses.replace(
         "same verdict at 0.05 as (k + 1) / (n + 1). Ties do not count "
         "(p_ties='exclude', inherited): the lineage code counts sum(Res < "
         "srvalues), shuffles strictly above.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "Candidate events are SWRs (150-250 Hz, 3 SD, speed below 4 cm/s, "
         "SWRs within 1 s of another discarded); event selection is not "
         "applied here.",
@@ -5497,8 +5473,7 @@ TANG_2017 = dataclasses.replace(
         "KARLSSON_FRANK_2009. With 10,000 shuffles it gives the same verdict "
         "at 0.05 as (k + 1) / (n + 1). Ties do not count (p_ties='exclude', "
         "inherited), as in Karlsson & Frank's 'greater than'.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "Candidate events are SWRs (150-250 Hz, mean + 3 SD on at least one "
         "tetrode, speed below 4 cm/s) in which at least 5 place cells fired; "
         "event selection is not applied here.",
@@ -5719,8 +5694,7 @@ SHIN_2019 = dataclasses.replace(
         "the count changes no verdict, only the reported p-value. Ties do not "
         "count (p_ties='exclude', inherited): Res < srvalues counts shuffles "
         "strictly above.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "How often that script's line fit agrees with this recipe on Shin et "
         "al.'s own data is in the shin_2019 dataset's docs page.",
     ),
@@ -5767,8 +5741,7 @@ BHATTARAI_2020 = ReplayMethod(
         "no shift to score higher than the event. An event with no order then passes "
         "about one time in n if its time bins are independent, and up to about "
         "twice that when neighbouring bins share spikes.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "Time bins without spikes: not stated. They are dropped with their "
         "times, as Wu et al. (2017) and Karlsson & Frank (2009) do, since with "
         "no spike the MAP names the position of lowest summed rate.",
@@ -6165,8 +6138,7 @@ CHANG_2025 = ReplayMethod(
         "line 370: pvalue_r < 0.025), here doubled for the two-sided test "
         "(2 k / n < 0.05 is k / n < 0.025 in the smaller tail). Ties do not "
         "count (p_ties='exclude'), as the code's strict < and > say.",
-        "With ties excluded, an event that every shuffle ties, one the "
-        "shuffle cannot change, has k = 0 and is always called replay.",
+        _TIES_EXCLUDED_NOTE,
         "'If more than one trajectory type were significant, the trajectory "
         "with the lowest p-value was considered as the replayed trajectory': "
         "template_choice='smallest_p', not corrected for the two "

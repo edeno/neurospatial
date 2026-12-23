@@ -552,9 +552,9 @@ def _trajectory_metrics(
     posterior: NDArray[np.float64] | _Share,
     times: NDArray[np.float64],
     *,
-    spike_counts: NDArray[np.int64] | None,
-    metric: Literal["geodesic", "euclidean"] | None,
-    operation: str,
+    spike_counts: NDArray[np.int64] | None = None,
+    metric: Literal["geodesic", "euclidean"] | None = None,
+    operation: str = _OPERATION,
 ) -> tuple[TrajectoryMetrics, tuple[NDArray[np.float64], NDArray[np.intp]]]:
     """:func:`trajectory_metrics`, naming ``operation`` in its errors.
 

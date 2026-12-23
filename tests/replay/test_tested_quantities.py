@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import pickle
 from types import SimpleNamespace
 
@@ -588,3 +589,31 @@ class TestWidloskiFoster2025:
         assert result.segment is None
         assert not result.is_replay
         assert np.isnan(result.tested_p_values["mean_spread"])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"nulls": ("time_bin_permutation",), "tested_quantities": {}},
+        {
+            "nulls": (),
+            "tested_quantities": {},
+            "criteria": (ReplayCriterion("score", ">", 0.5),),
+        },
+        {"nulls": ("time_bin_permutation",)},
+    ],
+    ids=["score_tested", "score_untested", "with_tested_quantities"],
+)
+def test_a_partials_own_rng_reaches_the_score(place_code, sweep, changes):
+    """A seed fixed in ``functools.partial`` is kept, whether or not the score is tested."""
+    env, _ = place_code
+    posterior, times, _ = sweep
+    seen = []
+
+    def sampled(env, posterior, times, *, rng=0):
+        seen.append(rng)
+        return SimpleNamespace(score=1.0)
+
+    method = _method(score=functools.partial(sampled, rng=3), n_shuffles=5, **changes)
+    detect_replay(env, posterior, times, replay_method=method, rng=0)
+    assert set(seen) == {3}
