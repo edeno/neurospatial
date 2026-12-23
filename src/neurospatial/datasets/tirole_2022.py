@@ -687,14 +687,19 @@ def load_session(
             "are unknown"
         )
         raise ValueError(msg)
-    order = np.argsort(ids, kind="stable")
+    # The smallest integer type that holds the ids sorts by radix, in linear time.
+    smallest = np.result_type(
+        np.min_scalar_type(ids.min()), np.min_scalar_type(ids.max())
+    )
+    order = np.argsort(ids.astype(smallest), kind="stable")
     sorted_ids, sorted_spikes = ids[order], spikes[order]
     bounds = (
         np.searchsorted(sorted_ids, conversion[:, 0], side="left"),
         np.searchsorted(sorted_ids, conversion[:, 0], side="right"),
     )
     spike_times = tuple(
-        np.sort(sorted_spikes[a:b]) for a, b in zip(*bounds, strict=True)
+        np.sort(sorted_spikes[a:b], kind="stable")  # linear when already in order
+        for a, b in zip(*bounds, strict=True)
     )
     units = pd.DataFrame(
         {

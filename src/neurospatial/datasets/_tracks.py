@@ -45,6 +45,16 @@ class NearestSegment(NamedTuple):
     lateral: NDArray[np.float64]
 
 
+def _to_segment(
+    points: NDArray[np.float64], start: NDArray[np.float64], end: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Each point's distance to a segment, and where it projects along it, 0 to 1."""
+    step = end - start
+    relative = points - start
+    t = np.clip(relative @ step / (step @ step), 0.0, 1.0)
+    return np.linalg.norm(relative - t[:, None] * step, axis=1), t
+
+
 def nearest_segment(
     points: NDArray[np.float64],
     starts: NDArray[np.float64],
@@ -68,10 +78,7 @@ def nearest_segment(
     along = np.zeros(len(points))
     # A loop over segments, vectorized over points: tracks have few segments.
     for k, (start, end) in enumerate(zip(starts, ends, strict=True)):
-        step = end - start
-        relative = points - start
-        t = np.clip(relative @ step / (step @ step), 0.0, 1.0)
-        here = np.linalg.norm(relative - t[:, None] * step, axis=1)
+        here, t = _to_segment(points, start, end)
         closer = here < distance
         distance[closer] = here[closer]
         segment[closer] = k
@@ -218,7 +225,10 @@ def fit_graph_nodes(
 
     def loss(flat: NDArray[np.float64]) -> float:
         nodes = flat.reshape(-1, 2)
-        to_track = nearest_segment(samples, nodes[a], nodes[b]).distance
+        to_track = np.full(len(samples), np.inf)
+        for start, end in zip(nodes[a], nodes[b], strict=True):
+            to_segment = _to_segment(samples, start, end)[0]
+            np.minimum(to_track, to_segment, out=to_track)
         along = nodes[a][:, None] + steps * (nodes[b] - nodes[a])[:, None]
         to_samples = tree.query(along.reshape(-1, 2))[0]
         lengths = np.linalg.norm(nodes[b] - nodes[a], axis=1)
