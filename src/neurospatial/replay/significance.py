@@ -62,6 +62,7 @@ from neurospatial.stats import _ALTERNATIVES
 
 if TYPE_CHECKING:
     from neurospatial.decoding import JointDecodingResult
+    from neurospatial.decoding.joint import _Template
     from neurospatial.decoding.likelihood import _PoissonRates
     from neurospatial.encoding.spatial import SpatialRatesResult
     from neurospatial.environment import Environment
@@ -1846,6 +1847,8 @@ class _EventDecoder:
         # The rate maps' likelihood terms and the prior, for an event length.
         self._prepared: tuple[int, _PoissonRates, NDArray[np.float64] | None] | None
         self._prepared = None
+        # A joint decode's prepared templates, for an event length.
+        self._templates: tuple[int, dict[str, _Template]] | None = None
 
     @property
     def first_rates(self) -> NDArray[np.float64]:
@@ -1868,8 +1871,8 @@ class _EventDecoder:
         For a template of a joint decode this is its :class:`_Share`: the
         posterior given the template and the template's log probability.
         """
-        from neurospatial.decoding import decode_jointly
         from neurospatial.decoding._support import validate_prior
+        from neurospatial.decoding.joint import _joint_posteriors
         from neurospatial.decoding.likelihood import _PoissonRates
         from neurospatial.decoding.posterior import _validate_spike_counts
 
@@ -1886,20 +1889,22 @@ class _EventDecoder:
                     support_prior, n_time, self.env.n_bins, context="decode_position"
                 )
             return _posterior(counts, rates, prior)
-        import warnings
-
-        with warnings.catch_warnings():
-            # Shifted maps keep each template's untrained bins as NaN, which
-            # decode_jointly excludes, as it did for the event itself.
-            warnings.filterwarnings("ignore", message=".*zero posterior probability")
-            result = decode_jointly(
-                self.env,
-                counts,
-                self.encoding_models if models is None else models,
-                dt=self.dt,
-                prior=self.prior,
-            )
-        return _Share.of(result, self.template)
+        counts = np.asarray(counts)
+        _validate_spike_counts(counts)
+        templates = self._joint_templates(len(counts))
+        if models is not None:
+            # Shifted maps keep each template's excluded bins, so its prior.
+            templates = {
+                name: template._replace(
+                    rates=_PoissonRates.from_rates(
+                        np.nan_to_num(models[name]), float(self.dt)
+                    )
+                )
+                for name, template in templates.items()
+            }
+        log_probability, posteriors = _joint_posteriors(counts, templates)
+        column = list(templates).index(self.template)
+        return _Share(posteriors[self.template], log_probability[:, column])
 
     def decode_each(
         self, shuffled: Iterable[NDArray[np.int64]]
@@ -1943,6 +1948,24 @@ class _EventDecoder:
                 batch = []
         if batch:
             yield from decoded(batch)
+
+    def _joint_templates(self, n_time: int) -> dict[str, _Template]:
+        """A joint decode's checked templates, kept for the next ``n_time``."""
+        import warnings
+
+        from neurospatial.decoding.joint import _prepare_templates
+
+        if self._templates is None or self._templates[0] != n_time:
+            with warnings.catch_warnings():
+                # The event's own decode already said which bins it excludes.
+                warnings.filterwarnings(
+                    "ignore", message=".*zero posterior probability"
+                )
+                templates = _prepare_templates(
+                    self.env, self.encoding_models, self.prior, n_time, dt=self.dt
+                )
+            self._templates = (n_time, templates)
+        return self._templates[1]
 
     def _rates_and_prior(
         self, n_time: int
