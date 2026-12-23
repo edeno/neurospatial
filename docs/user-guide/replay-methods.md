@@ -145,7 +145,7 @@ in different ways:
 | `WU_2017` | Linear regression (R²) of the most likely position on time, in time bins with spikes | Time-bin permutation, p < 0.05; at least 4 active cells |
 | `TIROLE_2022` | Weighted correlation of position and time | Spike-train, place-field and position-bin circular shifts; every p below 0.05; at least 5 time bins |
 | `SILVA_2015` | Weighted correlation | No shuffles: \|r\| > 0.6 and no decoded jump over 40% of the track |
-| `DIBA_BUZSAKI_2007` | Rank order of the cells' spikes vs. their place fields | Cell-order shuffle, p < 0.1; at least 5 active cells and 30% of the cells |
+| `DIBA_BUZSAKI_2007` | Rank order of the cells' spikes vs. their place fields | Cell-order shuffle, two-sided p ≤ 0.1 (more correlated than 95% of the shuffles, either way); at least 5 active cells and 30% of the cells |
 
 Each of `TIROLE_2022`'s three shuffles alone calls 1.3 to 2 times its α of
 simulated events with no sequence replay; the three together hold α, which
@@ -159,10 +159,22 @@ of 11 time bins in the paper's 20 ms windows stepped by 5 ms, which a
 short event decoded in 10 ms bins cannot reach.
 
 The published shuffle counts (1,500 for each of Davidson's three nulls) make
-this guide slow to run, so here each method gets 200 shuffles. With 200
-shuffles the smallest possible p-value is 1/201, or 2/201 for the two-sided
-rank-order test, which is still below every α used here. For your analysis,
-keep the published counts.
+this guide slow to run, so here each method gets 200 shuffles, enough for a
+p-value below every α used here. For your analysis, keep the published
+counts.
+
+Papers count their shuffles differently, and each recipe follows its paper:
+
+- `p_count` is `"(k+1)/(n+1)"`, where k of the n shuffles score as high as
+  the event, or `"k/n"`. With 200 shuffles the smallest p-value of
+  `DAVIDSON_2009` is 1/201 for each shuffle. `WU_2017`, `TIROLE_2022` and
+  `DIBA_BUZSAKI_2007` use k/n, so an event no shuffle reaches has p = 0.
+- `p_ties` says whether a shuffle that scores the same as the event counts
+  in k. `WU_2017` leaves ties out (`"exclude"`), as its paper counts only
+  shuffles greater than the event. That makes it lenient on events of a few
+  time bins (see [Time-bin size](#time-bin-size)).
+- `p_comparison` says whether p must be below α (`"<"`) or may equal it
+  (`"<="`, as in `DIBA_BUZSAKI_2007`).
 
 <!-- docs-test: run -->
 ```python
@@ -218,8 +230,8 @@ limit). On the events without a path, the methods fail in opposite ways:
   the regression rejects all but one.
 - The rank-order test calls most random events replay, and the correlation
   and regression methods call four of six. Six events give a noisy rate: in
-  a simulation of 60 such events, `WU_2017` and `TIROLE_2022` called 12 to
-  15% replay, still above their α, and `DIBA_BUZSAKI_2007` 60%. A random
+  a simulation of 240 such events, `WU_2017` and `TIROLE_2022` each called
+  17% replay, still above their α, and `DIBA_BUZSAKI_2007` 53%. A random
   event holds each position for 20 ms, two 10 ms time bins, so it has about
   half as many independent positions as time bins. Shuffles that move each
   time bin independently assume every bin is independent, so they
@@ -391,16 +403,16 @@ its spikes, so they are not independent and these intervals are too narrow.
 More real events, not more copies, narrow them.
 
 - `DAVIDSON_2009` calls none of the cell-identity copies replay, which its
-  own cell-identity shuffle repeats, but a third to a half of the
+  own cell-identity shuffle repeats, but about a third of the
   spike-shift and uniform-spike-time copies. Those copies keep which cells
   fire, so their posterior stays in the part of the track the sweep
   covered. As with stationary events, its shuffles test only that the
   posterior is concentrated somewhere.
-- `WU_2017` calls 12% of the cell-identity copies replay at α = 0.05, and
-  `TIROLE_2022` stays near its α. `DIBA_BUZSAKI_2007` calls 17% of the
-  spike-shift and uniform-spike-time copies replay at α = 0.1: those copies
-  keep which cells fire, and in a sweep that covers part of the track
-  those cells' fields still lie along it.
+- `WU_2017` calls 17% of the cell-identity copies replay (4 of 24) and
+  `TIROLE_2022` 8% (2 of 24), at α = 0.05. `DIBA_BUZSAKI_2007` calls 12% of
+  the spike-shift and 17% of the uniform-spike-time copies replay at
+  α = 0.1: those copies keep which cells fire, and in a sweep that covers
+  part of the track those cells' fields still lie along it.
 - `SILVA_2015` has no shuffles, and its thresholds keep its rate low on
   every kind.
 
@@ -475,9 +487,11 @@ by_cells = detection_rates(
 print(by_cells[["method", "n_active_cells", "n_events", "rate"]].to_string())
 ```
 
-Here the false positives fall in events with fewer than 20 active cells, but
-with 6 events in the other stratum that is weak evidence: compare strata only
-with enough events in each. With real data, report rates per stratum of cells
+Here `TIROLE_2022`, `DIBA_BUZSAKI_2007` and `SILVA_2015` have false positives
+only in events with fewer than 20 active cells, and `WU_2017` has a higher rate
+in the events with more. With 6 events in that stratum, two false positives are
+33%, so this is weak evidence either way: compare strata only with enough events
+in each. With real data, report rates per stratum of cells
 and duration, and compare conditions with similar event properties (van der
 Meer et al. 2020).
 
@@ -531,9 +545,9 @@ print(other_rates.pivot(index="method", columns="null_kind", values="rate").roun
 
 `published_rate` is each method's false-positive rate at its own α, and
 `alpha` and `rate` are the matched α and the rate there. A method whose rate
-was above the target gets a smaller α (`WU_2017`, 0.015;
-`DIBA_BUZSAKI_2007`, just below its 0.1), and a conservative one a larger α
-(`DAVIDSON_2009`, about 0.18).
+was above the target gets a smaller α (`WU_2017`, 0.01; `TIROLE_2022`, 0.02;
+`DIBA_BUZSAKI_2007`, 0.08), and a conservative one a larger α
+(`DAVIDSON_2009`, about 0.11).
 
 These α values only illustrate the procedure. With 24 null events and a
 target of 0.05, at most one null event may pass, so each matched α is set by
@@ -542,9 +556,9 @@ events for any to pass; aim for `target * n_events` of at least 10, from
 many real events.
 
 The second table is the answer to the third question. At the matched α,
-`DAVIDSON_2009` detects every sweep but also every stationary event and two
-of six random events, while `WU_2017` calls fewer random events replay than
-at its own α.
+`DAVIDSON_2009` detects every sweep but also every stationary event and one
+of six random events, while `WU_2017` calls one random event replay instead of
+four, and one sweep fewer than at its own α.
 
 Matching holds the rate on one kind of null data only, and here it was done
 on cell-identity copies, which `DAVIDSON_2009`'s own cell-identity shuffle
@@ -552,7 +566,7 @@ and the rank-order cell-order test already repeat. Those methods look
 conservative on these copies, so they get a larger α. Takigawa et al.
 matched on cell-identity copies for methods without such a shuffle. The last
 table applies the matched α to the other kinds: `DAVIDSON_2009`, now at
-α = 0.18, calls nearly every spike-shift and uniform-spike-time copy
+α = 0.11, calls nearly every spike-shift and uniform-spike-time copy
 replay. Match on null data that none of the compared methods repeats, and
 report the rates on the other kinds and on simulated replay with it. The `alpha` column of
 `matched_alpha` is NaN for a method no α can hold to the target, and a
@@ -829,9 +843,9 @@ print(pd.DataFrame(epoch_rows).round(3).to_string(index=False))
 POST ones, above its α of 0.1. With four times the spikes, the copies of a
 sweep keep more of the order of which cells fire most, as in the null data
 above. Tested against α, PRE's 5 of 24 events are not more than chance
-(p = 0.085); against PRE's own null rate they are (p = 0.001). In five of
-six repetitions with other seeds the PRE null rate was lower too (2 to 6%
-against 5 to 15%).
+(p = 0.085); against PRE's own null rate they are (p = 0.001). In all of
+six repetitions with other seeds the PRE null rate was lower too (1 to 5%
+against 9 to 20%).
 
 Two limits remain. Both epochs hold 8 sweeps, yet POST calls twice the
 share of events replay: excitability changes how many real sequences a
@@ -885,22 +899,30 @@ print((verdicts.nunique(axis=1) > 1).groupby("method").sum().to_string())
 ```
 
 The verdicts of 16 of the 24 events change with the bin size under
-`DAVIDSON_2009` and `WU_2017`, and of 7 under `SILVA_2015`, in different
-directions:
+`DAVIDSON_2009`, of 7 under `WU_2017` and of 8 under `SILVA_2015`, in
+different directions:
 
-- In 20 ms bins `DAVIDSON_2009` calls fewer stationary events replay (1 of 6
-  instead of 5) but also fewer sweeps (5 of 12 instead of 11), and `WU_2017`
-  fewer random events (1 of 6 instead of 4).
+- In 20 ms bins `DAVIDSON_2009` calls no stationary event replay (5 of 6 in
+  10 ms bins) but also few sweeps (2 of 12 instead of 11). `WU_2017` calls 3
+  of 6 random events replay instead of 4.
 - In 40 ms bins these events have 2 to 5 time bins, too few for these
-  shuffle tests. A time-bin permutation of n bins has n! orders, and an
-  order and its reverse give the same R², so with 4 bins about one shuffle
-  in 12 scores as high as the event and `WU_2017`'s p-value stays near or
-  above 1/12, above its α. With 2 or 3 bins a line passes close to most of
-  the posterior, and many of `DAVIDSON_2009`'s column-cycle shuffles score
-  as high as the event (about 0.99). Neither method detects any event.
+  shuffle tests, which fail in opposite ways. With 2 or 3 bins a line passes
+  close to most of the posterior, and many of `DAVIDSON_2009`'s column-cycle
+  shuffles score as high as the event (about 0.99), so it detects nothing.
+- `WU_2017` detects 11 of 12 sweeps in 40 ms bins, but also 5 of 6 random
+  events. A time-bin permutation of n bins has n! orders, and an order and
+  its reverse give the same R². So 3 bins have only 3 different R² values
+  and 4 bins have 12. `WU_2017` does not count shuffles that tie the event,
+  so an event that is already in its best order has p = 0, which happens by
+  chance in 1 of 3 events with 3 bins and 1 of 12 with 4. In a simulation of
+  600 events per size with positions drawn at random, it called 30% of the
+  events with 3 bins and 8% of those with 4 replay. With 2 bins every order
+  ties, and every event is called replay. When ties count
+  (`dataclasses.replace(WU_2017, p_ties="count")`), the rates for 3 and 4
+  bins are 0% and 1%, but then no sweep that short can be detected either.
 - `SILVA_2015` has no shuffles. With fewer time bins its jump and |r|
-  thresholds pass more easily: it detects 11 of 12 sweeps in 20 ms bins,
-  against 8 in 10 ms bins, and 4 of 6 random events in 40 ms bins.
+  thresholds pass more easily: it detects 11 of 12 sweeps in 20 and 40 ms
+  bins, against 8 in 10 ms bins, and 5 of 6 random events in 40 ms bins.
 
 Choose the bin size before looking at the verdicts, use a recipe's own when
 reproducing a paper (`method.decoding`), and report how many time bins your
@@ -1029,10 +1051,14 @@ visited get no mass), and decode the null events with the same prior.
   `dataclasses.replace(DAVIDSON_2009, nulls=("column_cycle",
   "pseudo_event"))` and pass the summed posterior,
   `joint.joint("outbound") + joint.joint("inbound")`. `DIBA_BUZSAKI_2007`
-  given both directions' rate maps calls an event replay when either
-  template passes, so it calls more events without replay significant than
-  with one template: measure its false-positive rate with both templates,
-  as you run it on real events.
+  given both directions' rate maps tests one of them: among the templates on
+  which the event has enough active cells, the one with more active cells,
+  then the one with the larger |rho|. Choosing the larger |rho| calls more
+  events without replay significant than testing one fixed template: measure
+  its false-positive rate with both templates, as you run it on real events.
+  A joint decode is passed whole, not as `result.joint("outbound")`: that
+  share is 0 in time bins that the other template explains far better, which
+  reads as a time bin without spikes.
 - **Circular and square tracks.** `WIKENHEISER_REDISH_2013` and
   `MUESSIG_2019` score events on a closed loop: build the track with
   `Environment.from_graph` from a cycle, with an `edge_order` whose last
