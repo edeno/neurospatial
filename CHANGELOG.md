@@ -125,6 +125,17 @@
   does not sum to 1, and `template=` with a posterior that is not a joint
   decode, and say to pass the joint decode with `template=`.
   `weighted_correlation` itself still takes rows that sum to less than 1.
+- A bare share whose rows sum to exactly 0 or 1 was still accepted: a time bin
+  another template explains far better looked like one without spikes and was
+  left out, which changed the score with no message. `replay_significance` and
+  `detect_replay` now refuse a row without mass whose `spike_counts` are not
+  zero, and warn about rows without mass when no counts are given.
+- `replay_significance` refuses the `"pseudo_event"` null for one template of
+  a joint decode when the score reads the template's probability
+  (`weighted_correlation` with `row_normalization="none"`, or a tested segment
+  or quantity). Rows drawn from other events have no such probability, so
+  events without a sequence were called significant (27 of 40 in a
+  simulation).
 - `detect_rank_order_replay` with several templates runs the cell-order
   shuffle test only on the template it chooses (by criteria, active cells and
   |rho|, none of which need a p-value). The result is unchanged, bit for bit;

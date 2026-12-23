@@ -71,8 +71,8 @@ from neurospatial.replay._compare import (
 )
 from neurospatial.replay._inputs import (
     _event_identity,
+    _event_probability_rows,
     _posterior_rows,
-    _probability_rows,
     _Share,
     _window_width,
 )
@@ -1916,8 +1916,9 @@ def detect_replay(
         not ``"smallest_p"`` or ``"max_score"``, with ``template=``, or with
         inputs not keyed like them; if ``template=`` is given with a
         posterior that is not a joint decode, or a posterior row has mass
-        that does not sum to 1 (one template's share, ``result.joint(name)``,
-        is passed as ``result`` with ``template=name``); if a joint decode is
+        that does not sum to 1, or no mass in a time bin with spikes (one
+        template's share, ``result.joint(name)``, is passed as ``result``
+        with ``template=name``); if a joint decode is
         given without ``template=`` to a ``"max_score"`` method; if a summed
         joint decode's templates are on different environments; if
         ``valid_time_bins`` is
@@ -2073,8 +2074,12 @@ def _detection_event(
     rows = (
         tested.posterior
         if isinstance(tested.posterior, _Share)
-        else _probability_rows(
-            tested.posterior, _OPERATION, allow_empty=True, takes_joint=True
+        else _event_probability_rows(
+            tested.posterior,
+            spike_counts,
+            _OPERATION,
+            # With nulls, replay_significance checks the rows and warns.
+            warn=not replay_method.nulls,
         )
     )
     counts, values = _event_spike_counts(replay_method, spike_counts, len(rows))
@@ -2776,21 +2781,19 @@ def _null_inputs(
     event: _Event,
     env: Environment | Mapping[str, Environment],
     spike_counts: NDArray[np.int64] | None,
-    *,
-    zeroes: bool = False,
 ) -> tuple[Environment | Mapping[str, Environment], dict[str, Any]]:
     """:func:`replay_significance`'s environment, nulls and the inputs they use.
 
     Only the nulls that decode again get the event's environments, rate
-    maps, dt and template, and the spike counts, which also zero the time
-    bins without spikes (``zeroes``); the other nulls are tested on
-    ``env``, the environment of the tested posterior.
+    maps, dt and template; the other nulls are tested on ``env``, the
+    environment of the tested posterior. The spike counts also say which
+    time bins have no spikes.
     """
     decodes = _decodes_again(replay_method)
     return event.env if decodes else env, {
         "nulls": replay_method.nulls,
         "null_options": replay_method.null_options,
-        "spike_counts": spike_counts if decodes or zeroes else None,
+        "spike_counts": spike_counts,
         "encoding_models": event.encoding_models if decodes else None,
         "dt": event.dt if decodes else None,
         "template": event.template if decodes else None,
@@ -2825,7 +2828,6 @@ def _score_test(
         event,
         event.env if separate else event.track_env,
         counts,
-        zeroes=zeroes,
     )
     return replay_significance(
         env,
@@ -4264,8 +4266,9 @@ def _pseudo_event_pool(
                 "separately decoded templates.",
                 why="a joint decode's rows hold several templates, and these "
                 "nulls draw rows, or the mean row, of one posterior",
-                fix="pass each event's tested share as a DecodingResult, "
-                "or leave out methods with these nulls",
+                fix="pass each event's posterior given the tested template, "
+                "result.conditional[name], with that template's rate maps, or "
+                "leave out methods with these nulls",
             )
         )
     return np.vstack(
@@ -4445,9 +4448,6 @@ WU_2017 = ReplayMethod(
         "(Methods). Ties do not count (p_ties='exclude'), as 'greater "
         "than' says.",
         _TIES_EXCLUDED_NOTE,
-        "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
-        "null loses the correlation of overlapping rows, and a 5% test "
-        "rejected 11.5% of simulated events with no sequence, against 5.2% on "
         "The test does not hold its alpha on events of 2 to 4 time bins with "
         "spikes. An order of the bins and its reverse have the same R², so 3 "
         "bins have 3 different R² values and 4 bins 12, and an event already "
@@ -4457,6 +4457,9 @@ WU_2017 = ReplayMethod(
         "Every event with 2 bins is. The paper states no smallest number of "
         "time bins; to require one, add ReplayCriterion('n_time_bins', '>=', "
         "5) to criteria.",
+        "The paper's 20 ms windows stepped by 10 ms run, with a warning: this "
+        "null loses the correlation of overlapping rows, and a 5% test "
+        "rejected 11.5% of simulated events with no sequence, against 5.2% on "
         "tiled 20 ms bins.",
         "Mou et al. (2022; Mou, X., Pokhrel, A., Suresh, P., & Ji, D., "
         "Observational learning promotes hippocampal remote awake replay "

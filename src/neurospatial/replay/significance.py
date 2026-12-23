@@ -37,6 +37,7 @@ from neurospatial._validation import (
 from neurospatial.replay._inputs import (
     _CORRELATION_WHY,
     _FIT_WHY,
+    _event_probability_rows,
     _posterior_rows,
     _posterior_times,
     _probability_rows,
@@ -554,15 +555,24 @@ def replay_significance(
         mapping of ``encoding_models`` is given without ``template``; if
         decoding ``spike_counts`` with ``encoding_models``, ``dt`` and
         ``prior`` does not reproduce ``posterior``; if a posterior row has
-        mass that does not sum to 1 (one template's share,
-        ``result.joint(name)``, is passed as ``result`` with
-        ``template=name``); if ``pseudo_event_pool`` does not hold
-        probability rows with one column per bin; if ``n_shuffles`` is not a
+        mass that does not sum to 1, or no mass in a time bin with spikes
+        (one template's share, ``result.joint(name)``, is passed as
+        ``result`` with ``template=name``); if ``pseudo_event_pool`` does not
+        hold probability rows with one column per bin; if ``"pseudo_event"``
+        is run on one template of a joint decode with a score that reads the
+        template's probability (:func:`weighted_correlation` with
+        ``row_normalization="none"``); if ``n_shuffles`` is not a
         positive integer; if the event's score is NaN; or if every shuffle
         of a null has a NaN score.
     TypeError
         If ``score_options`` holds an argument ``score`` does not take, or
         the signature of ``score`` cannot be read.
+
+    Warns
+    -----
+    UserWarning
+        If a posterior row has no mass and ``spike_counts`` is not given to
+        show that its time bin has no spikes.
 
     See Also
     --------
@@ -695,8 +705,8 @@ def replay_significance(
     # The event as decoded: rows summing to 1, or a template's share.
     decoded_posterior = _posterior_rows(posterior, template, _OPERATION, env=track_env)
     if not isinstance(decoded_posterior, _Share):
-        decoded_posterior = _probability_rows(
-            decoded_posterior, _OPERATION, allow_empty=True, takes_joint=True
+        decoded_posterior = _event_probability_rows(
+            decoded_posterior, spike_counts, _OPERATION
         )
     generator = np.random.default_rng(rng)
     score, options, posterior, reads = _score_inputs(
@@ -722,6 +732,12 @@ def replay_significance(
     )
     options_of = _checked_null_options(null_options, run, _OPERATION)
     _check_nulls_fit_event(run, times, dt, options, empty_time_bins)
+    if (
+        "pseudo_event" in run
+        and isinstance(posterior, _Share)
+        and reads != "conditional"
+    ):
+        _refuse_pseudo_events_of_a_share()
     pool = (
         _validated_pool(pseudo_event_pool, track_env)
         if any(name in run for name in _POOL_NULLS)
@@ -998,6 +1014,23 @@ def _check_nulls_fit_event(
                 fix="leave pseudo_event out of nulls, or use empty_time_bins='keep'",
             )
         )
+
+
+def _refuse_pseudo_events_of_a_share() -> None:
+    """Refuse pseudo-events for a score that reads a template's probability."""
+    raise ValueError(
+        _format_error(
+            f"{_OPERATION}: the pseudo_event null cannot test this score on one "
+            "template of a joint decode.",
+            why="the score weighs each time bin by the template's probability, "
+            "but a pseudo-event's rows are drawn from other events and have "
+            "none, so its time bins would weigh the same and the event would "
+            "differ from its shuffles without any sequence",
+            fix="leave pseudo_event out of nulls (column_cycle keeps each time "
+            "bin's weight); or test the posterior given the template, "
+            "result.conditional[name].posterior, with a pool of such rows",
+        )
+    )
 
 
 def _observed_statistic(

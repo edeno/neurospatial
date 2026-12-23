@@ -5,6 +5,7 @@ Event windows, a decoded event's posterior rows and the times of those rows.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial._exceptions import _format_error
+from neurospatial._stacklevel import _external_stacklevel
 
 if TYPE_CHECKING:
     from neurospatial.decoding import JointDecodingResult
@@ -498,6 +500,85 @@ def _probability_rows(
             fix=fix,
         )
     )
+
+
+def _event_probability_rows(
+    posterior: Any, spike_counts: Any, operation: str, *, warn: bool = True
+) -> NDArray[np.float64]:
+    """An event's rows, each a probability mass or 0 in a time bin without spikes.
+
+    One template's share of a joint decode, ``result.joint(name)``, is also
+    0 in a time bin whose spikes another template explains far better, which
+    is not a time bin without spikes. The counts tell the two apart.
+
+    Parameters
+    ----------
+    posterior : array_like, shape (n_time_bins, n_bins)
+        Posterior mass per bin.
+    spike_counts : array_like, shape (n_time_bins, ...), or None
+        The event's spike counts. Counts with another number of rows are left
+        for the caller to refuse.
+    operation : str
+        The calling function, for the messages.
+    warn : bool, default=True
+        Whether to warn; False when a later check of the same rows will.
+
+    Returns
+    -------
+    NDArray[np.float64], shape (n_time_bins, n_bins)
+        The posterior as float64.
+
+    Warns
+    -----
+    UserWarning
+        If a row has no mass and there are no counts to say why.
+
+    Raises
+    ------
+    ValueError
+        As :func:`_probability_rows`, or if a row without mass has spikes.
+    """
+    rows = _probability_rows(posterior, operation, allow_empty=True, takes_joint=True)
+    empty = ~rows.any(axis=1)
+    if not empty.any():
+        return rows
+    why = (
+        "a time bin without mass is scored as one without spikes, but one "
+        "template's share of a joint decode, result.joint(name), is also 0 "
+        "where another template explains the spikes, and has a position there"
+    )
+    share_fix = "for a joint decode, pass result itself with template=name"
+    if spike_counts is None:
+        if not warn:
+            return rows
+        warnings.warn(
+            _format_error(
+                f"{operation}: {int(empty.sum())} of {len(rows)} posterior rows "
+                "have no mass, and are read as time bins without spikes.",
+                why=why,
+                fix=f"{share_fix}; otherwise pass the event's spike_counts, "
+                "which say which time bins have no spikes",
+            ),
+            UserWarning,
+            stacklevel=_external_stacklevel(),
+        )
+        return rows
+    counts = np.asarray(spike_counts)
+    if counts.ndim == 0 or len(counts) != len(rows):
+        return rows
+    spiking = empty & (counts.reshape(len(counts), -1).sum(axis=1) > 0)
+    if spiking.any():
+        raise ValueError(
+            _format_error(
+                f"{operation}: {int(spiking.sum())} of {len(rows)} posterior rows "
+                "have no mass in time bins with spikes (rows "
+                f"{np.flatnonzero(spiking)[:5].tolist()}).",
+                why=why,
+                fix=f"{share_fix}; otherwise check that spike_counts and "
+                "posterior are the same event, one row per time bin",
+            )
+        )
+    return rows
 
 
 def _selected_units(
