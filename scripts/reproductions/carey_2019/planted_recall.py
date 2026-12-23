@@ -136,18 +136,10 @@ def side_block(rec, side):
     """One side's route model, its rate maps for planting, and its running bouts."""
     model = route._rates_on_side(rec, side, rec.spike_times)
     env, units, rates, _ = model
-    placed = np.zeros(rec.times.size, dtype=bool)
-    tracked = np.flatnonzero(np.isfinite(rec.positions).all(axis=1))
-    placed[tracked] = np.asarray(env.bin_at(rec.positions[tracked])) >= 0
-    linear = np.full(rec.times.size, np.nan)
-    linear[placed] = np.asarray(env.to_linear(rec.positions[placed]))
-    pathlength = rec.params["pathlength"]
-    linear *= pathlength / float(env.bin_sizes.sum())
-    kept = (linear >= route.TRACK_ENDS[0]) & (
-        linear <= pathlength - route.TRACK_ENDS[1]
-    )
+    positions = route._kept_positions(rec, env)
+    kept = np.isfinite(positions).all(axis=1)
     bins = np.full(rec.times.size, -1)
-    bins[kept] = np.asarray(env.bin_at(rec.positions[kept]))
+    bins[kept] = np.asarray(env.bin_at(positions[kept]))
     bouts = running_bouts(
         rec.times,
         bins,
