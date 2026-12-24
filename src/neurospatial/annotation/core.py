@@ -564,7 +564,7 @@ def _run_annotation_editor(
         raise
 
     def prepare_result() -> AnnotationResult:
-        controls.flush_pending()
+        session.finish_edits()
         _validate_annotate_params(project.mode, session.bin_size)
         result = _process_annotation_results(
             shapes,

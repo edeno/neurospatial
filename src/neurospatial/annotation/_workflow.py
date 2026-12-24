@@ -241,6 +241,12 @@ class AnnotationProjectSession:
             self.layer.features["_polygon_id"].astype(bool).all()
         )
 
+    def finish_edits(self) -> None:
+        """End a drawing as Enter does, which drops the vertex at the cursor."""
+        if getattr(self.layer, "_is_creating", False):
+            self.layer._finish_drawing()
+        self.controls.flush_pending()
+
     def checkpoint(self) -> None:
         """Flush pending shape edits and record one coherent history step."""
         self._checkpoint_timer.stop()
@@ -349,6 +355,7 @@ class AnnotationProjectSession:
         centimeters, keeping their size in the image; clearing converts back.
         Replacing a calibration keeps their centimeter values.
         """
+        self.finish_edits()
         self.checkpoint()
         self.bin_size = _convert_length(self.bin_size, self.calibration, calibration)
         self.simplify_tolerance = _convert_length(
@@ -363,6 +370,7 @@ class AnnotationProjectSession:
     def set_bin_size(self, value: float) -> None:
         """Record an explicit positive output grid size."""
         validate_finite_scalar(value, name="Output bin size", positive=True)
+        self.finish_edits()
         self.checkpoint()
         self.bin_size = value
         self.checkpoint()
@@ -373,6 +381,7 @@ class AnnotationProjectSession:
 
         Returns False when the user declines to replace the environment.
         """
+        self.finish_edits()
         self.checkpoint()
         proposal = outline.proposal
         if proposal.mask.shape != self.frame.shape[:2]:
@@ -441,6 +450,7 @@ class AnnotationProjectSession:
         if target is None:
             self._save_as()
             return
+        self.finish_edits()
         self.checkpoint()
         self._write(target)
 

@@ -642,7 +642,7 @@ def test_checkpoints_and_autosave_wait_for_a_shape_being_drawn(
     QTest.qWait(300)
     session._autosave_timer.timeout.emit()
     assert not warnings_shown
-    assert "not been processed" not in session.status.text()
+    assert "still being drawn" not in session.status.text()
     assert not path.exists()
     assert session._checkpoint_timer.isActive()
     shapes._finish_drawing()
@@ -933,3 +933,105 @@ def test_wall_fit_split_exports_a_wall_that_snap_refuses(annotate, tmp_path):
     assert resumed.n_bins == split.n_bins
     assert AnnotationProject.load(path).wall_fit == "split"
     assert annotate.project(path).environment.n_bins == split.n_bins
+
+
+def _click_polygon(shapes, corners, cursor):
+    """Click ``(row, column)`` corners, then leave the canvas without Enter."""
+    from types import SimpleNamespace
+
+    from napari.utils._proxies import ReadOnlyWrapper
+    from napari.utils.interactions import (
+        mouse_move_callbacks,
+        mouse_press_callbacks,
+        mouse_release_callbacks,
+    )
+
+    def event(kind, position):
+        event = SimpleNamespace(
+            type=kind,
+            position=position,
+            pos=np.asarray(position, dtype=float),
+            button=1,
+            modifiers=(),
+            handled=False,
+            is_dragging=False,
+            view_direction=None,
+            dims_displayed=[0, 1],
+            dims_point=[0, 0],
+        )
+        return ReadOnlyWrapper(event, exceptions=("handled",))
+
+    for corner in corners:
+        mouse_move_callbacks(shapes, event("mouse_move", corner))
+        mouse_press_callbacks(shapes, event("mouse_press", corner))
+        mouse_release_callbacks(shapes, event("mouse_release", corner))
+    mouse_move_callbacks(shapes, event("mouse_move", cursor))
+
+
+_CORNERS = [(20.0, 20.0), (20.0, 80.0), (80.0, 80.0), (80.0, 20.0)]
+
+
+@pytest.mark.parametrize("start", range(4))
+@pytest.mark.parametrize("step", [1, -1])
+def test_done_leaves_out_the_vertex_that_follows_the_cursor(annotate, start, step):
+    corners = np.roll(_CORNERS, -start, axis=0)[::step]
+
+    def draw(session):
+        _click_polygon(session.layer, map(tuple, corners), cursor=(50.0, 199.0))
+        assert session.layer._is_creating
+
+    annotate.edit = draw
+    result = annotate.video(bin_size=10.0)
+    assert result.environment.n_bins == 36
+    assert result.environment.bin_sizes.sum() == pytest.approx(3600)
+
+
+def _set_bin_size(session, _path):
+    session.assist.bin_size.setValue(5.0)
+
+
+def _calibrate(session, _path):
+    session.set_calibration(
+        VideoCalibration(
+            calibrate_from_scale_bar((0, 0), (10, 0), 5, frame_size_px=(24, 16)),
+            (24, 16),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("act", "bin_size"),
+    [
+        (_set_bin_size, 5.0),
+        (_calibrate, 1.0),
+        (lambda session, path: session.save_project(path), 2.0),
+    ],
+    ids=["bin size", "calibration", "save"],
+)
+def test_settings_and_save_finish_the_shape_being_drawn(
+    session_factory, tmp_path, act, bin_size
+):
+    session, _viewer, shapes, _controls = session_factory()
+    corners = [(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)]
+    _click_polygon(shapes, corners, cursor=(5.0, 23.0))
+    path = tmp_path / "draft.annotation.npz"
+    act(session, path)
+    assert session.bin_size == session.assist.bin_size.value() == bin_size
+    assert f"{bin_size:g} " in session.assist.units_toggle.text()
+    (shape,) = session._current.shapes
+    assert_allclose(shape.vertices, np.array(corners)[:, ::-1])
+    if path.exists():
+        (saved,) = AnnotationProject.load(path).shapes
+        assert_allclose(saved.vertices, shape.vertices)
+
+
+def test_a_refused_bin_size_is_not_left_in_the_box(session_factory):
+    session, _viewer, shapes, controls = session_factory()
+    _draw_region(shapes, controls, [[1, 1], [1, 10], [10, 10], [10, 1]])
+    # A shape without its identity, as after an edit from outside the editor.
+    with shapes.events.blocker_all():
+        shapes.features["_polygon_id"] = [""]
+    session.assist.bin_size.setValue(5.0)
+    assert session.bin_size == session.assist.bin_size.value() == 2.0
+    assert "2 px bins" in session.assist.units_toggle.text()
+    assert "Could not change output bin size" in session.assist.status.text()

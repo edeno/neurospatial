@@ -32,10 +32,7 @@ def capture_shapes(
         msg = "Cannot capture project: shape features are not synchronized."
         raise ValueError(msg)
     if not features["_polygon_id"].astype(bool).all():
-        msg = (
-            "Cannot capture project: a shape has not been processed yet. "
-            "Flush pending annotation edits before saving."
-        )
+        msg = "A shape is still being drawn. Finish it with Enter, then try again."
         raise ValueError(msg)
     metadata = shapes_layer.metadata.get("_polygon_metadata", {})
     earlier = {shape.identifier: shape for shape in previous}

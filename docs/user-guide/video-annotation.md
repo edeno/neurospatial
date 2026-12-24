@@ -95,12 +95,17 @@ When the napari viewer opens:
 
 Done validates the complete result before closing the viewer. If a boundary,
 region, wall or landmark is invalid, the viewer stays open and explains what
-to correct. Incomplete shapes are kept for correction as well. Edit the affected
-vertices, then click Done again. `Escape` keeps napari's normal finish/cancel
-behavior while drawing; it does not finish the annotation session.
+to correct. Edit the affected vertices, then click Done again. `Escape` keeps
+napari's normal finish/cancel behavior while drawing; it does not finish the
+annotation session.
+
+Clicking Done, saving, calibrating or changing the bin size while a polygon is
+being drawn finishes the polygon first, as `Enter` does: the points you clicked
+are kept and the point under the cursor is not. A polygon with fewer than three
+clicked points is dropped.
 
 **Save Project** saves work in progress without requiring a valid final
-boundary. Use it before taking a break, even if a polygon is unfinished.
+boundary. Use it before taking a break.
 
 ### Step 3: Use the Results
 

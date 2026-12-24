@@ -121,7 +121,7 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
     captured = {}
     viewer = SimpleNamespace(close=lambda: order.append("close"))
     shapes = object()
-    controls = SimpleNamespace(flush_pending=lambda: order.append("flush"))
+    controls = SimpleNamespace()
 
     def setup(title, image, *args, draft=None):
         captured.update(title=title, frame=image, draft=draft)
@@ -140,6 +140,9 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
             self.calibration = live_calibration
             self.bin_size = 2.5
             self.simplify_tolerance = 0.75
+
+        def finish_edits(self):
+            order.append("finish edits")
 
         def save_if_path(self):
             order.append("save")
@@ -181,7 +184,7 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
     assert captured["settings"]["project_path"] == (path if from_file else None)
     assert captured["settings"]["project_saved"] is from_file
     assert captured["settings"]["autosave_interval"] is None
-    assert order == ["flush", "export", "save", "dispose"]
+    assert order == ["finish edits", "export", "save", "dispose"]
 
 
 def test_failed_export_does_not_trigger_final_save_and_disposes_session(monkeypatch):
@@ -196,6 +199,9 @@ def test_failed_export_does_not_trigger_final_save_and_disposes_session(monkeypa
         simplify_tolerance = None
 
         def __init__(self, *args, **kwargs):
+            pass
+
+        def finish_edits(self):
             pass
 
         def save_if_path(self):
@@ -471,6 +477,9 @@ def test_failed_final_draft_save_still_returns_the_valid_result(monkeypatch):
         project_path = "/gone/draft.annotation.npz"
 
         def __init__(self, *args, **kwargs):
+            pass
+
+        def finish_edits(self):
             pass
 
         def save_if_path(self):
