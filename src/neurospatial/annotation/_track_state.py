@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
 import networkx as nx
 import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial.annotation._track_types import TrackGraphMode
+
+
+def _listed(nodes: list[int], limit: int = 8) -> str:
+    """Join node numbers for a message, shortening a long list."""
+    shown = ", ".join(map(str, nodes[:limit]))
+    return shown if len(nodes) <= limit else f"{shown}, … ({len(nodes)} in all)"
 
 
 @dataclass
@@ -39,6 +45,9 @@ class TrackBuilderState:
         Designated start node for linearization (used by the shared layout resolver).
     edge_start_node : int or None
         Transient state for two-click edge creation (first clicked node).
+    layout_notice : str or None
+        Transient message for the user: the last edit replaced an edge order or
+        gaps set by hand. The editor shows it and sets it back to None.
     undo_stack : list[dict]
         Stack of state snapshots for undo operations.
     redo_stack : list[dict]
@@ -78,6 +87,7 @@ class TrackBuilderState:
     # Edge order and spacing overrides (None = use auto-inferred)
     edge_order_override: list[tuple[int, int]] | None = None
     edge_spacing_override: list[float] | None = None
+    layout_notice: str | None = None
 
     # Undo/redo stacks
     undo_stack: list[dict[str, Any]] = field(default_factory=list)
@@ -268,21 +278,31 @@ class TrackBuilderState:
         )
 
     def _invalidate_edge_layout_overrides(self) -> None:
-        """Clear manual edge-order/spacing overrides after a topology edit.
+        """Return to the automatic edge order and gaps after an edit.
 
-        A manual ``edge_order_override`` / ``edge_spacing_override`` is indexed
-        against a specific node/edge topology. Deleting a node or edge changes
-        that topology, so a retained override would silently mis-order the
-        linearization. We clear the overrides and fall back to inferred layout.
+        Both overrides were set for the nodes, edges and start node of the time,
+        and gaps are stored by position in the edge order. After a change to any
+        of these a retained override would silently mis-order the linearization.
         """
+        dropped = []
+        if self.edge_order_override is not None:
+            dropped.append("edge order")
+        if self.edge_spacing_override is not None:
+            dropped.append("gaps")
         self.edge_order_override = None
         self.edge_spacing_override = None
+        if dropped:
+            self.layout_notice = (
+                f"The {' and '.join(dropped)} set by hand no longer fit the edited "
+                "track and were replaced by automatic ones. Undo restores them."
+            )
 
     def set_start_node(self, idx: int) -> None:
         """Designate a node as the start node for linearization.
 
-        The start node determines the origin for track linearization algorithms
-        (used by the shared layout resolver).
+        The automatic edge order begins at the start node, so linear position
+        is zero there. Choosing another start node discards an edge order and
+        gaps set by hand; confirming the one already in force keeps them.
 
         Parameters
         ----------
@@ -299,8 +319,11 @@ class TrackBuilderState:
             msg = f"Node index {idx} out of range"
             raise IndexError(msg)
 
+        moves_start = idx != self.get_effective_start_node()
         self._save_for_undo()
         self.start_node = idx
+        if moves_start:
+            self._invalidate_edge_layout_overrides()
 
     def find_nearest_node(self, x: float, y: float, threshold: float) -> int | None:
         """Find the nearest node within threshold distance.
@@ -450,39 +473,48 @@ class TrackBuilderState:
 
         return graph
 
-    def validate(self) -> dict[str, Any]:
-        """Validate graph using track_linearization.check_track_graph_validity.
+    def connection_warnings(self) -> list[str]:
+        """Describe nodes and pieces of track that no edge joins to the rest.
 
-        Builds temporary graph in pixel coordinates for validation.
-        If track_linearization is not installed, performs basic validation
-        (at least 2 nodes and 1 edge).
+        Separate pieces are allowed, for example two mazes in one image, but
+        they are also what a missed connection looks like.
 
         Returns
         -------
-        dict
-            Validation report with keys 'valid', 'errors', 'warnings'.
-
-        Notes
-        -----
-        Full validation requires the track_linearization package. Without it,
-        only basic structural checks are performed (node/edge count).
+        list of str
+            One message per kind of break; empty for a track in one piece.
 
         """
-        try:
-            from track_linearization import check_track_graph_validity
-
-            graph = self.to_track_graph()
-            return cast("dict[str, Any]", check_track_graph_validity(graph))
-        except ImportError:
-            # Return basic validation if track_linearization not available
-            return {
-                "valid": len(self.nodes) >= 2 and len(self.edges) >= 1,
-                "errors": [],
-                "warnings": [],
-            }
+        if not self.edges:
+            return []
+        messages = []
+        components = [
+            sorted(nodes) for nodes in nx.connected_components(self.to_track_graph())
+        ]
+        pieces = [nodes for nodes in components if len(nodes) > 1]
+        unconnected = [
+            node for nodes in components if len(nodes) == 1 for node in nodes
+        ]
+        if len(pieces) > 1:
+            listed = "; ".join(f"nodes {_listed(nodes)}" for nodes in pieces)
+            messages.append(
+                f"The track is in {len(pieces)} separate pieces: {listed}. "
+                "The environment will have no path between them. If the animal "
+                "can move between them, connect them with an edge."
+            )
+        if unconnected:
+            messages.append(
+                f"No edge reaches node{'s' if len(unconnected) > 1 else ''} "
+                f"{_listed(unconnected)}, so the environment will leave "
+                f"{'them' if len(unconnected) > 1 else 'it'} out. "
+                "Connect or delete."
+            )
+        return messages
 
     def is_valid_for_save(self) -> tuple[bool, list[str], list[str]]:
         """Check if state is valid for saving.
+
+        A valid state gives a result that ``to_environment()`` accepts.
 
         Returns
         -------
@@ -500,6 +532,14 @@ class TrackBuilderState:
             errors.append("Need at least 2 nodes")
         if len(self.edges) < 1:
             errors.append("Need at least 1 edge")
+        if not errors:
+            from neurospatial.annotation._track_helpers import build_track_graph_result
+
+            try:
+                build_track_graph_result(self, calibration=None)
+            except ValueError as error:
+                errors.append(str(error))
+        warnings.extend(self.connection_warnings())
         if self.start_node is None and len(self.nodes) > 0:
             warnings.append("No start node set. Defaulting to Node 0.")
 
@@ -532,7 +572,8 @@ class TrackBuilderState:
         """Set manual edge order override.
 
         When set, the manual edge order will be used instead of
-        automatically computed traversal order.
+        automatically computed traversal order. Gaps set by hand are discarded:
+        they belong to the pairs of edges that were neighbors before.
 
         Parameters
         ----------
@@ -541,6 +582,8 @@ class TrackBuilderState:
 
         """
         self._save_for_undo()
+        self.edge_order_override = None  # Replaced below, so not a loss to report.
+        self._invalidate_edge_layout_overrides()
         self.edge_order_override = [(e[0], e[1]) for e in edge_order]
 
     def clear_edge_order(self) -> None:

@@ -503,10 +503,27 @@ an edge's geometry, move its endpoint nodes.
 
 Preview 1D uses the same node coordinates, edge order and gaps as the returned
 `TrackGraphResult`. Gaps are in centimeters with calibration and pixels without
-it; the spacing control displays the unit. Automatic gaps follow the selected
-edge order, and disconnected components are included in the result. Adding a
-node keeps a manual edge order and gaps; adding or deleting edges, or deleting
-nodes, returns to the automatic layout.
+it; the spacing control displays the unit. The automatic edge order begins at
+the start node and follows each arm or loop to its end before taking the next,
+so an animal running steadily along an arm moves steadily in linear position.
+Automatic gaps follow the selected edge order: 15 units wherever an edge does
+not begin where the previous one ends. A track in separate pieces can be
+returned, for example two mazes in one image, but a missed connection looks the
+same: the panel and the **Check Annotations** dialog name the pieces and any
+nodes without an edge, so you can join them.
+
+To set a gap by hand, open **Edge Order (Advanced)**, select an edge and enter
+the gap after it; the list shows every gap. A gap may be 0 only where an edge
+begins at the node where the previous one ends. Elsewhere two places on the track
+would share one linear position, so the panel reports an error and the track
+cannot be saved until the gap is positive.
+
+Adding or moving a node, or confirming the start node already in use, keeps an
+edge order and gaps you set by hand. Adding or deleting edges, deleting nodes, or
+choosing another start node returns to the automatic layout. Moving an edge in
+the order returns to automatic gaps, so set the order first and the gaps after
+it. The editor says when it discards a manual order or gaps, and undo restores
+them.
 
 Saving or closing either editor validates the draft before the editor closes.
 If it cannot be saved, a dialog says why: choose "Keep Editing" to fix it, or

@@ -14,6 +14,7 @@ without napari.
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from neurospatial.annotation._track_state import TrackBuilderState
+    from neurospatial.annotation._track_types import TrackGraphMode
     from neurospatial.ops.transforms import VideoCalibration
 
 
@@ -130,6 +132,18 @@ START_NODE_SIZE: float = 20.0
 CLICK_THRESHOLD: float = 20.0
 """Distance threshold for detecting clicks on nodes (pixels)."""
 
+# Per editor mode: the napari mode of the nodes layer in which a click does what
+# the mode says, and the message shown on entering it. In "pan_zoom" napari itself
+# does nothing with a click, which leaves it to the editor's own edge handler.
+_MODES: dict[TrackGraphMode, tuple[str, str]] = {
+    "add_node": ("add", "Mode: Add - click to place nodes (press E to connect them)"),
+    "add_edge": (
+        "pan_zoom",
+        "Mode: Edge - click a node to start, then another to connect",
+    ),
+    "delete": ("select", "Mode: Delete - select nodes, then press Delete"),
+}
+
 
 # =============================================================================
 # Color Utilities
@@ -207,6 +221,9 @@ def _sync_layers_from_state(
     """
     # State is authoritative during redraws, including widget edits and undo.
     edges_layer.metadata.pop("_track_preview_index", None)
+    if len(nodes_layer.data) != len(state.nodes):
+        # Nodes were renumbered, so a selected number may now be another node.
+        nodes_layer.selected_data = set()
     with nodes_layer.events.data.blocker(), edges_layer.events.data.blocker():
         # Convert state nodes (x, y) to napari (row, col) = (y, x)
         if state.nodes:
@@ -542,7 +559,7 @@ def _handle_key(
     state : TrackBuilderState
         The current state to modify.
     key : str
-        The key pressed (e.g., "A", "E", "X", "Z", "Escape").
+        The key pressed ("Z", "S" or "Escape").
     modifiers : Sequence[str], optional
         Modifier keys held (e.g., ["Control"], ["Control", "Shift"]).
     selected_node : int, optional
@@ -560,19 +577,6 @@ def _handle_key(
     key_upper = key.upper()
     has_control = "Control" in modifiers
     has_shift = "Shift" in modifiers
-
-    # Mode switching shortcuts (A, E, X)
-    if key_upper == "A" and not has_control and not has_shift:
-        state.mode = "add_node"
-        return None
-
-    if key_upper == "E" and not has_control and not has_shift:
-        state.mode = "add_edge"
-        return None
-
-    if key_upper == "X" and not has_control and not has_shift:
-        state.mode = "delete"
-        return None
 
     # Undo/Redo (Ctrl+Z, Ctrl+Shift+Z)
     if key_upper == "Z" and has_control:
@@ -737,7 +741,9 @@ class TrackGraphWidget:
         self._mode_combo = QComboBox()
         self._mode_combo.addItems(["add_node", "add_edge", "delete"])
         self._mode_combo.setCurrentText(state.mode)
-        self._mode_combo.currentTextChanged.connect(self._on_mode_changed)
+        self._mode_combo.currentTextChanged.connect(self.set_mode)
+        # Choosing the mode already shown ends panning (key 4), so it counts too.
+        self._mode_combo.textActivated.connect(self.set_mode)
         self._mode_combo.setToolTip(
             "add_node: Click to place nodes\n"
             "add_edge: Click two nodes to connect\n"
@@ -767,6 +773,9 @@ class TrackGraphWidget:
 
         self._node_combo = QComboBox()
         self._node_combo.currentIndexChanged.connect(self._on_node_selected)
+        nodes_layer.selected_data.events.items_changed.connect(
+            self._show_node_selected_on_image
+        )
         node_layout.addWidget(self._node_combo)
 
         # Node label input
@@ -840,6 +849,7 @@ class TrackGraphWidget:
         # Edge order list widget
         self._edge_order_list = QListWidget()
         self._edge_order_list.setMaximumHeight(80)  # Compact
+        self._edge_order_list.currentRowChanged.connect(self._show_selected_gap)
         edge_order_layout.addWidget(self._edge_order_list)
 
         # Move buttons
@@ -870,7 +880,8 @@ class TrackGraphWidget:
 
         # Edge spacing input
         spacing_layout = QHBoxLayout()
-        spacing_layout.addWidget(QLabel("Spacing:"))
+        self._spacing_label = QLabel()
+        spacing_layout.addWidget(self._spacing_label)
 
         self._edge_spacing_spin = QDoubleSpinBox()
         self._edge_spacing_spin.setRange(0.0, 1000.0)
@@ -901,6 +912,7 @@ class TrackGraphWidget:
 
         # Validation status (compact)
         self._validation_label = QLabel("")
+        self._validation_label.setWordWrap(True)
         layout.addWidget(self._validation_label)
 
         # Save and Close button - prominent
@@ -1013,23 +1025,36 @@ class TrackGraphWidget:
     # Event handlers
     # -------------------------------------------------------------------------
 
-    def _on_mode_changed(self, mode: str) -> None:
-        """Handle mode selector change."""
-        # Validate mode is a valid TrackGraphMode
-        valid_modes = ("add_node", "add_edge", "delete")
-        if mode not in valid_modes:
-            return  # Ignore invalid modes
-        self._state.mode = mode  # type: ignore[assignment]  # QComboBox returns str
-        self._update_status()
-        _sync_layers_from_state(self._state, self._nodes_layer, self._edges_layer)
+    def set_mode(self, mode: TrackGraphMode) -> None:
+        """Enter a mode, so that the next click on the image does what it says.
+
+        The dropdown, the E key and napari's own mode keys and buttons all come
+        here. A half-made edge is dropped.
+        """
+        layer_mode, message = _MODES[mode]
+        # Set first: the layer's mode event reads it back.
+        self._state.mode = mode
+        self._state.edge_start_node = None
+        # Clicks and the E key reach only the active layer.
+        self._viewer.layers.selection.active = self._nodes_layer
+        self._nodes_layer.mode = layer_mode
+        self.sync_from_state()
+        self._viewer.status = message
 
     def _on_node_selected(self, idx: int) -> None:
         """Handle node selection in dropdown - highlight in viewer."""
         if idx >= 0 and idx < len(self._state.nodes):
-            # Select the node in napari's Points layer
+            # napari highlights the selection in every mode, so keep the mode.
             self._nodes_layer.selected_data = {idx}
-            # Also switch to select mode so user can see selection clearly
-            self._nodes_layer.mode = "select"
+
+    def _show_node_selected_on_image(self, _event: Any = None) -> None:
+        """Name a node selected on the image in the dropdown the buttons use."""
+        combo = self._node_combo
+        selected = {i for i in self._nodes_layer.selected_data if i < combo.count()}
+        if selected and combo.currentIndex() not in selected:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(min(selected))
+            combo.blockSignals(False)
 
     def _on_edge_selected(self, idx: int) -> None:
         """Handle edge selection in dropdown - highlight in viewer."""
@@ -1099,12 +1124,41 @@ class TrackGraphWidget:
         # Update state with manual override
         self._state.set_edge_order(current_order)
         self.sync_from_state()
+        self._edge_order_list.setCurrentRow(to_idx)
 
     def _get_current_edge_order(self) -> list[tuple[int, int]]:
         """Get current edge order (from override or computed)."""
         if self._state.edge_order_override is not None:
             return list(self._state.edge_order_override)
         return self._state.compute_edge_order()
+
+    def _get_current_edge_spacing(self) -> list[float]:
+        """Get the gaps between edges (from override or computed)."""
+        if self._state.edge_spacing_override is not None:
+            return list(self._state.edge_spacing_override)
+        gaps: list[float] = self._state.compute_edge_spacing().tolist()
+        return gaps
+
+    def _selected_gap(self) -> int | None:
+        """Index of the gap that the selected row of the order list sets.
+
+        Row k sets the gap after edge k. The last edge has none after it, so its
+        row sets the gap before it. None without a selected row or a gap.
+        """
+        row = self._edge_order_list.currentRow()
+        n_gaps = self._edge_order_list.count() - 1
+        return min(row, n_gaps - 1) if row >= 0 and n_gaps > 0 else None
+
+    def _show_selected_gap(self, _row: int = -1) -> None:
+        """Name the selected gap beside the spacing box and show its value."""
+        gap = self._selected_gap()
+        self._edge_spacing_spin.setEnabled(gap is not None)
+        self._apply_spacing_btn.setEnabled(gap is not None)
+        if gap is None:
+            self._spacing_label.setText("Select an edge to set its gap:")
+            return
+        self._spacing_label.setText(f"Gap between {gap + 1} and {gap + 2}:")
+        self._edge_spacing_spin.setValue(self._get_current_edge_spacing()[gap])
 
     def _on_reset_to_auto(self) -> None:
         """Handle Reset to Auto button click."""
@@ -1114,34 +1168,11 @@ class TrackGraphWidget:
 
     def _on_apply_spacing(self) -> None:
         """Handle Apply edge spacing button click."""
-        # Get the selected edge index in the order list
-        idx = self._edge_order_list.currentRow()
-        if idx < 0:
+        gap = self._selected_gap()
+        if gap is None:
             return
-
-        # Get current edge spacing (n_edges - 1 values)
-        current_order = self._get_current_edge_order()
-        n_spacing = max(0, len(current_order) - 1)
-
-        if n_spacing == 0:
-            return
-
-        # Get current spacing values (from override or computed)
-        if self._state.edge_spacing_override is not None:
-            spacing = list(self._state.edge_spacing_override)
-        else:
-            spacing = list(self._state.compute_edge_spacing())
-
-        # Ensure spacing list has correct length
-        while len(spacing) < n_spacing:
-            spacing.append(0.0)
-
-        # Update spacing for the gap before the selected edge
-        # (spacing[i] is the gap between edge[i] and edge[i+1])
-        spacing_idx = min(idx, n_spacing - 1)
-        if spacing_idx >= 0:
-            spacing[spacing_idx] = self._edge_spacing_spin.value()
-
+        spacing = self._get_current_edge_spacing()
+        spacing[gap] = self._edge_spacing_spin.value()
         self._state.set_edge_spacing(spacing)
         self.sync_from_state()
 
@@ -1171,6 +1202,12 @@ class TrackGraphWidget:
 
     def sync_from_state(self) -> None:
         """Synchronize widget UI from current state."""
+        if self._state.layout_notice is not None:
+            from napari.utils.notifications import show_info
+
+            show_info(self._state.layout_notice)
+            self._state.layout_notice = None
+
         self._edge_spacing_spin.setSuffix(
             " cm" if self._calibration is not None else " pixels"
         )
@@ -1215,19 +1252,30 @@ class TrackGraphWidget:
             self._edge_combo.addItem(f"Edge {i}: {edge[0]} → {edge[1]}")
         self._edge_combo.blockSignals(False)
 
-        # Update edge order list
+        # Update edge order list, keeping the selected row
+        selected_row = self._edge_order_list.currentRow()
         self._edge_order_list.clear()
         edge_order = self._get_current_edge_order()
+        gaps = self._get_current_edge_spacing()
+        unit = self._edge_spacing_spin.suffix()
         for i, edge in enumerate(edge_order):
-            self._edge_order_list.addItem(f"{i + 1}. ({edge[0]}, {edge[1]})")
+            gap = gaps[i] if i < len(gaps) else 0.0
+            self._edge_order_list.addItem(
+                f"{i + 1}. ({edge[0]}, {edge[1]})"
+                + (f", then a gap of {gap:.1f}{unit}" if gap else "")
+            )
+        self._edge_order_list.setCurrentRow(min(selected_row, len(edge_order) - 1))
+        self._show_selected_gap()
 
         # Update validation status
-        _is_valid, errors, warnings = self.get_validation_status()
+        _is_valid, errors, cautions = self.get_validation_status()
         if errors:
             self._validation_label.setText(f"❌ {errors[0]}")
             self._validation_label.setStyleSheet("color: red;")
-        elif warnings:
-            self._validation_label.setText(f"⚠️ {warnings[0]}")
+        elif cautions:
+            self._validation_label.setText(
+                "\n".join(f"⚠️ {caution}" for caution in cautions)
+            )
             self._validation_label.setStyleSheet("color: orange;")
         else:
             self._validation_label.setText("✓ Valid")
@@ -1235,6 +1283,7 @@ class TrackGraphWidget:
 
         # Sync napari layers
         _sync_layers_from_state(self._state, self._nodes_layer, self._edges_layer)
+        self._show_node_selected_on_image()
 
     def _update_status(self) -> None:
         """Update status label with current mode."""
@@ -1267,7 +1316,7 @@ class TrackGraphWidget:
         """
         from qtpy.QtWidgets import QMessageBox
 
-        is_valid, errors, warnings = self.get_validation_status()
+        is_valid, errors, cautions = self.get_validation_status()
 
         if not is_valid:
             QMessageBox.warning(
@@ -1282,19 +1331,24 @@ class TrackGraphWidget:
         )
 
         try:
-            prepare_track_graph_result(self._state, self._calibration)
+            with warnings.catch_warnings(record=True) as shown_on_close:
+                warnings.simplefilter("always")
+                prepare_track_graph_result(self._state, self._calibration)
         except (ValueError, IndexError) as error:
             QMessageBox.warning(
                 self._widget, "Validation Failed", f"Cannot save: {error}"
             )
             return False
 
-        # Show warnings but allow save
-        if warnings:
+        # Closing the window shows the result's own warnings, with the choice to
+        # keep editing. Show only the others here.
+        on_close = {str(warning.message) for warning in shown_on_close}
+        cautions = [caution for caution in cautions if caution not in on_close]
+        if cautions:
             QMessageBox.information(
                 self._widget,
                 "Warnings",
-                "Saved with warnings:\n• " + "\n• ".join(warnings),
+                "Saved with warnings:\n• " + "\n• ".join(cautions),
             )
 
         # Mark as saved
