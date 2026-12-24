@@ -19,6 +19,7 @@ from neurospatial.animation.overlays import (
     BodypartOverlay,
     EventOverlay,
     HeadDirectionOverlay,
+    ObjectVectorOverlay,
     PositionOverlay,
 )
 from neurospatial.animation.skeleton import Skeleton
@@ -179,6 +180,67 @@ def test_heading_arrow_points_along_the_heading_in_its_color(env, color, angle):
         _, at = render(scene, 0.0)
         assert shows(at(*(center + 12 * direction)), expected, atol=3)
         assert not shows(at(*(center - 12 * direction), radius=2), expected, atol=40)
+
+
+def spatial_overlays(size):
+    """Overlays and a point region in an arena ``size`` units wide."""
+    path = np.array([[0.3, 0.3], [0.35, 0.4], [0.4, 0.5], [0.45, 0.6]]) * size
+    return {
+        "position": [PositionOverlay(path, TIMES, color="red", trail_length=4)],
+        "body": [
+            BodypartOverlay(
+                {"nose": path, "tail": path - 0.1 * size},
+                TIMES,
+                skeleton=Skeleton(
+                    name="rat",
+                    nodes=("nose", "tail"),
+                    edges=(("nose", "tail"),),
+                    edge_width=4.0,
+                ),
+            )
+        ],
+        "heading": [
+            HeadDirectionOverlay(
+                np.full(4, 0.7), TIMES, color="yellow", length=0.15 * size
+            )
+        ],
+        "objects": [ObjectVectorOverlay(np.array([[0.8, 0.8]]) * size, path, TIMES)],
+        "events": [
+            EventOverlay.from_fixed_positions(
+                np.array([0.1]), np.array([[0.2, 0.8]]) * size
+            )
+        ],
+        "region": [],
+    }
+
+
+@pytest.mark.parametrize("name", list(spatial_overlays(1.0)))
+def test_scene_looks_the_same_in_centimeters_and_meters(name):
+    """Marker and line widths are screen sizes, whatever the units."""
+    images, plain = [], []
+    for size in (100.0, 1.0):
+        edges = np.linspace(0.0, size, 11)
+        env = Environment.from_grid_mask(np.ones((10, 10), dtype=bool), (edges, edges))
+        regions = Regions()
+        regions.add("goal", point=np.array([0.7, 0.2]) * size)
+        env = env.with_regions(regions)
+        for overlays, show, into in (
+            (spatial_overlays(size)[name], name == "region", images),
+            ([], False, plain),
+        ):
+            with Animation(
+                env, dark(env), overlays=overlays, show_regions=show
+            ) as scene:
+                image, _ = render(scene, 0.1)
+                box = scene._renderer.figure.axes[0].bbox
+                rows = slice(int(image.shape[0] - box.y1), int(image.shape[0] - box.y0))
+                into.append(image[rows, int(box.x0) : int(box.x1)].astype(int))
+    changed = np.abs(images[1] - plain[1]).max(axis=-1) > 0
+    # Something is drawn, and it covers a small part of the arena.
+    assert 0 < changed.mean() < 0.05
+    # The axes differ in width by their tick labels alone; compare by area.
+    in_cm = np.abs(images[0] - plain[0]).max(axis=-1) > 0
+    np.testing.assert_allclose(changed.sum(), in_cm.sum(), rtol=0.05)
 
 
 def test_events_draw_at_their_location_in_their_type_color(env):

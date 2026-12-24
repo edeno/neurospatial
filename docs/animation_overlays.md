@@ -176,6 +176,7 @@ overlay = HeadDirectionOverlay(
 - `times`: Optional timestamps for temporal alignment
 - `color`: Arrow color (default: `"yellow"`)
 - `length`: Arrow length in environment units (default: `20.0`)
+- `width`: Line width in screen pixels, whatever the environment's units (default: `3.0`)
 
 ### Video Overlay
 
@@ -424,6 +425,9 @@ env.animate_fields(
 
 - `show_regions`: `bool` (all regions) or `list[str]` (specific names) (default: `False`)
 - `region_alpha`: Transparency for region rendering (default: `0.3`)
+
+A point region is drawn as a marker of a fixed size on the screen, whatever the
+environment's units and the zoom.
 
 ## Backend Capabilities
 

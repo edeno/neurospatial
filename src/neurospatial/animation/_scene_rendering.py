@@ -18,8 +18,10 @@ from matplotlib.colors import to_rgba
 from neurospatial._stacklevel import _external_stacklevel
 from neurospatial.animation._prepared import PreparedScene, TrackWindow
 from neurospatial.animation._style import (
+    _POINT_REGION_SIZE,
     _head_direction_color,
     _marker_area,
+    _points,
     _rate_opacity,
 )
 from neurospatial.animation._tracks import track_position
@@ -640,20 +642,27 @@ class SceneRenderer:
                         *point,
                         *direction,
                         color=_head_direction_color(heading.color, direction),
-                        linewidth=heading.width,
+                        linewidth=_points(heading.width, dpi=self.figure.dpi),
                         zorder=103,
                     )
 
             return update3d
-        arrow = ax.arrow(
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            width=heading.width,
-            length_includes_head=True,
-            zorder=103,
-            visible=False,
+        from matplotlib.patches import FancyArrowPatch
+
+        # Its length is in environment units, but its line width is in screen
+        # pixels: an arrow of the "simple" style is measured in points.
+        arrow = ax.add_artist(
+            FancyArrowPatch(
+                (0.0, 0.0),
+                (1.0, 0.0),
+                arrowstyle="simple,tail_width=1,head_width=3,head_length=4.5",
+                mutation_scale=_points(heading.width, dpi=self.figure.dpi),
+                linewidth=0,
+                shrinkA=0,
+                shrinkB=0,
+                zorder=103,
+                visible=False,
+            )
         )
 
         def update(time: float) -> None:
@@ -661,7 +670,7 @@ class SceneRenderer:
             arrow.set_visible(geometry is not None)
             if geometry is not None:
                 point, direction = geometry
-                arrow.set_data(x=point[0], y=point[1], dx=direction[0], dy=direction[1])
+                arrow.set_positions(point, point + direction)
                 arrow.set_color(_head_direction_color(heading.color, direction))
 
         return update
@@ -784,24 +793,22 @@ def _render_regions_matplotlib(
     Notes
     -----
     Uses PathPatch for polygon regions, leaving their holes unfilled, and
-    circles for point regions.
+    round markers for point regions, ``_POINT_REGION_SIZE`` screen pixels wide
+    whatever the environment's units.
     """
-    from matplotlib.patches import Circle, PathPatch
+    from matplotlib.patches import PathPatch
 
     from neurospatial.regions.plot import _polygon_path
 
     for region_name in region_names:
         region = env.regions[region_name]
         if region.kind == "point":
-            ax.add_patch(
-                Circle(
-                    region.data,
-                    radius=5.0,  # Visual marker size
-                    facecolor="white",
-                    edgecolor="white",
-                    alpha=region_alpha,
-                    zorder=99,
-                )
+            ax.scatter(
+                *region.data,
+                s=_marker_area(_POINT_REGION_SIZE, dpi=ax.figure.dpi),
+                color="white",
+                alpha=region_alpha,
+                zorder=99,
             )
         elif region.kind == "polygon":
             ax.add_patch(

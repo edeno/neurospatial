@@ -11,15 +11,25 @@ from numpy.typing import NDArray
 
 _TRAIL_MAX_ALPHA = 0.7
 
+#: Diameter of a point region's marker, in screen pixels.
+_POINT_REGION_SIZE = 10.0
+
+
+def _points(pixels: float, *, dpi: float) -> float:
+    """Convert a width in screen pixels to Matplotlib's points (1/72 inch).
+
+    Overlay sizes describe the display, independently of coordinate units and
+    zoom, so the canvas DPI belongs in this backend-boundary conversion.
+    """
+    return pixels * 72.0 / dpi
+
 
 def _marker_area(size: float, *, dpi: float) -> float:
     """Convert a screen-pixel marker diameter to Matplotlib points squared.
 
-    Overlay sizes describe the display, independently of coordinate units and
-    zoom. Matplotlib's scatter API instead expects an area in typographic
-    points, so the canvas DPI belongs in this backend-boundary conversion.
+    Matplotlib's scatter API expects an area in typographic points.
     """
-    return (size * 72.0 / dpi) ** 2
+    return _points(size, dpi=dpi) ** 2
 
 
 def _event_visibility(
