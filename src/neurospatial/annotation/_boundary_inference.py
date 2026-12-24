@@ -21,6 +21,11 @@ from neurospatial._validation import validate_choice
 # Module logger for debug output
 logger = logging.getLogger(__name__)
 
+# Default alpha-shape radius: this fraction of the bounding-box diagonal, or
+# this many mean sample spacings when the positions are sparser than that.
+_RADIUS_FRACTION = 0.03
+_RADIUS_SPACINGS = 2.0
+
 # Threshold for showing progress message (number of position samples)
 LARGE_DATASET_THRESHOLD = 10_000
 
@@ -40,7 +45,9 @@ class BoundaryConfig:
         Boundary inference algorithm. Default is "alpha_shape".
 
         - "alpha_shape": Captures concave boundaries (L-shapes, mazes).
-          Provides tighter fit to actual trajectory.
+          Provides tighter fit to actual trajectory. Everything the outline
+          encloses is filled, so a ring track becomes a disk: cut its center
+          out as a hole.
         - "convex_hull": Fast, robust, always produces single polygon.
           Best when you want guaranteed simple results.
     buffer_fraction : float
@@ -50,13 +57,21 @@ class BoundaryConfig:
     simplify_fraction : float
         Simplification tolerance as fraction of bounding box diagonal.
         Default 0.01 (1%) removes jagged edges. Set to 0 to disable.
-    alpha : float
+    alpha : float, optional
         How tightly the alpha shape follows the positions, in 1/length of
         their units: triangles between neighboring positions whose
         circumscribed circle has a radius of ``1 / alpha`` or more are left
         out. A larger value gives a tighter outline, a smaller one a looser
         outline that bridges wider gaps. Only used when
-        method="alpha_shape". Default 0.05.
+        method="alpha_shape".
+
+        The default, None, takes the radius ``1 / alpha`` from the positions,
+        so one trajectory gives the same shape in pixels, millimeters or
+        centimeters: 3% of the bounding box diagonal, or twice the mean
+        spacing of the distinct samples (the square root of their convex
+        hull's area over their number) when that is larger, as for a short or
+        slowly sampled recording. Gaps between maze arms wider than twice the
+        radius stay open; ``buffer_fraction`` still widens every arm.
 
     Examples
     --------
@@ -76,7 +91,7 @@ class BoundaryConfig:
     method: Literal["alpha_shape", "convex_hull"] = "alpha_shape"
     buffer_fraction: float = 0.02
     simplify_fraction: float = 0.01
-    alpha: float = 0.05
+    alpha: float | None = None
 
 
 @reads_pynapple_samples
@@ -105,12 +120,15 @@ def boundary_from_positions(
     simplify_fraction : float, optional
         Override config.simplify_fraction.
     **method_kwargs
-        Method-specific overrides (alpha for alpha_shape).
+        Method-specific overrides: ``alpha`` for alpha_shape, in 1/length of
+        the units of `positions` (larger = tighter).
 
     Returns
     -------
     Polygon
-        Shapely Polygon representing inferred boundary.
+        Shapely Polygon representing inferred boundary, in the units of
+        `positions` and without interior rings: areas the trajectory
+        encloses but never enters are part of it.
 
     Raises
     ------
@@ -129,6 +147,11 @@ def boundary_from_positions(
     >>> # With custom config
     >>> config = BoundaryConfig(method="convex_hull", buffer_fraction=0.05)
     >>> boundary = boundary_from_positions(positions, config=config)
+
+    Notes
+    -----
+    The default alpha is neurospatial's own rule; :class:`BoundaryConfig`
+    describes it.
 
     """
     # Validate and cast input
@@ -184,6 +207,8 @@ def boundary_from_positions(
         boundary = _convex_hull_boundary(positions)
     else:  # "alpha_shape"
         alpha = method_kwargs.get("alpha", cfg.alpha)
+        if alpha is None:
+            alpha = _default_alpha(unique_points, float(bbox_diagonal))
         boundary = _alpha_shape_boundary(positions, alpha)
 
     # Apply buffer (fraction of bbox diagonal)
@@ -234,6 +259,30 @@ def _convex_hull_boundary(positions: NDArray[np.float64]) -> Polygon:
 
     vertices = positions[hull.vertices]
     return Polygon(vertices)
+
+
+def _default_alpha(unique_points: NDArray[np.float64], bbox_diagonal: float) -> float:
+    """The alpha whose radius follows the positions' extent and sampling.
+
+    Parameters
+    ----------
+    unique_points : NDArray[np.float64], shape (n_unique, 2)
+        The distinct positions; a resting animal repeats one many times.
+    bbox_diagonal : float
+        Diagonal of the positions' bounding box, in their units.
+
+    Returns
+    -------
+    float
+        Alpha, in 1/length of the units of the positions.
+    """
+    import shapely
+
+    hull_area = shapely.convex_hull(shapely.multipoints(unique_points)).area
+    spacing = np.sqrt(hull_area / len(unique_points))
+    return float(
+        1.0 / max(_RADIUS_FRACTION * bbox_diagonal, _RADIUS_SPACINGS * spacing)
+    )
 
 
 def _alpha_shape(points: NDArray[np.float64], alpha: float) -> BaseGeometry:
