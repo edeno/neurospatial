@@ -349,7 +349,6 @@ class SceneRenderer:
             state.update(
                 artists=added,
                 below=below,
-                drawn=np.isfinite(values) if below else np.ones(len(values), bool),
                 field=next(
                     (a for a in added if isinstance(a, (ScalarMappable, Line2D))), None
                 ),
@@ -391,17 +390,14 @@ class SceneRenderer:
                         grid.shape, grid.active_mask, values, fill_value=np.nan
                     ).T
                 )
-            elif shape == "polygons":
+            elif shape in ("polygons", "hexagons"):
                 artist.set_array(np.ma.masked_invalid(values))  # type: ignore[no-untyped-call]
             elif shape == "triangles":
                 artist.set_array(values)
-            elif shape in ("hexagons", "points"):
+            elif shape == "points":
                 # Without a missing-value color only finite bins are drawn.
-                drawn = np.isfinite(values) if below else state["drawn"]
-                if shape == "points":
-                    artist.set_offsets(env.bin_centers[drawn, :2])
-                elif not np.array_equal(drawn, state["drawn"]):
-                    return False
+                drawn = np.isfinite(values) | (not below)
+                artist.set_offsets(env.bin_centers[drawn, :2])
                 artist.set_array(values[drawn])
             else:
                 return False
