@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Datasets: paper reproductions moved to their own repository
+
+- What neurospatial reproduces of each dataset's paper now lives in
+  [neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions),
+  where every number is tied to the neurospatial commit that produced it. The
+  loaders, their checks, the pitfalls and `rec.params` stay in
+  `neurospatial.datasets`.
+- The dataset modules no longer hold `WORKED_RESULT` or the other result tables
+  (`ACROSS_SESSIONS`, `AWAKE_RESULT`, `JUDGING_CHECK`, `PER_VISIT` and so on).
+  Entries below that name them, `tests/datasets/test_worked_results.py` or
+  `scripts/reproductions/` describe files now in that repository.
+
 ### Decoding: rate maps are decoded as given
 
 - `decode_position`, `BayesianDecoder`, the replay nulls and

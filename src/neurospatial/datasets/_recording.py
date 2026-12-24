@@ -252,7 +252,7 @@ class Recording(ReadOnlyArraysMixin):
     activity_times : ndarray, shape (n_frames,), or None
         Frame times of ``activity`` in seconds, strictly increasing.
     params : Mapping[str, Any]
-        The analysis choices of the dataset's worked result, for example
+        The analysis choices to start from on this dataset, for example
         ``bin_size``, ``min_speed``, ``train_epochs`` and ``test_epochs``.
         ``analysis_epochs``, an (n, 2) array, sets the epochs
         ``units["fires_in_epochs"]`` refers to; without it, the tracked span

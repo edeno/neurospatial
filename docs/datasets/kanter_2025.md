@@ -125,14 +125,11 @@ session is also compared with its own stated arena in a watch-out.
 `test_epochs`, alternating 60 s blocks, so decoding is always tested on
 held-out time.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
-The data descriptor reports no result, and the associated article was not
-read, so no published number can be reproduced from a source that was read.
-The object results the novel-object sessions invite need the objects'
-positions, which the archive does not hold.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/kanter_2025.md).
 
 ## Cite
 
