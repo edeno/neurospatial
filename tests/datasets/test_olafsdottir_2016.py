@@ -147,12 +147,15 @@ def day(tmp_path_factory):
     rest = np.full((1500, 4), 1023)
     rest[:, :2] = [40, 50]
     _write_pos(folder / f"{REST}.pos", "10:02:00", 30, rest)
+    # A cluster has one mean waveform on the track and in the rest, so the
+    # rest's ids are the track's.
+    shapes = rng.integers(-60, 100, size=(3, 4, 50))
     spikes = {}
     for stem, duration in ((TRACK, 60), (REST, 30)):
         for tetrode in (1, 9):
             stamps = np.sort(rng.integers(0, duration * 96000, size=40))
-            waves = rng.integers(-60, 100, size=(40, 4, 50))
             clusters = rng.integers(0, 3, size=40)
+            waves = shapes[clusters] + rng.integers(-5, 6, size=(40, 4, 50))
             _write_tetrode(folder / f"{stem}.{tetrode}", "", duration, stamps, waves)
             if not (stem == REST and tetrode == 1):
                 _write_cut(folder / f"{stem}_{tetrode}.cut", stem, clusters)
@@ -227,6 +230,75 @@ def test_spike_times_are_on_the_days_clock_and_units_join_the_trials(day):
     assert not any(name.endswith("_c0") for name in rec.units.index)
     # Tetrode 1 is unsorted in the rest: none of its units fire there.
     assert (rec.units.loc[["T1_c1", "T1_c2"], "n_spikes_rest"] == 0).all()
+
+
+def _renumbered_rest(day, tmp_path):
+    """The day with the rest's tetrode 9 cut again: its clusters 1 and 2 swapped."""
+    _, entry, folder, spikes, *_ = day
+    copy = tmp_path / folder.name
+    shutil.copytree(folder, copy)
+    swapped = np.array([0, 2, 1])[spikes[REST, 9][2]]
+    _write_cut(copy / f"{REST}_9.cut", REST, swapped)
+    return entry, copy, swapped
+
+
+def test_clusters_renumbered_in_the_rest_are_units_of_their_own(day, tmp_path):
+    """The rest's id 2 is the track's cell 1: one id is not one cell, so no join."""
+    _, _, _, spikes, *_ = day
+    entry, copy, swapped = _renumbered_rest(day, tmp_path)
+    with pytest.warns(
+        UserWarning, match="No CA1 unit is followed from the track to the rest"
+    ) as caught:
+        rec = olafsdottir_2016.load_session(entry, copy)
+    assert len(caught) == 1
+    assert str(caught[0].message) in rec.watch_outs
+    assert list(rec.units.index) == [
+        "T1_c1", "T1_c2", "T9_c1", "T9_c2", "T9_c1_rest", "T9_c2_rest",
+    ]  # fmt: skip
+    trains = dict(zip(rec.units.index, rec.spike_times, strict=True))
+    track_times, _, track_ids = spikes[TRACK, 9]
+    np.testing.assert_allclose(trains["T9_c2"], track_times[track_ids == 2] / 96000)
+    np.testing.assert_allclose(
+        trains["T9_c2_rest"], 120.0 + spikes[REST, 9][0][swapped == 2] / 96000
+    )
+    assert (rec.units.loc[["T9_c1", "T9_c2"], "n_spikes_rest"] == 0).all()
+    assert (rec.units.loc[["T9_c1_rest", "T9_c2_rest"], "n_spikes_track"] == 0).all()
+    assert rec.units.loc["T9_c1_rest", "brain_region"] == "CA1"
+
+
+def test_each_units_electrode_and_cluster_select_its_marks(day, tmp_path):
+    """The marks' contract holds where the rest is not joined: one id, one unit."""
+    entry, copy, _ = _renumbered_rest(day, tmp_path)
+    with pytest.warns(UserWarning, match="No CA1 unit is followed"):
+        rec = olafsdottir_2016.load_session(entry, copy)
+    for train, electrode, cluster in zip(
+        rec.spike_times, rec.units["electrode"], rec.units["cluster"], strict=True
+    ):
+        k = rec.marks.electrodes.index(electrode)
+        mine = rec.marks.clusters[k] == cluster
+        np.testing.assert_array_equal(rec.marks.times[k][mine], train)
+
+
+@pytest.mark.parametrize(
+    ("same", "chances", "joined"),
+    [
+        # Counts of the deposit's days, their expected matches as equal chances.
+        (46, [6.9 / 53] * 53, True),  # R2336-2015-11-01, rest, CA1
+        (1, [1.5 / 29] * 29, False),  # R2217-2014-12-13, rest, CA1
+        (4, [3.1 / 8] * 8, False),  # R2335-2015-10-26, open field, MEC
+        (0, [], False),  # nothing to compare is no evidence that the ids hold
+    ],
+)
+def test_ids_join_by_their_agreement_beyond_chance(same, chances, joined):
+    assert olafsdottir_2016.joins_the_track(same, chances) is joined
+
+
+def test_a_join_unrelated_ids_would_often_give_is_called_weak(day):
+    """Two of two on one tetrode of two clusters: 1 time in 4 by chance."""
+    (text,) = [t for t in day[0].watch_outs if t.startswith("Each trial was cut")]
+    assert "rest, CA1: 2 of 2 nearest their own id, 1.0 expected by chance" in text
+    assert "joined on weak evidence (unrelated ids would match as often with " in text
+    assert "probability 0.25)" in text
 
 
 def test_a_zero_filled_rest_file_keeps_its_spikes_before_and_warns(day, tmp_path):
@@ -580,14 +652,53 @@ LOST_SPIKES = {
 }
 
 
+#: Trials whose cluster ids are not the track's, by day: (epoch, region, its
+#: clusters nearest their own id, clusters compared, sorted clusters). Every other
+#: sorted trial and region of the deposit is joined.
+NOT_JOINED = {
+    "R2142-2014-08-06": ("open_field", "MEC", 3, 11, 19),
+    "R2217-2014-12-13": ("rest", "CA1", 1, 29, 30),
+    "R2217-2014-12-18": ("open_field", "MEC", 7, 34, 95),
+    "R2335-2015-10-26": ("open_field", "MEC", 4, 8, 44),
+    "R2337-2015-11-27": ("open_field", "CA1", 5, 42, 44),
+}
+
+
 def _load_day(day):
-    """``load`` of a deposit day, expecting its lost-spikes warning if it has one."""
+    """``load`` of a deposit day, expecting its warning if it has one."""
     from neurospatial.datasets import load
 
-    if day not in LOST_SPIKES:
+    if day in NOT_JOINED:
+        epoch, region, *_ = NOT_JOINED[day]
+        match = f"No {region} unit is followed from the track to the {epoch}"
+    elif day in LOST_SPIKES:
+        match = LOST_SPIKES[day]
+    else:
         return load("olafsdottir_2016", day)
-    with pytest.warns(UserWarning, match=LOST_SPIKES[day]):
-        return load("olafsdottir_2016", day)
+    with pytest.warns(UserWarning, match=match) as caught:
+        rec = load("olafsdottir_2016", day)
+    assert len(caught) == 1
+    return rec
+
+
+@pytest.mark.realdata
+def test_only_the_trials_that_keep_the_tracks_ids_are_joined():
+    """Every day: the units, and which trial and region is not followed from the track."""
+    for entry in sessions("olafsdottir_2016"):
+        rec = _load_day(entry.session)
+        assert rec.n_units == entry.n_units, entry.session
+        assert rec.failed_checks == ()
+        apart = rec.units[rec.units.index.str.count("_") > 1]
+        if entry.session not in NOT_JOINED:
+            assert apart.empty, entry.session
+            continue
+        epoch, region, same, compared, clusters = NOT_JOINED[entry.session]
+        assert len(apart) == clusters
+        assert set(apart["brain_region"]) == {region}
+        assert apart.index.str.endswith(f"_{epoch}").all()
+        (note,) = [t for t in rec.watch_outs if t.startswith("No ")
+                   and "is followed" in t]  # fmt: skip
+        assert f"({same} of {compared} nearest their own id" in note
 
 
 @pytest.mark.realdata
