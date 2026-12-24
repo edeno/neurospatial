@@ -143,7 +143,10 @@ every row should stay up until the next one, for example one rate map per lap
 or per trial. Position, pose and
 heading overlays have their own `max_gap` (default 1.0 s): a missing sample
 inside a shorter gap is drawn interpolated between the samples around it, as
-the analyses bridge it, and nothing is drawn across a longer gap.
+the analyses bridge it, and nothing is drawn across a longer gap. Videos and
+time series set the rate they were sampled at, so their default counts it: a
+gap is longer than 1 s and than three median sample intervals. Across one, no
+video frame is shown and the line breaks.
 
 **`speed` sets recording seconds per playback second.** `speed=1` plays in
 real time; `speed=0.1` plays a 150 ms replay event over 1.5 s. The frame rate
@@ -758,9 +761,11 @@ observations, have no defined direction and draw no arrow in any backend.
 `SpikeRasterOverlay(rates=rate_result)`
 validates the environment and aligns maps by `unit_ids`.
 Mixed unit identifiers, such as integer `1` and string `"1"`, remain distinct.
-The line of a `TimeSeriesOverlay` breaks at NaN samples and across recording
-gaps: intervals longer than its `max_gap`, by default 1 s or three median sample
-intervals, whichever is longer, so that a slowly sampled signal keeps its line.
+`VideoOverlay` and `TimeSeriesOverlay` take the same two options. Their default
+`max_gap="auto"` is 1 s or three median sample intervals, whichever is longer, so
+a camera or a signal slower than that keeps its frames or its line. Between two
+video frames farther apart, only their exact times show a frame. The line of a
+time series also breaks at NaN samples.
 Normalizing a constant `TimeSeriesOverlay` maps finite samples to zero while
 preserving NaNs. Object-vector rate opacity uses the finite peak over the
 prepared recording, keeping its scale stable when a view selects a window.

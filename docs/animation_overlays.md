@@ -218,6 +218,11 @@ env.animate_fields(
 - `z_order`: Draw order relative to field - `"above"` (default) or `"below"`
 - `crop`: Crop region `(x, y, width, height)` in pixels (default: `None`)
 - `downsample`: Spatial downsampling factor, e.g., 2 = half resolution (default: `1`)
+- `max_gap`: Longest interval between two video frames, in seconds, across which
+  the nearest frame is shown (default: `"auto"`, 1 s or three median frame
+  intervals, whichever is longer). While the camera was off for longer, no
+  frame is shown
+- `break_before`: Boolean array marking frames that start a new recording
 
 **Best practices:**
 
@@ -904,8 +909,9 @@ env.animate_fields(
 **Possible causes:**
 
 1. **The overlay is outside the shown time**
-   - An overlay draws nothing before its first sample, after its last, or
-     across a gap longer than its `max_gap`
+   - A sampled overlay (position, pose, heading, object vectors, time series,
+     video) draws nothing before its first sample, after its last, or across a
+     gap longer than its `max_gap`
 
 2. **Temporal misalignment**
    - Overlay time range doesn't overlap with frame times
@@ -1109,6 +1115,8 @@ class VideoOverlay:
     z_order: Literal["below", "above"] = "above"
     crop: tuple[int, int, int, int] | None = None  # (x, y, w, h)
     downsample: int = 1
+    max_gap: float | Literal["auto"] | None = "auto"    # Longest gap shown (s)
+    break_before: NDArray[np.bool_] | None = None       # Pauses in recording
 ```
 
 ### VideoCalibration

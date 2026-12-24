@@ -71,6 +71,7 @@ from neurospatial.animation._sampling import (
     resample,
     resolve_support,
     sample_at_times,
+    spans_supported,
 )
 from neurospatial.geometry import require_cartesian
 
@@ -2713,7 +2714,9 @@ class VideoOverlay(_Overlay):
     interp : {"linear", "nearest"}, optional
         Temporal interpolation method for aligning video to animation frames.
 
-        - "nearest" (default): Use nearest video frame (no interpolation)
+        - "nearest" (default): Use nearest video frame (no interpolation).
+          Between two frames farther apart than ``max_gap``, and between
+          recordings, no frame is shown except at its exact time.
         - "linear": **Not implemented**; raises ``NotImplementedError``
 
         Only "nearest" is supported. Linear interpolation for video would
@@ -2731,6 +2734,16 @@ class VideoOverlay(_Overlay):
         This can improve playback smoothness for file-based video by hiding
         disk I/O latency. Only applies to file-based video sources.
         Default is 0.
+    max_gap : float, "auto" or None, default="auto"
+        Longest interval between two video frames, in seconds, across which
+        the nearest one is shown. In a longer one the camera was not
+        recording, and no frame is shown between the two. ``"auto"`` is 1 s,
+        or three times the median frame interval when that is longer, so a
+        slow camera shows between its frames. ``None`` shows the nearest frame
+        however far away it is.
+    break_before : ndarray of bool, shape (n_frames,), optional
+        True at frame k marks a pause in recording between frames k-1 and k,
+        whatever their interval. Entry zero is ignored.
 
     Attributes
     ----------
@@ -2828,8 +2841,10 @@ class VideoOverlay(_Overlay):
     interp: Literal["linear", "nearest"] = "nearest"
     cache_size: int = 100
     prefetch_ahead: int = 0
+    _: KW_ONLY
+    max_gap: float | Literal["auto"] | None = "auto"
+    break_before: NDArray[np.bool_] | None = None
 
-    _owned_arrays: ClassVar[tuple[str, ...]] = ("times",)
     _owned_objects: ClassVar[tuple[str, ...]] = ("calibration",)
 
     def __post_init__(self) -> None:
@@ -3096,6 +3111,9 @@ class VideoOverlay(_Overlay):
                 self.alpha,
                 self.z_order,
                 times=times,
+                interval_valid=clock_support(
+                    times, max_gap=self.max_gap, break_before=self.break_before
+                ),
             )
             cleanup.pop_all()
             return result
@@ -3566,6 +3584,8 @@ class VideoData:
         Rendering order relative to the spatial field layer.
     times : ndarray of shape (n_samples,), dtype float64
         Times of the samples, in seconds.
+    interval_valid : ndarray of bool, shape (n_samples - 1,), optional
+        Intervals in which the nearest sample is shown; None accepts all.
 
     See Also
     --------
@@ -3588,9 +3608,22 @@ class VideoData:
     z_order: Literal["below", "above"]
     _: KW_ONLY
     times: NDArray[np.float64]
+    # None accepts every interval; __post_init__ always stores an array.
+    interval_valid: NDArray[np.bool_] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
-        """Check the mapping from samples to reader frames."""
+        """Check the mapping from samples to reader frames and the support."""
+        n_intervals = max(len(self.times) - 1, 0)
+        given: NDArray[np.bool_] | None = self.interval_valid
+        if given is None:
+            self.interval_valid = np.ones(n_intervals, dtype=np.bool_)
+        elif np.shape(given) != (n_intervals,):
+            msg = (
+                "VideoData.interval_valid must have one entry per interval "
+                f"between sample times, shape ({n_intervals},); got "
+                f"{np.shape(given)}."
+            )
+            raise ValueError(msg)
         indices = np.asarray(self.frame_indices)
         if indices.shape != (len(self.times),) or not np.issubdtype(
             indices.dtype, np.integer
@@ -3624,12 +3657,32 @@ class VideoData:
                 )
         return result
 
+    def samples_at(self, query: NDArray[np.float64]) -> NDArray[np.int_]:
+        """The sample shown at each time: the nearest one, or -1 for none.
+
+        A tie goes to the earlier sample. None is shown outside the samples'
+        times, or inside an interval that ``interval_valid`` rejects; an exact
+        sample time always shows its sample.
+        """
+        nearest = _find_nearest_indices(self.times, query)
+        before = np.searchsorted(self.times, query, side="right") - 1
+        between = np.flatnonzero((before >= 0) & (before < len(self.times) - 1))
+        rows = before[between]
+        hidden = ~self.interval_valid[rows] & (self.times[rows] != query[between])
+        nearest[between[hidden]] = -1
+        return nearest
+
     def on_clock(self, clock: NDArray[np.float64]) -> VideoData:
-        """The nearest video frame at each of ``clock``; -1 outside the video."""
-        nearest = _find_nearest_indices(self.times, clock)
+        """The video frame shown at each of ``clock``; -1 for none."""
+        shown = self.samples_at(clock)
         indices = np.full(len(clock), -1, dtype=np.int_)
-        indices[nearest >= 0] = self.frame_indices[nearest[nearest >= 0]]
-        return _moved(self, times=clock, frame_indices=indices)
+        indices[shown >= 0] = self.frame_indices[shown[shown >= 0]]
+        return _moved(
+            self,
+            times=clock,
+            frame_indices=indices,
+            interval_valid=spans_supported(self.times, self.interval_valid, clock),
+        )
 
     def pixel_to_env(self, width: int, height: int) -> NDArray[np.float64]:
         """The matrix taking a video pixel ``(column, row, 1)`` to ``(x, y, 1)``.

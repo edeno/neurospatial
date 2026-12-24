@@ -270,7 +270,7 @@ class SceneRenderer:
 
     def _below_video(self, time: float) -> bool:
         return any(
-            video.z_order == "below" and video.times[0] <= time <= video.times[-1]
+            video.z_order == "below" and video.samples_at(np.array([time]))[0] >= 0
             for video in self.scene._overlay_data.videos
         )
 

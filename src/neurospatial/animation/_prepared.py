@@ -696,14 +696,8 @@ class PreparedScene:
         return origin, direction
 
     def video_frame(self, video: Any, time: float) -> np.ndarray | None:
-        """Read the nearest supported source row through its authoritative map.
-
-        The nearer sample wins and a tie goes to the earlier one; outside the
-        video's samples nothing is shown.
-        """
-        from neurospatial.animation.overlays import _find_nearest_indices
-
-        index = int(_find_nearest_indices(video.times, np.array([time]))[0])
+        """Read the frame ``video`` shows at ``time``, or None in its gaps."""
+        index = int(video.samples_at(np.array([time]))[0])
         if index < 0:
             return None
         previous = self._video_held.get(id(video))

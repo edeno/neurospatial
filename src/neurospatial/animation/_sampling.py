@@ -202,6 +202,22 @@ def _between(
     return sampled
 
 
+def spans_supported(
+    times: NDArray[np.float64],
+    interval_valid: NDArray[np.bool_],
+    clock: NDArray[np.float64],
+) -> NDArray[np.bool_]:
+    """Which intervals of ``clock`` span only valid intervals of ``times``.
+
+    A coarse clock that steps over a gap or a break still splits there.
+    """
+    last = len(times) - 1
+    left = np.clip(np.searchsorted(times, clock[:-1], side="right") - 1, 0, last)
+    right = np.clip(np.searchsorted(times, clock[1:], side="left"), 0, last)
+    excluded = np.r_[0, np.cumsum(~interval_valid)]
+    return np.asarray(excluded[left] == excluded[right])
+
+
 def sample_at_times(
     times: NDArray[np.float64],
     values: NDArray[np.float64],
@@ -377,12 +393,7 @@ def resample(
         angle_center=angle_center,
     )
     valid = np.asarray(np.isfinite(samples.reshape(len(clock), -1)).all(axis=1))
-    left = np.clip(
-        np.searchsorted(times, clock[:-1], side="right") - 1, 0, len(times) - 1
-    )
-    right = np.clip(np.searchsorted(times, clock[1:], side="left"), 0, len(times) - 1)
-    excluded = np.r_[0, np.cumsum(~interval_valid)]
-    intervals = valid[:-1] & valid[1:] & (excluded[left] == excluded[right])
+    intervals = valid[:-1] & valid[1:] & spans_supported(times, interval_valid, clock)
     return samples, valid, intervals
 
 
