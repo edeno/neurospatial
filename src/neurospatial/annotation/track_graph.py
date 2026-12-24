@@ -411,17 +411,14 @@ def annotate_track_graph(
         event: Event | None = None,  # noqa: ARG001  # napari callback signature
     ) -> None:  # napari callback signature
         """Sync napari layer mode changes to TrackBuilderState."""
-        layer_mode = nodes_layer.mode
-        # Map napari modes to our state modes
-        mode_map: dict[str, TrackGraphMode] = {
+        # Pan/zoom has no mode of its own: it leaves the current one in place.
+        native_modes: dict[str, TrackGraphMode] = {
             "add": "add_node",
             "select": "delete",  # Select mode is used for delete
-            "pan_zoom": state.mode,  # Keep current mode when pan/zoom
         }
-        new_mode = mode_map.get(layer_mode, state.mode)
+        new_mode = native_modes.get(nodes_layer.mode, state.mode)
         if new_mode != state.mode:
-            state.mode = new_mode
-            widget.sync_from_state()
+            widget.set_mode(new_mode)
 
     nodes_layer.events.mode.connect(_sync_mode_to_state)
 
@@ -466,11 +463,7 @@ def annotate_track_graph(
         layer: Any,  # noqa: ARG001  # napari callback signature
     ) -> None:  # napari callback signature  # napari callback signature
         """Switch to edge mode - click two nodes to connect them."""
-        _handle_key(state, "E")
-        # Switch napari layer to pan_zoom mode so clicking doesn't add points
-        nodes_layer.mode = "pan_zoom"
-        widget.sync_from_state()
-        viewer.status = "Mode: Edge - click a node to start, then another to connect"
+        widget.set_mode("add_edge")
 
     @viewer.bind_key("Control-z")  # type: ignore[misc, unused-ignore]
     def undo_action(viewer: Any) -> None:
@@ -519,10 +512,7 @@ def annotate_track_graph(
             viewer.status = "Edge creation cancelled"
 
     # 10. Start in add mode (need to add nodes before connecting them)
-    state.mode = "add_node"
-    nodes_layer.mode = "add"
-    widget.sync_from_state()
-    viewer.status = "Mode: Add - click to place nodes (press E to connect them)"
+    widget.set_mode("add_node")
 
     # Validate the complete result before the window closes.
     from neurospatial.annotation._session import run_annotation_session

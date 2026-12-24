@@ -497,42 +497,6 @@ class TestEdgePreview:
 class TestKeyboardShortcuts:
     """Tests for keyboard shortcut handler."""
 
-    def test_a_key_switches_to_add_node_mode(self):
-        """Pressing 'A' switches mode to add_node."""
-        from neurospatial.annotation._track_state import TrackBuilderState
-        from neurospatial.annotation._track_widget import _handle_key
-
-        state = TrackBuilderState()
-        state.mode = "delete"
-
-        _handle_key(state, key="A")
-
-        assert state.mode == "add_node"
-
-    def test_e_key_switches_to_add_edge_mode(self):
-        """Pressing 'E' switches mode to add_edge."""
-        from neurospatial.annotation._track_state import TrackBuilderState
-        from neurospatial.annotation._track_widget import _handle_key
-
-        state = TrackBuilderState()
-        state.mode = "add_node"
-
-        _handle_key(state, key="E")
-
-        assert state.mode == "add_edge"
-
-    def test_x_key_switches_to_delete_mode(self):
-        """Pressing 'X' switches mode to delete."""
-        from neurospatial.annotation._track_state import TrackBuilderState
-        from neurospatial.annotation._track_widget import _handle_key
-
-        state = TrackBuilderState()
-        state.mode = "add_node"
-
-        _handle_key(state, key="X")
-
-        assert state.mode == "delete"
-
     def test_ctrl_z_triggers_undo(self):
         """Pressing 'Ctrl+Z' triggers undo."""
         from neurospatial.annotation._track_state import TrackBuilderState
@@ -591,18 +555,6 @@ class TestKeyboardShortcuts:
 
         assert result == "set_start"
         assert state.start_node == 1
-
-    def test_lowercase_keys_also_work(self):
-        """Keyboard shortcuts work with lowercase keys too."""
-        from neurospatial.annotation._track_state import TrackBuilderState
-        from neurospatial.annotation._track_widget import _handle_key
-
-        state = TrackBuilderState()
-        state.mode = "delete"
-
-        _handle_key(state, key="a")
-
-        assert state.mode == "add_node"
 
 
 # =============================================================================
@@ -818,34 +770,6 @@ class TestModeSelectorSync:
         widget.mode_selector.value = "add_edge"
 
         assert state.mode == "add_edge"
-        viewer.close()
-
-    def test_keyboard_mode_change_updates_selector(self):
-        """Changing mode via keyboard updates the mode selector."""
-        napari = pytest.importorskip("napari")
-        pytest.importorskip("qtpy")
-
-        from neurospatial.annotation._track_state import TrackBuilderState
-        from neurospatial.annotation._track_widget import (
-            _handle_key,
-            create_track_widget,
-            setup_track_layers,
-        )
-
-        viewer = napari.Viewer(show=False)
-        edges_layer, nodes_layer = setup_track_layers(viewer)
-        state = TrackBuilderState()
-        state.mode = "add_node"
-
-        widget = create_track_widget(viewer, edges_layer, nodes_layer, state)
-
-        # Change mode via keyboard handler
-        _handle_key(state, key="X")
-
-        # Manually trigger sync (in real usage this happens via callbacks)
-        widget.sync_from_state()
-
-        assert widget.mode_selector.value == "delete"
         viewer.close()
 
 

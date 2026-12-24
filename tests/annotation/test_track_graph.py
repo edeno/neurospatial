@@ -1027,6 +1027,9 @@ class _MockWidget:
     def sync_from_state(self):
         """Mock sync_from_state method - no-op for testing."""
 
+    def set_mode(self, mode):
+        """Mock set_mode method - no-op for testing."""
+
 
 # -----------------------------------------------------------------------------
 # Tests: invalid initial_edges are rejected with a warning (not silently dropped)

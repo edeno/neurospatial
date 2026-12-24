@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from neurospatial.annotation._track_state import TrackBuilderState
+    from neurospatial.annotation._track_types import TrackGraphMode
     from neurospatial.ops.transforms import VideoCalibration
 
 
@@ -129,6 +130,18 @@ START_NODE_SIZE: float = 20.0
 # Click detection threshold
 CLICK_THRESHOLD: float = 20.0
 """Distance threshold for detecting clicks on nodes (pixels)."""
+
+# Per editor mode: the napari mode of the nodes layer in which a click does what
+# the mode says, and the message shown on entering it. In "pan_zoom" napari itself
+# does nothing with a click, which leaves it to the editor's own edge handler.
+_MODES: dict[TrackGraphMode, tuple[str, str]] = {
+    "add_node": ("add", "Mode: Add - click to place nodes (press E to connect them)"),
+    "add_edge": (
+        "pan_zoom",
+        "Mode: Edge - click a node to start, then another to connect",
+    ),
+    "delete": ("select", "Mode: Delete - select nodes, then press Delete"),
+}
 
 
 # =============================================================================
@@ -542,7 +555,7 @@ def _handle_key(
     state : TrackBuilderState
         The current state to modify.
     key : str
-        The key pressed (e.g., "A", "E", "X", "Z", "Escape").
+        The key pressed ("Z", "S" or "Escape").
     modifiers : Sequence[str], optional
         Modifier keys held (e.g., ["Control"], ["Control", "Shift"]).
     selected_node : int, optional
@@ -560,19 +573,6 @@ def _handle_key(
     key_upper = key.upper()
     has_control = "Control" in modifiers
     has_shift = "Shift" in modifiers
-
-    # Mode switching shortcuts (A, E, X)
-    if key_upper == "A" and not has_control and not has_shift:
-        state.mode = "add_node"
-        return None
-
-    if key_upper == "E" and not has_control and not has_shift:
-        state.mode = "add_edge"
-        return None
-
-    if key_upper == "X" and not has_control and not has_shift:
-        state.mode = "delete"
-        return None
 
     # Undo/Redo (Ctrl+Z, Ctrl+Shift+Z)
     if key_upper == "Z" and has_control:
@@ -737,7 +737,9 @@ class TrackGraphWidget:
         self._mode_combo = QComboBox()
         self._mode_combo.addItems(["add_node", "add_edge", "delete"])
         self._mode_combo.setCurrentText(state.mode)
-        self._mode_combo.currentTextChanged.connect(self._on_mode_changed)
+        self._mode_combo.currentTextChanged.connect(self.set_mode)
+        # Choosing the mode already shown ends panning (key 4), so it counts too.
+        self._mode_combo.textActivated.connect(self.set_mode)
         self._mode_combo.setToolTip(
             "add_node: Click to place nodes\n"
             "add_edge: Click two nodes to connect\n"
@@ -1013,23 +1015,27 @@ class TrackGraphWidget:
     # Event handlers
     # -------------------------------------------------------------------------
 
-    def _on_mode_changed(self, mode: str) -> None:
-        """Handle mode selector change."""
-        # Validate mode is a valid TrackGraphMode
-        valid_modes = ("add_node", "add_edge", "delete")
-        if mode not in valid_modes:
-            return  # Ignore invalid modes
-        self._state.mode = mode  # type: ignore[assignment]  # QComboBox returns str
-        self._update_status()
-        _sync_layers_from_state(self._state, self._nodes_layer, self._edges_layer)
+    def set_mode(self, mode: TrackGraphMode) -> None:
+        """Enter a mode, so that the next click on the image does what it says.
+
+        The dropdown, the E key and napari's own mode keys and buttons all come
+        here. A half-made edge is dropped.
+        """
+        layer_mode, message = _MODES[mode]
+        # Set first: the layer's mode event reads it back.
+        self._state.mode = mode
+        self._state.edge_start_node = None
+        # Clicks and the E key reach only the active layer.
+        self._viewer.layers.selection.active = self._nodes_layer
+        self._nodes_layer.mode = layer_mode
+        self.sync_from_state()
+        self._viewer.status = message
 
     def _on_node_selected(self, idx: int) -> None:
         """Handle node selection in dropdown - highlight in viewer."""
         if idx >= 0 and idx < len(self._state.nodes):
-            # Select the node in napari's Points layer
+            # napari highlights the selection in every mode, so keep the mode.
             self._nodes_layer.selected_data = {idx}
-            # Also switch to select mode so user can see selection clearly
-            self._nodes_layer.mode = "select"
 
     def _on_edge_selected(self, idx: int) -> None:
         """Handle edge selection in dropdown - highlight in viewer."""
