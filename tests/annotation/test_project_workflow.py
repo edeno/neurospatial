@@ -1025,6 +1025,56 @@ def test_settings_and_save_finish_the_shape_being_drawn(
         assert_allclose(saved.vertices, shape.vertices)
 
 
+def _type_bin_size(session, text):
+    from qtpy.QtTest import QTest
+
+    session.assist.bin_size.selectAll()
+    QTest.keyClicks(session.assist.bin_size, text)
+
+
+@pytest.mark.parametrize("text", ["1.5", "12.5", "0.75", "25"])
+def test_a_typed_bin_size_arrives_whole_as_one_edit(session_factory, text):
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+
+    session, *_ = session_factory()
+    _type_bin_size(session, text)
+    # Work that is not an answer to the typing leaves the text alone.
+    session._autosave_timer.timeout.emit()
+    assert session.assist.bin_size.cleanText() == text
+    QTest.keyClick(session.assist.bin_size, Qt.Key.Key_Return)
+    assert session.bin_size == session.assist.bin_size.value() == float(text)
+    assert [state.bin_size for state in session._undo] == [2.0]
+
+
+def test_a_typed_bin_size_is_saved_without_enter(session_factory, tmp_path):
+    path = tmp_path / "draft.annotation.npz"
+    session, *_ = session_factory(project_path=path)
+    _type_bin_size(session, "1.5")
+    session._autosave()
+    assert session.assist.bin_size.cleanText() == "1.5"
+    assert AnnotationProject.load(path).bin_size == 2.0
+    session.save_project()
+    assert AnnotationProject.load(path).bin_size == 1.5
+
+
+def test_a_typed_bin_size_is_calibrated_without_enter(session_factory, tmp_path):
+    session, *_ = session_factory()
+    _type_bin_size(session, "1.5")
+    _calibrate(session, tmp_path)
+    assert session.bin_size == session.assist.bin_size.value() == 0.75
+
+
+def test_a_typed_bin_size_is_used_by_done_without_enter(annotate):
+    def draw(session):
+        session.layer.add(np.array(_CORNERS), shape_type="polygon")
+        _type_bin_size(session, "7.5")
+
+    annotate.edit = draw
+    result = annotate.video(bin_size=10.0)
+    assert_allclose(result.environment.bin_sizes, 7.5**2)
+
+
 def test_a_refused_bin_size_is_not_left_in_the_box(session_factory):
     session, _viewer, shapes, controls = session_factory()
     _draw_region(shapes, controls, [[1, 1], [1, 10], [10, 10], [10, 1]])

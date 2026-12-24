@@ -241,11 +241,20 @@ class AnnotationProjectSession:
             self.layer.features["_polygon_id"].astype(bool).all()
         )
 
-    def finish_edits(self) -> None:
+    def _finish_drawing(self) -> None:
         """End a drawing as Enter does, which drops the vertex at the cursor."""
         if getattr(self.layer, "_is_creating", False):
             self.layer._finish_drawing()
         self.controls.flush_pending()
+
+    def finish_edits(self) -> None:
+        """Take in the drawing and the typed bin size still in progress.
+
+        Actions that read the whole project call this first. Undo and autosave
+        do not: they must not end a drawing or rewrite half-typed text.
+        """
+        self._finish_drawing()
+        self.assist.commit_bin_size()
 
     def checkpoint(self) -> None:
         """Flush pending shape edits and record one coherent history step."""
@@ -370,7 +379,7 @@ class AnnotationProjectSession:
     def set_bin_size(self, value: float) -> None:
         """Record an explicit positive output grid size."""
         validate_finite_scalar(value, name="Output bin size", positive=True)
-        self.finish_edits()
+        self._finish_drawing()
         self.checkpoint()
         self.bin_size = value
         self.checkpoint()
