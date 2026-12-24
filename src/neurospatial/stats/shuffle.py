@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._constants import ABSOLUTE_TOLERANCE, RELATIVE_TOLERANCE
 from neurospatial._exceptions import _format_error
 from neurospatial._intervals import _resolve_intervals
 from neurospatial._pynapple import reads_pynapple_samples
@@ -743,7 +744,14 @@ def shuffle_pvalue(
     return float(_shuffle_p_values(observed, null_scores, alternative))
 
 
-def _shuffle_p_values(observed: Any, null: Any, alternative: str) -> Any:
+def _shuffle_p_values(
+    observed: Any,
+    null: Any,
+    alternative: str,
+    *,
+    plus_one: bool = True,
+    count_ties: bool = True,
+) -> Any:
     """Monte Carlo p-values over the defined null scores, elementwise.
 
     Parameters
@@ -755,26 +763,41 @@ def _shuffle_p_values(observed: Any, null: Any, alternative: str) -> Any:
         infinite scores are counted like any other.
     alternative : {"greater", "less", "two-sided"}
         Direction of the test.
+    plus_one : bool, default=True
+        ``(k + 1) / (n + 1)``, or ``k / n`` when False.
+    count_ties : bool, default=True
+        Whether ``k`` counts null scores equal to the observed score (at
+        least as extreme). When False it counts only strictly more extreme
+        ones, a null score within round-off of the observed one being a tie;
+        ``n`` still counts the ties.
 
     Returns
     -------
     float or NDArray[np.float64], shape (...)
-        ``(k + 1) / (n + 1)``; NaN where the observed score is not finite or
-        no null score is defined.
+        ``(k + 1) / (n + 1)`` (or ``k / n``); NaN where the observed score is
+        not finite or no null score is defined.
     """
     observed = np.asarray(observed, dtype=np.float64)
     null = np.asarray(null, dtype=np.float64)
     n = np.sum(~np.isnan(null), axis=0)
+    if count_ties:
+        k_greater, k_less = null >= observed, null <= observed
+    else:
+        tie = ABSOLUTE_TOLERANCE + RELATIVE_TOLERANCE * np.abs(observed)
+        k_greater, k_less = null > observed + tie, null < observed - tie
     p = _tail_p_values(
-        np.sum(null >= observed, axis=0),
-        np.sum(null <= observed, axis=0),
+        np.sum(k_greater, axis=0),
+        np.sum(k_less, axis=0),
         n,
         alternative,
+        plus_one=plus_one,
     )
     return np.where(np.isfinite(observed) & (n > 0), p, np.nan)
 
 
-def _tail_p_values(k_greater: Any, k_less: Any, n: Any, alternative: str) -> Any:
+def _tail_p_values(
+    k_greater: Any, k_less: Any, n: Any, alternative: str, *, plus_one: bool = True
+) -> Any:
     """Monte Carlo p-values ``(k + 1) / (n + 1)`` for one side or both.
 
     Parameters
@@ -786,14 +809,19 @@ def _tail_p_values(k_greater: Any, k_less: Any, n: Any, alternative: str) -> Any
         Null scores counted.
     alternative : {"greater", "less", "two-sided"}
         The side; ``"two-sided"`` doubles the smaller side, capped at 1.
+    plus_one : bool, default=True
+        Count the observed score as one draw from the null, ``(k + 1) / (n
+        + 1)``; False gives the share of null scores, ``k / n``.
 
     Returns
     -------
     float or NDArray[np.float64]
         The p-values, shaped like the broadcast counts.
     """
-    p_greater = (1.0 + k_greater) / (1.0 + n)
-    p_less = (1.0 + k_less) / (1.0 + n)
+    add = 1.0 if plus_one else 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):  # k / n with n = 0 is NaN
+        p_greater = (add + k_greater) / (add + n)
+        p_less = (add + k_less) / (add + n)
     if alternative == "greater":
         return p_greater
     if alternative == "less":

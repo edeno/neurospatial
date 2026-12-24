@@ -87,21 +87,42 @@ class NullVerdicts:
     ``replay`` and ``p_values`` hold the verdict and the p-value of each
     event that passes every criterion. ``below(level)`` marks the p-values
     under ``level``; an exact shuffle test puts a share
-    ``exact_rate(level)`` of them there.
+    ``exact_rate(level)`` of them there, and calls a share
+    ``replay_rate(alpha)`` replay, counting shuffles (``p_count``) and
+    comparing with alpha (``p_comparison``) as the recipe does.
     """
 
     replay: np.ndarray
     p_values: np.ndarray
     n_shuffles: int
+    p_count: str = "(k+1)/(n+1)"
+    p_comparison: str = "<"
 
     def below(self, level):
         return self.p_values < level
 
     def exact_rate(self, level):
-        return monte_carlo_rejection_rate(self.n_shuffles, level)
+        return monte_carlo_rejection_rate(self.n_shuffles, level, p_count=self.p_count)
+
+    def replay_rate(self, alpha):
+        return monte_carlo_rejection_rate(
+            self.n_shuffles,
+            alpha,
+            strict=self.p_comparison == "<",
+            p_count=self.p_count,
+        )
 
 
-def null_verdicts(p_values, is_replay, eligible, *, n_shuffles, min_eligible):
+def null_verdicts(
+    p_values,
+    is_replay,
+    eligible,
+    *,
+    n_shuffles,
+    min_eligible,
+    p_count="(k+1)/(n+1)",
+    p_comparison="<",
+):
     """Collect a recipe's p-values and verdicts on null events.
 
     ``eligible`` marks the events that pass every criterion. At least
@@ -134,6 +155,8 @@ def null_verdicts(p_values, is_replay, eligible, *, n_shuffles, min_eligible):
             replay=is_replay[eligible],
             p_values=p_values[eligible],
             n_shuffles=n_shuffles,
+            p_count=p_count,
+            p_comparison=p_comparison,
         )
     raise ValueError(msg)
 
@@ -148,6 +171,8 @@ def assert_null_verdicts_at_alpha(
     min_eligible,
     conservative=False,
     levels=NULL_LEVELS,
+    p_count="(k+1)/(n+1)",
+    p_comparison="<",
 ):
     """Check a recipe's verdicts on null events against its alpha.
 
@@ -164,7 +189,8 @@ def assert_null_verdicts_at_alpha(
     checked against the high end at alpha only.
 
     At least ``min_eligible`` events must be eligible, each with a finite
-    p-value (see ``null_verdicts``).
+    p-value (see ``null_verdicts``). ``p_count`` and ``p_comparison`` are the
+    recipe's.
     """
     verdicts = null_verdicts(
         p_values,
@@ -172,9 +198,11 @@ def assert_null_verdicts_at_alpha(
         eligible,
         n_shuffles=n_shuffles,
         min_eligible=min_eligible,
+        p_count=p_count,
+        p_comparison=p_comparison,
     )
     assert_rejections_at_rate(
-        verdicts.replay, verdicts.exact_rate(alpha), conservative=conservative
+        verdicts.replay, verdicts.replay_rate(alpha), conservative=conservative
     )
     if not conservative:
         for level in levels:

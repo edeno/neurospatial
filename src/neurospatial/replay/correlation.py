@@ -80,8 +80,10 @@ def weighted_correlation(
         linearized track. Positions are bin centers along the track.
     posterior : NDArray[np.float64], shape (n_time_bins, n_bins)
         Non-negative posterior mass per bin for each time bin of the event.
-        Rows may sum to less than 1, as in one template's share of a joint
-        decode (:meth:`~neurospatial.decoding.JointDecodingResult.joint`).
+        For one template of a joint decode, pass the posterior given that
+        template, ``result.conditional[name].posterior``: its share,
+        ``result.joint(name)``, is 0 in time bins that another template
+        explains far better, and those would be left out.
     times : NDArray[np.float64], shape (n_time_bins,)
         Center time of each posterior row, in seconds.
     row_normalization : {"per_time_bin", "none"}, default="per_time_bin"

@@ -22,7 +22,6 @@ CircularSequenceResult
 
 from __future__ import annotations
 
-import itertools
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -35,7 +34,7 @@ from neurospatial._keyword_hint import keyword_hint
 from neurospatial._pynapple import reads_pynapple_samples
 from neurospatial._results import ReadOnlyArraysMixin, ResultMixin
 from neurospatial.replay._inputs import _FIT_WHY, _posterior_times, _probability_rows
-from neurospatial.replay.significance import _Scorer
+from neurospatial.replay.significance import _Scorer, _scores_in_batches
 from neurospatial.replay.trajectory import _SCORE_DECIMALS
 
 if TYPE_CHECKING:
@@ -315,8 +314,6 @@ class _CircularSequenceScorer(_Scorer):
     each; the event and its shuffles go through the same arithmetic.
     """
 
-    _BATCH = 256
-
     def __init__(self, env: Environment, posterior: Any, times: Any) -> None:
         self.angles, self.loop_length = _bin_angles(env)
         posterior = np.asarray(posterior)
@@ -333,7 +330,7 @@ class _CircularSequenceScorer(_Scorer):
                 "decoded on this environment, with one column per bin."
             )
             raise ValueError(msg)
-        self.posterior = _probability_rows(posterior, _OPERATION, sums="one")
+        self.posterior = _probability_rows(posterior, _OPERATION, allow_empty=False)
         self.times = _posterior_times(
             times, len(self.posterior), _OPERATION, why=_FIT_WHY, distinct=True
         )
@@ -353,15 +350,13 @@ class _CircularSequenceScorer(_Scorer):
     def scores(
         self, posteriors: Iterable[NDArray[np.float64]], n_shuffles: int
     ) -> NDArray[np.float64]:
-        out = np.empty(n_shuffles)
-        filled = 0
-        iterator = iter(posteriors)
-        while batch := list(itertools.islice(iterator, self._BATCH)):
-            decoded = _decoded_angles(np.stack(batch), self.angles)
-            _, r_squared = _fit_lines(self.times, _cumulative_angles(decoded))
-            out[filled : filled + len(batch)] = r_squared
-            filled += len(batch)
-        return out
+        return _scores_in_batches(posteriors, n_shuffles, self._score_batch)
+
+    def _score_batch(self, batch: NDArray[np.float64]) -> NDArray[np.float64]:
+        decoded = _decoded_angles(batch, self.angles)
+        r_squared: NDArray[np.float64]
+        _, r_squared = _fit_lines(self.times, _cumulative_angles(decoded))
+        return r_squared
 
 
 def _bin_angles(env: Environment) -> tuple[NDArray[np.float64], float]:

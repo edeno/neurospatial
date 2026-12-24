@@ -11,18 +11,26 @@ code.
 
 Sargolini et al. (2006), Valero et al. (2022) and Forli et al. (2025) have
 no test: their ``WORKED_RESULT`` says why a result is not possible yet.
-Bhattarai et al. (2020), Carey et al. (2019), Igata et al. (2021) and Huszar et
-al. (2022) are tested in their own files (``test_bhattarai_2020.py`` and so on),
+Bhattarai et al. (2020), Carey et al. (2019), Igata et al. (2021), Huszar et
+al. (2022), Diba & Buzsáki (2007), Pfeiffer & Foster (2013), Ólafsdóttir et al.
+(2016) and its awake replay of Ólafsdóttir et al. (2017)
+(``olafsdottir_2016.AWAKE_RESULT``), Shin et al. (2019) and Tirole et al. (2022)
+are tested in their own files (``test_bhattarai_2020.py``,
+``test_tirole_2022_replay.py`` and so on),
 which pin
 their recorded numbers; this file checks only that their records are complete.
 """
 
 from __future__ import annotations
 
+import importlib
+import pkgutil
+
 import numpy as np
 import pytest
 from scipy.special import i0, i1
 
+import neurospatial.datasets
 from neurospatial.datasets import (
     bhattarai_2020,
     carey_2019,
@@ -32,9 +40,8 @@ from neurospatial.datasets import (
     huszar_2022,
     igata_2021,
     load,
+    olafsdottir_2016,
     peyrache_2015,
-    sargolini_2006,
-    valero_2022,
 )
 
 RECORDED_DIGITS = 3
@@ -335,24 +342,28 @@ RECORD_KEYS = {
     "why",
 }
 ATTEMPT_KEYS = {"value", "criterion", "parameters", "differs"}
+#: Every loader module with a worked result, found rather than listed, so a new
+#: loader cannot be left out of the checks below.
 ALL = [
-    bhattarai_2020,
-    carey_2019,
-    comrie_2026,
-    forli_2025,
-    grosmark_2016,
-    huszar_2022,
-    igata_2021,
-    peyrache_2015,
-    sargolini_2006,
-    valero_2022,
+    module
+    for info in sorted(pkgutil.iter_modules(neurospatial.datasets.__path__))
+    if not info.name.startswith("_")
+    and hasattr(
+        module := importlib.import_module(f"neurospatial.datasets.{info.name}"),
+        "WORKED_RESULT",
+    )
 ]
 
 
-@pytest.mark.parametrize("module", ALL, ids=lambda module: module.__name__)
-def test_record_is_complete(module):
+#: Every worked result: each dataset's, and the second paper's on one dataset.
+RECORDS = {module.__name__: module.WORKED_RESULT for module in ALL} | {
+    "olafsdottir_2016.AWAKE_RESULT": olafsdottir_2016.AWAKE_RESULT,
+}
+
+
+@pytest.mark.parametrize("record", list(RECORDS.values()), ids=list(RECORDS))
+def test_record_is_complete(record):
     """Each record has the same fields; a result has its quote, a non-result says why."""
-    record = module.WORKED_RESULT
     assert set(record) - {"planted_recall"} == RECORD_KEYS
     if record["status"] == "not possible yet":
         assert record["level"] is None

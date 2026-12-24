@@ -125,7 +125,9 @@ def test_line_searches_detect_a_sweep(place_code, method):
     sweep, counts = _sweep(env, rates)
     result = _detect(env, sweep, counts, method, rates)
     assert result.is_replay, result.summary()
-    assert result.p_value == pytest.approx(1 / 100)
+    # No shuffle scores as high: 0 / 99, or 1 / 100 with the +1.
+    expected = 0.0 if method.p_count == "k/n" else 1 / 100
+    assert result.p_value == pytest.approx(expected)
 
 
 _UNIT_IDENTITY_INFLATED = pytest.mark.xfail(
@@ -175,7 +177,9 @@ def test_line_searches_call_random_events_replay_at_alpha(place_code, method, me
     with 80% power, 2.8 times 0.04. The counts of p-values below the levels
     of ``NULL_LEVELS`` are held to both ends of their intervals too, and
     see less: 0.184 at the 0.1 level (2.0 times 0.09), 0.309 at 0.2 (1.6
-    times 0.19) and 0.630 at 0.5 (1.3 times 0.49).
+    times 0.19) and 0.630 at 0.5 (1.3 times 0.49). ``LIU_2023`` counts k / n,
+    so its exact rate is 0.05 (2 to 15 events) and each level's rate is the
+    level itself.
 
     The two recipes whose only shuffle is of cell identity keep neither
     rate. They are expected to fail the replay-rate assertion, and only
@@ -199,6 +203,8 @@ def test_line_searches_call_random_events_replay_at_alpha(place_code, method, me
         n_shuffles=method.n_shuffles,
         # Every event passes the criteria; the minimum leaves a margin of 10%.
         min_eligible=135,
+        p_count=method.p_count,
+        p_comparison=method.p_comparison,
     )
     if measured is None:
         for level in NULL_LEVELS:
@@ -207,7 +213,7 @@ def test_line_searches_call_random_events_replay_at_alpha(place_code, method, me
         n_replay, n_below_half = measured
         require_measured_rejections(verdicts.replay, n_replay)
         require_measured_rejections(verdicts.below(0.5), n_below_half)
-    assert_rejections_at_rate(verdicts.replay, verdicts.exact_rate(method.alpha))
+    assert_rejections_at_rate(verdicts.replay, verdicts.replay_rate(method.alpha))
 
 
 @pytest.mark.parametrize(
@@ -304,7 +310,7 @@ def test_olafsdottir_2016_takes_the_direction_with_the_lower_p(place_code):
     )
     assert result.template == "outbound"
     assert result.is_replay
-    assert result.p_value == pytest.approx(1 / 101)
+    assert result.p_value == 0.0  # k / n: no shuffle scores as high
 
 
 @pytest.mark.parametrize(
@@ -332,7 +338,7 @@ def test_w_track_recipes_take_the_trajectory_with_the_smallest_p(place_code, met
     )
     assert result.template == "center_to_right"
     assert result.is_replay
-    assert result.p_value == pytest.approx(1 / 100)
+    assert result.p_value == 0.0  # k / n: no shuffle fits as well
 
 
 # --------------------------------------------------------------------------
@@ -470,15 +476,16 @@ class TestWikenheiserRedish:
         counts[5] = 0  # an empty time bin is dropped
         result = self._detect(env, rates, counts, times)
         assert result.is_replay, result.summary()
-        assert result.p_value == pytest.approx(1 / 200)
+        assert result.p_value == 0.0  # k / n: no shuffle fits as well
 
     def test_random_events_are_replay_at_alpha(self, circular_track):
         """Each time bin's cell is drawn independently, so time bins are
         exchangeable and the time-bin permutation is exact: 1000 events with
-        99 shuffles are replay at P(p < 0.05) = 0.04, 25 to 57 of them.
+        99 shuffles, counted k / n, are replay at P(k <= 4) = 0.05, 33 to 69
+        of them.
 
-        With 80% power the count detects a true rate of 0.064, 1.6 times
-        0.04; the counts at the levels of ``NULL_LEVELS`` detect 1.4, 1.2
+        With 80% power the count detects a true rate of 0.077, 1.5 times
+        0.05; the counts at the levels of ``NULL_LEVELS`` detect 1.35, 1.2
         and 1.1 times their rates.
         """
         env, rates = circular_track
@@ -500,6 +507,7 @@ class TestWikenheiserRedish:
             # Every event passes the criteria; the minimum leaves a margin
             # of 10%.
             min_eligible=900,
+            p_count=WIKENHEISER_REDISH_2013.p_count,
         )
 
     def test_needs_5_spikes_from_3_cells(self, circular_track):

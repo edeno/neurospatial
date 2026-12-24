@@ -212,23 +212,24 @@ def test_joint_place_field_shuffles_shift_each_template_independently(
     place_code, sweep, monkeypatch
 ):
     """With the same maps in both templates, a shared shift would keep them equal."""
-    import neurospatial.decoding as decoding
+    from neurospatial.replay.significance import _EventDecoder
 
     env, rates = place_code
     counts, times = sweep
     models = {"a": rates, "b": rates.copy()}
     joint = decode_jointly(env, counts, models, dt=DT)
-    seen = []
-    original = decoding.decode_jointly
+    shuffled = []
+    original = _EventDecoder.shifted_models
 
-    def spy(env, counts, models, **kwargs):
-        seen.append({name: np.asarray(maps) for name, maps in models.items()})
-        return original(env, counts, models, **kwargs)
+    def spy(decoder, n_shuffles, generator):
+        for maps in original(decoder, n_shuffles, generator):
+            shuffled.append(maps)
+            yield maps
 
-    monkeypatch.setattr(decoding, "decode_jointly", spy)
+    monkeypatch.setattr(_EventDecoder, "shifted_models", spy)
     replay_significance(
         env,
-        joint.joint("a"),
+        joint,
         times,
         score=_Recorder(),
         nulls="place_field_circular",
@@ -239,9 +240,7 @@ def test_joint_place_field_shuffles_shift_each_template_independently(
         n_shuffles=10,
         rng=0,
     )
-    shuffled = [maps for maps in seen if maps["a"] is not rates]
-    assert len(shuffled) >= 10
-    shuffled = shuffled[-10:]
+    assert len(shuffled) == 10
     for maps in shuffled:
         assert not np.allclose(maps["a"], rates)
     assert sum(not np.allclose(maps["a"], maps["b"]) for maps in shuffled) == 10

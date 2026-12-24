@@ -15,8 +15,10 @@ import struct
 
 import numpy as np
 import pytest
+from dataset_helpers import meets
 from scipy.io import savemat
 
+from neurospatial._intervals import times_in_intervals
 from neurospatial.datasets import carey_2019, load
 from neurospatial.datasets._catalog import sessions
 from neurospatial.datasets._neuralynx import (
@@ -73,11 +75,23 @@ MIN_ACTIVE_CELLS, MIN_ROWS = 4, 10
 MAX_JUMP_CM, N_EDGES = 40.0, 112
 #: The worked result: sequences left and right on our candidates and the
 #: paper's; events a sequence overlaps, on one side or the other only; and
-#: each null's range and 95th percentile.
-OURS_SEQUENCES, PAPER_SEQUENCES = (9, 32), (11, 34)
-OURS_EVENTS = (60, 8, 31)
-FITTED_RANGE, FITTED_P95 = (18, 59), 52.35
-MOVED_RANGE, MOVED_P95 = (0, 8), 8.0
+#: each null's range, median and 95th percentile.
+OURS_SEQUENCES, PAPER_SEQUENCES = (11, 29), (14, 33)
+OURS_EVENTS = (63, 11, 29)
+FITTED_RANGE, FITTED_MEDIAN, FITTED_P95 = (25, 64), 41.0, 60.2
+MOVED_RANGE, MOVED_MEDIAN, MOVED_P95 = (2, 10), 6.0, 10.0
+#: The first null's median left share, beside the observed 11 of 40.
+FITTED_LEFT_SHARE = 0.38
+#: The same two nulls on the paper's candidates: their 95th percentiles.
+PAPER_P95 = (78.0, 10.0)
+#: Planted recall (scripts/reproductions/carey_2019/planted_recall.py): judged,
+#: judged before the two sides are compared, and judged of planted by
+#: candidate length (under 60 ms, 60 to 90 ms, 90 ms or more), per arm.
+PLANTED = {
+    "sweep": (166, 275, ((4, 1440), (63, 828), (99, 388))),
+    "stationary": (174, 289, ((11, 1440), (65, 828), (98, 388))),
+    "identity": (149, 173, ((6, 1440), (48, 828), (95, 388))),
+}
 
 KEYS = """
 ExpKeys.RestrictionType = 'food'; % note, 'what' was *withheld*
@@ -96,6 +110,20 @@ ExpKeys.postrecord = [62 70]; % timestamps for postrecord
 ExpKeys.goodSWR = {'R050-2014-03-29-CSC03a.ncs' 'R050-2014-03-29-CSC04a.ncs'}; % best first
 ExpKeys.goodTheta = ExpKeys.goodSWR; % same channels
 """
+
+
+def _reproduction(name):
+    """``scripts/reproductions/carey_2019/<name>.py``, imported."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[2] / "scripts" / "reproductions" / "carey_2019"
+    spec = importlib.util.spec_from_file_location(
+        f"carey_2019_{name}", path / f"{name}.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _iv(rows) -> dict:
@@ -246,7 +274,7 @@ def test_trajectory_environment_runs_from_the_stem_to_the_arms_end():
     ("arms", "bad", "left", "right"),
     [
         ("LRLR", [], [0, 2], [1, 3]),
-        ("LRRRL", [2], [0, 4], [2, 3]),  # bad trial 2 is row 1
+        ("LRRRRL", [2], [0, 5], [2, 4]),  # bad trial 2 is row 1
         ("RRLLLL", [], [2, 3], [0, 1]),  # the nearest left trials to rows 0 and 1
         ("LLLR", [], [2], [3]),
         ("LRL", [], [2], [1]),  # rows 0 and 2 are as near row 1: the later one
@@ -254,6 +282,23 @@ def test_trajectory_environment_runs_from_the_stem_to_the_arms_end():
     ],
 )
 def test_matched_trials_take_the_nearest_of_the_commoner_side(arms, bad, left, right):
+    matched = carey_2019.matched_trials(
+        np.array(list(arms), dtype=object), np.array(bad, dtype=int)
+    )
+    assert matched[0].tolist() == left
+    assert matched[1].tolist() == right
+
+
+@pytest.mark.parametrize(
+    ("arms", "bad", "left", "right"),
+    [
+        ("LRLRL", [5], [0, 2, 4], [1, 3]),  # bad row 4 is kept: 3 left, 2 right
+        ("LRRRL", [2], [0, 4], [1, 2, 3]),
+        ("RLRL", [1, 4], [1, 3], [0, 2]),
+    ],
+)
+def test_equal_good_counts_keep_every_trial_as_the_code(arms, bad, left, right):
+    """GetMatchedTrials.m returns trial_iv_L and trial_iv_R whole on equal good counts."""
     matched = carey_2019.matched_trials(
         np.array(list(arms), dtype=object), np.array(bad, dtype=int)
     )
@@ -281,8 +326,8 @@ def test_a_candidate_overlaps_strictly_and_the_other_side_also_by_a_touch():
     """IntersectIV takes a strict overlap; DifferenceIV counts shared ends."""
     rows = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
     others = np.array([[2.0, 3.0], [5.5, 5.6]])
-    assert _meets(rows, others).tolist() == [False, False, True]
-    assert _meets(rows, others, closed=True).tolist() == [True, True, True]
+    assert meets(rows, others).tolist() == [False, False, True]
+    assert meets(rows, others, closed=True).tolist() == [True, True, True]
 
 
 def test_a_left_arm_on_the_right_of_travel_is_named_mirrored(session):
@@ -433,34 +478,10 @@ def _mua_score(rec, times) -> np.ndarray:
     return np.maximum(0.0, (total - slow - cap) / total.mean())
 
 
-def _adaptive_speed(times, x, *, window=1.0, smoothing=0.5) -> np.ndarray:
-    """``dxdt.m``, written from it, for one coordinate.
-
-    For each sample, the backward slope over 3 to ``window`` s of samples whose
-    linear fit has the smallest squared error, then a boxcar of ``smoothing``
-    s. Time steps count as their mean, as there.
-    """
-    step = float(np.nanmean(np.diff(times)))
-    n_window = int(np.ceil(window / step))
-    best = np.full(x.size, np.inf)
-    slope = np.zeros(x.size)
-
-    def lagged(lag):
-        return np.r_[np.full(lag, np.nan), x[:-lag]]
-
-    for span in range(3, n_window + 1):
-        candidate = (lagged(span) - x) / span
-        error = sum((lagged(k) - x + candidate * k) ** 2 for k in range(1, span + 1))
-        error = error / span
-        better = error < best
-        best[better] = error[better]
-        slope[better] = candidate[better]
-    n_smooth = int(np.ceil(smoothing / step))
-    return np.convolve(slope / step, np.ones(n_smooth) / n_smooth, mode="same")
-
-
 def _papers_speed(times) -> np.ndarray:
     """The paper's speed, pixels/s, on ``times``: dxdt of the tracked frames' pixels."""
+    from carey_authors_route import dxdt
+
     from neurospatial.datasets._fetch import cache_root
 
     track = read_video_track(cache_root() / "carey_2019" / SESSION / "VT1.nvt")
@@ -468,7 +489,7 @@ def _papers_speed(times) -> np.ndarray:
     clock = track.times[tracked]
     x = track.x[tracked].astype(np.float64)
     y = track.y[tracked].astype(np.float64)
-    speed = np.hypot(_adaptive_speed(clock, x), _adaptive_speed(clock, y))
+    speed = np.hypot(dxdt(clock, x), dxdt(clock, y))
     return np.interp(times, clock, speed, left=np.nan, right=np.nan)
 
 
@@ -483,8 +504,9 @@ def _intersection(rows, others) -> np.ndarray:
 def _trial_epochs(rec, side) -> np.ndarray:
     """A side's matched trials, each from 1 s before its next centre photobeam.
 
-    As Generate_DecSeq.m, they leave out what R042's ``*times.mat`` cuts and
-    R044's seconds with no spike at all.
+    As Generate_DecSeq.m, they leave out what R042's ``*times.mat`` cuts and,
+    for R044, all but the runs of seconds in which some unit fires, as
+    ``TSDtoIV.m`` makes them.
     """
     rows = np.array(rec.epochs[f"matched_{side}"])
     centre = rec.events["center_photobeam"]
@@ -494,10 +516,22 @@ def _trial_epochs(rec, side) -> np.ndarray:
     if rec.session.startswith("R042"):
         return _intersection(rows, rec.epochs["spikes_kept"])
     if rec.session.startswith("R044"):
+        # TSDtoIV.m on the 1 s bins in which any unit fires: each run of them
+        # runs from its first to its last bin centre and must last over 50 ms,
+        # so a lone fired second is dropped. Runs are at least 2 s apart, so
+        # its merging of gaps under 50 ms never applies.
         spikes = np.concatenate(rec.spike_times)
         edges = np.arange(spikes.min(), spikes.max() + 2.0)
-        fired = np.histogram(spikes, edges)[0] > 0
-        return _intersection(rows, np.column_stack([edges[:-1], edges[1:]])[fired])
+        fired = np.r_[False, np.histogram(spikes, edges)[0] > 0, False]
+        change = np.diff(fired.astype(np.int8))
+        centres = edges[:-1] + 0.5
+        attached = np.column_stack(
+            [
+                centres[np.flatnonzero(change == 1)],
+                centres[np.flatnonzero(change == -1) - 1],
+            ]
+        )
+        return _intersection(rows, attached[attached[:, 1] - attached[:, 0] > 0.05])
     return rows
 
 
@@ -506,16 +540,12 @@ def _jump_bins(rec) -> int:
     return round(MAX_JUMP_CM / (rec.params["pathlength"] / N_EDGES))
 
 
-def _rates_on_side(rec, side, trains):
-    """One trajectory's track, the units kept, their rate maps, and the jump limit."""
-    from neurospatial import compute_spatial_rates
+def _kept_positions(rec, env):
+    """Positions on the trajectory, NaN off it and within its two excluded ends.
 
-    env = carey_2019.trajectory_environment(
-        rec.params[f"{side}_trajectory"],
-        track_width=rec.params["track_width"],
-        name=side,
-    )
-    bin_width = float(env.bin_sizes.sum()) / env.n_bins
+    The ends are ``TRACK_ENDS`` cm from the start and the end, on the code's
+    scale: the linear position stretched to ``pathlength``.
+    """
     pathlength = rec.params["pathlength"]
     placed = np.zeros(rec.times.size, dtype=bool)
     tracked = np.flatnonzero(np.isfinite(rec.positions).all(axis=1))
@@ -526,6 +556,28 @@ def _rates_on_side(rec, side, trains):
     kept = (linear >= TRACK_ENDS[0]) & (linear <= pathlength - TRACK_ENDS[1])
     positions = np.array(rec.positions)
     positions[~kept] = np.nan
+    return positions
+
+
+def _rates_on_side(rec, side, trains):
+    """One trajectory's track, the units kept, their rate maps, and the jump limit.
+
+    As ``TuningCurves.m``, spike counts and occupancy are smoothed apart by a
+    Gaussian of one bin's SD, then divided: ``gaussian_kde``, whose weights fall
+    with the straight-line distance between bin centres, where the code's fall
+    with the number of bins between them. The two differ only where the drawn
+    path bends.
+    """
+    from neurospatial import compute_spatial_rates
+
+    env = carey_2019.trajectory_environment(
+        rec.params[f"{side}_trajectory"],
+        track_width=rec.params["track_width"],
+        name=side,
+    )
+    bin_width = float(env.bin_sizes.sum()) / env.n_bins
+    positions = _kept_positions(rec, env)
+    kept = np.isfinite(positions).all(axis=1)
 
     epochs = _trial_epochs(rec, side)
     min_speed = rec.params["min_speed"]
@@ -545,7 +597,7 @@ def _rates_on_side(rec, side, trains):
         positions,
         epochs=epochs,
         min_speed=min_speed,
-        method="binned",
+        method="gaussian_kde",
         bandwidth=bin_width,
     )
     # A jump of up to this many bins continues a sequence; half a bin more
@@ -625,20 +677,18 @@ def _sequences_in(model, summed, smoothed, centres) -> np.ndarray:
     return np.vstack(found)
 
 
-def _scan(model, trains) -> np.ndarray:
-    """Sequences of one side over the whole session, from its first spike."""
+def _scan(model, trains, grid_origin=None) -> np.ndarray:
+    """Sequences of one side over the whole session, from its first spike.
+
+    With ``grid_origin`` (s), the 5 ms grid instead starts at the last
+    ``grid_origin + k * STEP`` at or before the first spike.
+    """
     chosen = [trains[unit] for unit in model[1]]
     start = min(train[0] for train in chosen if train.size)
+    if grid_origin is not None:
+        start = grid_origin + STEP * np.floor((start - grid_origin) / STEP)
     stop = max(train[-1] for train in chosen if train.size) + STEP
     return _sequences_in(model, *_summed_counts(chosen, start, stop))
-
-
-def _meets(rows, others, *, closed=False) -> np.ndarray:
-    """Which (n, 2) ``rows`` overlap any of ``others``; ``closed`` counts a touch."""
-    before, after = ("right", "left") if closed else ("left", "right")
-    started = np.searchsorted(np.sort(others[:, 0]), rows[:, 1], side=before)
-    ended = np.searchsorted(np.sort(others[:, 1]), rows[:, 0], side=after)
-    return started > ended
 
 
 def _eligible(sequences, events) -> np.ndarray:
@@ -647,26 +697,27 @@ def _eligible(sequences, events) -> np.ndarray:
 
     (criterion,) = CAREY_2019.criteria
     lasting = sequences[:, 1] - sequences[:, 0] >= criterion.threshold - 1e-9
-    return sequences[_meets(sequences, events) & lasting]
+    return sequences[meets(sequences, events) & lasting]
 
 
-def _judged(rec, events, *, fit_on=None, decode=None):
+def _judged(rec, events, *, fit_on=None, decode=None, grid_origin=None):
     """Sequences of each side in ``events``, and what the old event count gives.
 
-    The rate maps come from ``fit_on`` spikes and the decoding from ``decode``.
+    The rate maps come from ``fit_on`` spikes and the decoding from ``decode``,
+    on a 5 ms grid from each side's first spike or aligned to ``grid_origin``.
     The last step of getEligibleSequences.m takes from each side what overlaps
     the other side's eligible sequences.
     """
     fit_on = rec.spike_times if fit_on is None else fit_on
     decode = rec.spike_times if decode is None else decode
     left, right = (
-        _eligible(_scan(_rates_on_side(rec, side, fit_on), decode), events)
+        _eligible(_scan(_rates_on_side(rec, side, fit_on), decode, grid_origin), events)
         for side in ("left", "right")
     )
-    hit_left, hit_right = _meets(events, left), _meets(events, right)
+    hit_left, hit_right = meets(events, left), meets(events, right)
     return {
-        "left": int(np.sum(~_meets(left, right, closed=True))),
-        "right": int(np.sum(~_meets(right, left, closed=True))),
+        "left": int(np.sum(~meets(left, right, closed=True))),
+        "right": int(np.sum(~meets(right, left, closed=True))),
         "events": int(np.sum(hit_left | hit_right)),
         "events_left": int(np.sum(hit_left & ~hit_right)),
         "events_right": int(np.sum(hit_right & ~hit_left)),
@@ -744,7 +795,7 @@ def test_events_land_at_the_behavior_they_name(rec):
     ):
         times, rows = rec.events[name], rec.epochs[epochs]
         assert times.size == len(rows)
-        assert np.all(carey_2019._inside(times, rows[np.argsort(rows[:, 0])]))
+        assert np.all(times_in_intervals(rows[np.argsort(rows[:, 0])], times))
 
 
 @pytest.mark.realdata
@@ -845,6 +896,69 @@ def test_the_papers_speed_and_theta_channel_close_the_gap(rec, lfp, paper):
 
 
 @pytest.mark.realdata
+@pytest.mark.parametrize(
+    ("changed", "n_events", "theirs_found", "ours_found"),
+    [("theta", 1363, 0.7830, 0.9501), ("speed", 1632, 0.9287, 0.9412)],
+)
+def test_each_of_the_papers_inputs_alone(
+    rec, lfp, paper, changed, n_events, theirs_found, ours_found
+):
+    """The page's validation rows with one of the paper's two inputs in place.
+
+    The other input is the packaged method's: theta from the ripple channel, or
+    the session's speed against 4 cm/s.
+    """
+    from neurospatial.datasets._ripple import _speed_on_grid
+
+    if changed == "theta":
+        theta, _ = rec.lfp.fetch((rec.params["theta_channel"],))
+        speed, threshold = _speed_on_grid(rec, lfp[1]), 4.0
+    else:
+        theta = lfp[0]
+        speed, threshold = _papers_speed(lfp[1]), 10.0
+    events = _detector(rec, lfp, theta=theta[:, 0], speed=speed, threshold=threshold)
+    theirs = _intervals_of(paper)
+    assert len(events) == n_events
+    assert _share_overlapped(theirs, events) == pytest.approx(theirs_found, abs=5e-4)
+    assert _share_overlapped(events, theirs) == pytest.approx(ours_found, abs=5e-4)
+
+
+@pytest.mark.realdata
+def test_the_session_speed_keeps_fewer_of_the_papers_score_runs(rec, paper):
+    """Of the paper's runs of its score above 4, at least 20 ms, which lie in still time.
+
+    Still time is each speed below its threshold, as intervals as ``TSDtoIV.m``
+    makes them: the paper's ``dxdt.m`` speed below 10 pixels/s, and the session
+    speed given to the packaged method below 4 cm/s.
+    """
+    from carey_authors_route import dxdt, tsd_to_iv
+
+    from neurospatial.datasets._fetch import cache_root
+
+    edges = np.diff(np.r_[False, paper.data > 4, False].astype(np.int8))
+    first, after = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    starts, ends = paper.tvec[first - 1], paper.tvec[after - 1]
+    long_enough = ends - starts >= 0.02
+    starts, ends = starts[long_enough], ends[long_enough]
+
+    def still(times, slow):
+        rows = tsd_to_iv(times, slow)
+        row = np.searchsorted(rows[:, 0], starts, side="right") - 1
+        return int(np.sum((row >= 0) & (ends <= rows[np.maximum(row, 0), 1])))
+
+    track = read_video_track(cache_root() / "carey_2019" / SESSION / "VT1.nvt")
+    tracked = (track.x != 0) & (track.y != 0)
+    clock = track.times[tracked]
+    speed = np.hypot(
+        dxdt(clock, track.x[tracked].astype(np.float64)),
+        dxdt(clock, track.y[tracked].astype(np.float64)),
+    )
+    assert starts.size == 4628
+    assert still(clock, speed < 10.0) == 2516
+    assert still(rec.times, np.nan_to_num(rec._speed, nan=np.inf) < 4.0) == 1974
+
+
+@pytest.mark.realdata
 def test_decoding_rows_are_25_ms_windows_5_ms_apart(rec):
     """What the worked result decodes: overlapping windows, truly summed."""
     summed, smoothed, centres = _summed_counts(rec.spike_times, 3100.0, 3101.0)
@@ -875,7 +989,7 @@ def test_rate_maps_are_speed_gated_and_exclude_rest(rec):
     # Trains firing only at rest, or only while slow in a trial, give empty maps.
     epochs = _trial_epochs(rec, "left")
     pedestal = rec.epochs["rest_left_pedestal"]
-    in_trial = carey_2019._inside(rec.times, epochs)
+    in_trial = times_in_intervals(epochs, rec.times)
     slow = rec.times[in_trial & (np.nan_to_num(rec._speed, nan=99.0) < 3.0)]
     assert slow.size > 100
     maps = compute_spatial_rates(
@@ -885,11 +999,111 @@ def test_rate_maps_are_speed_gated_and_exclude_rest(rec):
         rec.positions,
         epochs=epochs,
         min_speed=rec.params["min_speed"],
-        method="binned",
+        method="gaussian_kde",
         bandwidth=rec.params["bin_size"],
     )
     assert np.nansum(np.asarray(maps[0].firing_rate)) == 0.0
     assert np.nansum(np.asarray(maps[1].firing_rate)) == 0.0
+
+
+@pytest.mark.realdata
+@pytest.mark.parametrize(
+    ("side", "gaussian_off", "diffusion_off", "compared"),
+    [("left", 253, 1555, 1751), ("right", 304, 1930, 2194)],
+)
+def test_rate_maps_smooth_counts_and_occupancy_apart_as_the_code(
+    rec, side, gaussian_off, diffusion_off, compared
+):
+    """``TuningCurves.m``: counts and occupancy convolved apart, then divided.
+
+    The code convolves each with ``gausskernel(51, 1)``, one bin's SD over bin
+    numbers, zero-padded at the ends (``conv(..., 'same')``). On the route's own
+    counts and occupancy, the route's maps are compared with that formula in
+    the cell-bins above a thousandth of the cell's peak: the number off by more
+    than 1%, of those compared. ``gaussian_kde`` weighs bins by the
+    straight-line distance between their centres, so it is off only where the
+    drawn path bends; ``diffusion_kde``'s heat kernel along the track has a
+    different shape at one bin's bandwidth and is off almost everywhere. The
+    ends do not matter here: no occupancy lies within ``TRACK_ENDS`` of them,
+    7 bins or more.
+    """
+    from carey_authors_route import conv_same, gausskernel
+
+    from neurospatial import compute_spatial_rates
+
+    env, units, rates, _ = _rates_on_side(rec, side, rec.spike_times)
+    settings = {
+        "epochs": _trial_epochs(rec, side),
+        "min_speed": rec.params["min_speed"],
+    }
+    trains = [rec.spike_times[u] for u in units]
+    positions = _kept_positions(rec, env)
+    raw = compute_spatial_rates(
+        env, trains, rec.times, positions, method="binned", **settings
+    )
+    occupancy = np.asarray(raw.occupancy)
+    counts = np.round(np.nan_to_num(np.asarray(raw.firing_rates)) * occupancy)
+    kernel = gausskernel(51, 1.0)
+    code = np.array([conv_same(c, kernel) for c in counts]) / conv_same(
+        occupancy, kernel
+    )
+    code[:, occupancy == 0] = np.nan
+    diffusion = compute_spatial_rates(
+        env,
+        trains,
+        rec.times,
+        positions,
+        method="diffusion_kde",
+        bandwidth=float(env.bin_sizes.sum()) / env.n_bins,
+        **settings,
+    )
+    supported = occupancy > 0
+    reference = code[:, supported]
+    above = reference > 1e-3 * np.max(reference, axis=1, keepdims=True)
+
+    def off(maps):
+        maps = np.asarray(maps.firing_rates)
+        assert np.array_equal(np.isnan(maps), np.isnan(code))
+        return int(
+            np.sum(above & (np.abs(maps[:, supported] - reference) > 0.01 * reference))
+        )
+
+    assert (off(rates), off(diffusion), int(above.sum())) == (
+        gaussian_off,
+        diffusion_off,
+        compared,
+    )
+
+
+def _drawn_point_offset(path) -> float:
+    """Largest gap, in bins, between the code's and arc length's position of a drawn point.
+
+    ``LinearizePos.m`` places a sample at its nearest drawn point ``k`` (from
+    1) of ``n`` and the code scales that to ``k / n * pathlength``;
+    ``trajectory_environment`` places it by arc length along the drawn path.
+    The two agree only when the drawn points are evenly spaced.
+    """
+    steps = np.linalg.norm(np.diff(path, axis=0), axis=1)
+    arc = np.r_[0.0, np.cumsum(steps)] / steps.sum()
+    index = np.arange(1, len(path) + 1) / len(path)
+    return float(np.max(np.abs(index - arc)) * carey_2019.TRAJECTORY_BINS)
+
+
+@pytest.mark.realdata
+def test_r042s_drawn_points_are_unevenly_spaced():
+    """R042's bins are up to 4 bins from the code's; every other rat's within half a bin."""
+    offsets: dict[str, list[float]] = {}
+    for session in sorted(carey_2019.PAPER_SESSIONS):
+        rec = load("carey_2019", session)
+        for side in ("left", "right"):
+            path = np.asarray(rec.params[f"{side}_trajectory"], dtype=float)
+            offset = _drawn_point_offset(path)
+            offsets.setdefault(session[:4], []).append(offset)
+    assert (round(min(offsets["R042"]), 2), round(max(offsets["R042"]), 2)) == (
+        3.73,
+        4.03,
+    )
+    assert max(max(v) for rat, v in offsets.items() if rat != "R042") < 0.5
 
 
 @pytest.mark.realdata
@@ -909,7 +1123,12 @@ def test_a_jump_is_the_codes_number_of_bins(rec, side):
 
 @pytest.mark.realdata
 def test_worked_result_sequences_in_the_candidates(rec, detected):
-    """Level B, on the paper's code's route: above each of two nulls.
+    """Level B, on the paper's code's route: the count against each of two nulls.
+
+    The criterion asks the count to exceed the 95th percentile of both nulls.
+    It is not met: the count is below the first null's 95th percentile and
+    above the second's. This test pins the counts, medians and
+    percentiles; it does not assert that the criterion passes.
 
     The count is of sequences left after the code's order: overlap with a
     candidate, at least 50 ms, then removal against the other side. Null A
@@ -924,16 +1143,24 @@ def test_worked_result_sequences_in_the_candidates(rec, detected):
     assert record["ours"] == round(count / len(detected), 3)
     assert (seen["left"], seen["right"]) == OURS_SEQUENCES
     assert (seen["events"], seen["events_left"], seen["events_right"]) == OURS_EVENTS
-    fitted, moved = [], []
+    fitted, moved, shares = [], [], []
     for draw in range(N_NULL):
         sides = _judged(rec, detected, fit_on=_own_offsets(rec, draw))
         fitted.append(sides["left"] + sides["right"])
+        shares.append(sides["left"] / max(1, fitted[-1]))
         sides = _judged(rec, detected, decode=_common_offset(rec, draw))
         moved.append(sides["left"] + sides["right"])
     assert (min(fitted), max(fitted)) == FITTED_RANGE
     assert (min(moved), max(moved)) == MOVED_RANGE
     assert round(float(np.percentile(fitted, 95)), 2) == FITTED_P95
     assert round(float(np.percentile(moved, 95)), 2) == MOVED_P95
+    assert round(float(np.median(shares)), 2) == FITTED_LEFT_SHARE
+    assert (float(np.median(fitted)), float(np.median(moved))) == (
+        FITTED_MEDIAN,
+        MOVED_MEDIAN,
+    )
+    for median in (FITTED_MEDIAN, MOVED_MEDIAN):
+        assert f"median {median:g}," in record["criterion"]
 
 
 @pytest.mark.realdata
@@ -943,30 +1170,93 @@ def test_the_papers_own_candidates_give_their_count(rec, paper):
 
 
 @pytest.mark.realdata
+@pytest.mark.slow
+def test_the_papers_candidates_against_the_same_nulls(rec, paper):
+    """About 5 minutes: the worked result's two nulls on the paper's 1,654 candidates."""
+    events = _intervals_of(paper)
+    fitted, moved = [], []
+    for draw in range(N_NULL):
+        sides = _judged(rec, events, fit_on=_own_offsets(rec, draw))
+        fitted.append(sides["left"] + sides["right"])
+        sides = _judged(rec, events, decode=_common_offset(rec, draw))
+        moved.append(sides["left"] + sides["right"])
+    assert (
+        round(float(np.percentile(fitted, 95)), 2),
+        round(float(np.percentile(moved, 95)), 2),
+    ) == PAPER_P95
+
+
+@pytest.mark.realdata
+@pytest.mark.slow
+def test_planted_recall(rec, detected):
+    """About 4 minutes: planted replay judged by the route, as the record states.
+
+    ``scripts/reproductions/carey_2019/planted_recall.py`` plants each arm into
+    every candidate on each side; see its docstring.
+    """
+    planted = _reproduction("planted_recall")
+    seen = planted.summary(planted.planted_rows(rec, detected))
+    record = carey_2019.WORKED_RESULT["planted_recall"]
+    assert (seen["sweep"]["judged"], seen["sweep"]["planted"]) == (
+        record["judged"],
+        record["planted"],
+    )
+    assert {
+        arm: (
+            seen[arm]["judged"],
+            seen[arm]["either"],
+            tuple(map(tuple, seen[arm]["by_length"])),
+        )
+        for arm in PLANTED
+    } == PLANTED
+
+
+@pytest.mark.realdata
+def test_the_codes_grid_phase_on_r064_2015_04_23():
+    """About 1 minute: R064-2015-04-23's sequences with the 5 ms grid from 0 s.
+
+    LoadSpikes.m reads this session's 64-bit spike files as 32-bit, which adds
+    a spike at 0 s before each and so starts the code's grid at 0 s. The route
+    starts it at each side's first spike, as for every session; this measures
+    what the code's phase would change.
+    """
+    session = "R064-2015-04-23"
+    rec = load("carey_2019", session=session)
+    events = _intervals_of(_paper_candidates(session))
+    record = carey_2019.ACROSS_SESSIONS["grid_phase_R064_2015_04_23"]
+    for grid_origin, field in (
+        (None, "sequences_left_right"),
+        (0.0, "with_the_codes_grid_from_0_s"),
+    ):
+        seen = _judged(rec, events, grid_origin=grid_origin)
+        assert (seen["left"], seen["right"]) == record[field]
+
+
+@pytest.mark.realdata
 def test_the_left_share_over_the_papers_sessions():
-    """Exploratory, on the paper's candidates in its 19 sessions: see ACROSS_SESSIONS.
+    """About 4 minutes. Exploratory, on the paper's candidates in its 19 sessions.
 
     Sequences per rat beside Supplementary Fig. 6, and the left share by what
-    was restricted, beside the paper's 0.35 and 0.57. The paper's identity-shuffle
-    filter is not applied. The left share is not a reproduction of the
-    paper's finding: see the record for shifted rate maps (20 draws are recorded,
-    not rerun here).
+    was restricted, beside the paper's 0.35 and 0.57, with every observed field
+    of ``ACROSS_SESSIONS``. The paper's identity-shuffle filter is not applied.
+    The left share is not a reproduction of the paper's finding: the record's
+    ``null_own_offsets`` (20 draws of shifted rate maps) comes from
+    ``scripts/reproductions/carey_2019/across_sessions.py --null``, not run here.
     """
+    across = _reproduction("across_sessions")
+    seen = across.observed_summary(
+        [across.observed(session) for session in sorted(carey_2019.PAPER_SESSIONS)]
+    )
     record = carey_2019.ACROSS_SESSIONS
-    per_rat: dict[str, int] = {}
-    shares, restrictions, left_trials = [], [], []
-    for session in sorted(carey_2019.PAPER_SESSIONS):
-        rec = load("carey_2019", session)
-        seen = _judged(rec, _intervals_of(_paper_candidates(session)))
-        rat = session[:4]
-        per_rat[rat] = per_rat.get(rat, 0) + seen["left"] + seen["right"]
-        shares.append(seen["left"] / (seen["left"] + seen["right"]))
-        restrictions.append(rec.params["restriction"])
-        left_trials.append(float(np.mean(rec.trials.arm == "L")))
-    assert per_rat == record["sequences_per_rat"]
-    shares = np.array(shares)
-    food = np.array(restrictions) == "food"
-    assert round(float(shares[food].mean()), 3) == record["left_share_food"]
-    assert round(float(shares[~food].mean()), 3) == record["left_share_water"]
-    correlation = np.corrcoef(shares, left_trials)[0, 1]
-    assert round(float(correlation), 2) == record["r_with_left_trials"]
+    for field in (
+        "sequences_per_rat",
+        "one_side_events_per_rat",
+        "left_share_food",
+        "left_share_water",
+        "r_with_left_trials",
+        "left_share_follows_kept_units_r",
+    ):
+        assert seen[field] == record[field], field
+    assert seen["label_permutation"] == {
+        key: record["label_permutation"][key] for key in ("z", "p")
+    }

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from neurospatial._exceptions import InputError, _format_error
 from neurospatial.datasets._checks import Stated
 from neurospatial.datasets._lfp import LFPFile
-from neurospatial.datasets._recording import Provenance
+from neurospatial.datasets._recording import Provenance, is_url
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -74,7 +74,13 @@ class DatasetInfo:
         The archive and record, with its pinned version where it has one.
     stated : Stated
         The sampling rate and position span the checks compare each session
-        with, and a speed limit where a source states one.
+        with, and a speed limit where a source states one. A session whose
+        row states its own (tracked by other means than the rest) has them
+        here, in its own :attr:`SessionEntry.info`.
+    stream_only : str
+        Why the sessions' files are read by byte range rather than downloaded
+        (the registry's ``archive.stream_only``), for files too large to keep;
+        empty for files that are downloaded.
     """
 
     dataset: str
@@ -86,6 +92,7 @@ class DatasetInfo:
     license: str
     archive: str
     stated: Stated
+    stream_only: str = ""
 
 
 @dataclass(frozen=True)
@@ -149,7 +156,8 @@ class SessionEntry:
     Attributes
     ----------
     info : DatasetInfo
-        The dataset the session belongs to.
+        The dataset the session belongs to, with the facts stated for this
+        session.
     session : str
         The archive's own session id.
     archive : str
@@ -177,10 +185,12 @@ class SessionEntry:
     citation : str
         The paper's citation, then the citation of the session's archive.
     members : tuple of Member
-        For a session read from members of a remote zip (``url``), the
-        members fetched, each by byte range; for a session of several files,
+        For a session read from members of a remote archive (``url``), the
+        members fetched: from a zip each by byte range, from a CRCNS
+        ``.tar.gz`` by reading the archive from its start until every
+        missing member is written; for a session of several files,
         those files; empty for one whole file. The session's ``sha256`` and
-        ``size_bytes`` are then the zip's, or for several files the SHA-256
+        ``size_bytes`` are then the archive's, or for several files the SHA-256
         of their checksums in order, one per line, and their total size.
     videos : tuple of VideoAsset
         The session's video files, fetched only on request; empty where the
@@ -221,9 +231,16 @@ class SessionEntry:
 
     @property
     def download_bytes(self) -> int:
-        """The bytes a download of the session fetches: its members, or the file."""
+        """The bytes a download of the session fetches: its members, or the file.
+
+        Members of a CRCNS ``.tar.gz`` are read from the archive's start, so
+        fetching them reads up to the whole archive, ``size_bytes``
+        (:func:`~neurospatial.datasets._fetch.archive_bytes`).
+        """
+        from neurospatial.datasets._fetch import archive_bytes
+
         if self.members:
-            return sum(member.size_bytes for member in self.members)
+            return archive_bytes(self.url, self.size_bytes, self.members)
         return self.size_bytes
 
     def provenance(self, source: str | os.PathLike[str]) -> Provenance:
@@ -241,7 +258,7 @@ class SessionEntry:
         """
         from neurospatial._results import software_version
 
-        if isinstance(source, str) and source.startswith(("https://", "http://")):
+        if is_url(source):
             fetched = datetime.now(timezone.utc)
         else:
             mtime = Path(source).stat().st_mtime
@@ -316,9 +333,18 @@ def _read(registry: dict[str, Any], name: str) -> tuple[SessionEntry, ...]:
             license=registry["license"],
             archive=_archive_name(archive),
             stated=_stated(registry["stated"], name),
+            stream_only=str(archive.get("stream_only", "")),
         )
         entries = tuple(
-            _entry(info, row, registry["paper_citation"])
+            _entry(
+                replace(
+                    info, stated=_stated({**registry["stated"], **row["stated"]}, name)
+                )
+                if "stated" in row
+                else info,
+                row,
+                registry["paper_citation"],
+            )
             for row in registry["sessions"]
         )
     except KeyError as exc:
@@ -392,9 +418,11 @@ def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
     """One session row, with its download location and checksums checked.
 
     A row from an archive other than the dataset's gives its own
-    ``license`` and ``data_citation``; a row read from zip members gives
-    ``members``, each with ``path``, ``sha256`` and ``size_bytes``, and a
-    member that is a file of its own also its ``url``. A row with
+    ``license`` and ``data_citation``; a row read from
+    members of the archive at its ``url`` (a zip, read by byte range, or a
+    CRCNS ``.tar.gz``, read from its start) gives ``members``, each with
+    ``path``, ``sha256`` and ``size_bytes``, and a member that is a file of
+    its own also its ``url``. A row with
     an LFP gives ``lfp_files``, each an :class:`LFPFile`'s fields, located at
     the row's own ``url`` or ``asset_id`` unless it names another.
     """
@@ -427,7 +455,10 @@ def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
         for video in row.get("videos", ())
     )
     lfp_files = tuple(
-        _lfp_file(item, asset_id=asset_id, url=url) for item in row.get("lfp_files", ())
+        _lfp_file(
+            item, asset_id=asset_id, url=url, archive_size_bytes=int(row["size_bytes"])
+        )
+        for item in row.get("lfp_files", ())
     )
     location = row.get("asset_path") or row.get("file_name") or str(url)
     return SessionEntry(
@@ -456,7 +487,9 @@ def _entry(info: DatasetInfo, row: dict[str, Any], paper: str) -> SessionEntry:
     )
 
 
-def _lfp_file(item: dict[str, Any], *, asset_id: Any, url: Any) -> LFPFile:
+def _lfp_file(
+    item: dict[str, Any], *, asset_id: Any, url: Any, archive_size_bytes: int
+) -> LFPFile:
     """One ``lfp_files`` row; without a location of its own, the session's."""
     own = item.get("asset_id") is not None or item.get("url") is not None
     return LFPFile(
@@ -467,6 +500,9 @@ def _lfp_file(item: dict[str, Any], *, asset_id: Any, url: Any) -> LFPFile:
         asset_id=item.get("asset_id") if own else asset_id,
         member=item.get("member"),
         channels=tuple(item.get("channels", ())),
+        archive_size_bytes=(
+            archive_size_bytes if item.get("member") and not own else None
+        ),
     )
 
 

@@ -34,15 +34,23 @@ def null_rejection_interval(
 
 
 def monte_carlo_rejection_rate(
-    n_shuffles: int, alpha: float, strict: bool = True
+    n_shuffles: int,
+    alpha: float,
+    strict: bool = True,
+    p_count: str = "(k+1)/(n+1)",
 ) -> float:
     """Exact rejection rate of ``p = (k + 1) / (n_shuffles + 1)`` under the null.
 
     With exchangeable shuffles ``k`` is uniform on ``0..n_shuffles``, so the
     rate is the share of those values whose p-value is below (``strict``) or
     at most ``alpha``: 0.045, not 0.05, for ``p < 0.05`` with 199 shuffles.
+    ``p_count="k/n"`` counts ``p = k / n_shuffles`` instead: 0.05 for ``p <
+    0.05`` with 199 shuffles.
     """
-    p_values = np.arange(1, n_shuffles + 2) / (n_shuffles + 1)
+    if p_count == "k/n":
+        p_values = np.arange(n_shuffles + 1) / n_shuffles
+    else:
+        p_values = np.arange(1, n_shuffles + 2) / (n_shuffles + 1)
     rejected = p_values < alpha if strict else p_values <= alpha + 1e-12
     return float(np.mean(rejected))
 

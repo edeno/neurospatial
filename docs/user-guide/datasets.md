@@ -4,7 +4,7 @@ You want to try an analysis on a real recording: place fields from a rat in a
 maze, head-direction tuning from a mouse's thalamus, decoding from a bat in
 flight. Finding the archive, reading its file layout, and working out the
 units, the clock and the apparatus can take longer than the analysis.
-`neurospatial.datasets` does that work once, for seventeen published datasets, and
+`neurospatial.datasets` does that work once, for twenty-two published datasets, and
 hands you the arrays neurospatial's functions take.
 
 ```bash
@@ -41,9 +41,14 @@ The last column says how far each dataset's result was checked.
 | [`huszar_2026`](../datasets/huszar_2026.md) | mouse, CA1 and CA3 | 90 cm cheeseboard maze, learning trials, reward wells, ripples | DANDI 001880 (CC0-1.0) | not possible yet |
 | [`grieves_2020`](../datasets/grieves_2020.md) | rat, CA1 | 3-D climbing lattice (0.97 m cube, aligned or tilted) | UCL RDR 9926477 (CC0) | not possible yet |
 | [`igata_2021`](../datasets/igata_2021.md) | rat, dorsal CA1 | 1 m lattice field with a start, a goal and a return path; the rat learns a new route; LFP | Mendeley Data 4xk5w69yr5 (CC-BY-4.0) | not possible yet; nothing is presented as replay: on the default session the candidate events do not stand out from a shifted-spike baseline, and `IGATA_2021` judges none of the 596 events that pass it over four rats' sessions, which says little since it judges 0.7% of planted replay. Trials to the learning point match the paper (25.8 +/- 9.1 against 26 +/- 9) |
-| [`bhattarai_2020`](../datasets/bhattarai_2020.md) | rat, dorsal CA1 | loop with two rings, four sequences to one reward; one LFP channel | Figshare 10032866 (CC0) | not possible yet; the paper's replay recipe on the archive's one LFP channel passes 37 candidates against the paper's 278 on the default set, and 11 judged replay (29.7%) only just clears its sanity check (24.6% at the 95th percentile with permuted cells); planted replay is judged 18.6% of the time, so this is no rate of replay; the complex-spike rule gives the paper's 648 of 698 units |
+| [`bhattarai_2020`](../datasets/bhattarai_2020.md) | rat, dorsal CA1 | loop with two rings, four sequences to one reward; one LFP channel | Figshare 10032866 (CC0) | not possible yet; the paper's replay recipe on the archive's one LFP channel passes 37 candidates against the paper's 278 on the default set, and 11 judged replay (29.7%) only just clears its sanity check (27.3% at the 95th percentile with permuted cells); planted replay is judged 18.6% of the time, so this is no rate of replay; the complex-spike rule gives the paper's 648 of 698 units |
 | [`huszar_2022`](../datasets/huszar_2022.md) | mouse, CA1 | figure-eight maze with sleep; LFP for 12 sessions | DANDI 000552 (CC-BY-4.0) | tested against chance of our own analysis, not the paper's: 5 of 20 awake ripple candidates are judged trajectories, none in 40 shifted-spike draws (20 candidates give no rate, a null of zeros cannot show calibration, and this judge passes 8.7% of planted replay) |
-| [`carey_2019`](../datasets/carey_2019.md) | rat, dorsal CA1 | T-maze with food and water arms, rest pedestals; LFP per channel | DataLad MotivationalT (ODC-PDDL-1.0) | tested against chance, **not met**: on the route of the paper's code, 41 sequences on 1,328 candidates against a null 95th percentile of 52.35, with 5.8% of planted replay found, so it cannot show whether these events hold replay. Detection matches: our score matches the paper's stored score (r = 0.9999997); 73.5% and 91.6% agreement with its 1,654 events, 98.6% and 97.2% with its speed and theta |
+| [`pfeiffer_2013`](../datasets/pfeiffer_2013.md) | rat, dorsal CA1 | 2 m open arena with 36 reward wells; one session; the author's own candidate windows and significance labels | sample recording released with Maboudi et al. 2018 (license not stated) | not possible yet; `PFEIFFER_FOSTER_2015` agrees with Pfeiffer's own labels on 83.9% of his 322 windows, kappa 0.610, meeting the criterion fixed beforehand (80%, 0.6), with place fields made as his collaborators' code makes them (rate divided, floored at 0.01 Hz, then smoothed with a 4 cm Gaussian); not counted as reproduced, because that reading was chosen after others were seen: the run fixed beforehand gave 82.0%, kappa 0.569, and kappa runs 0.569 to 0.624 across eleven readings of the place fields; all 44 he labels and it rejects decode here to paths shorter than 80 cm |
+| [`carey_2019`](../datasets/carey_2019.md) | rat, dorsal CA1 | T-maze with food and water arms, rest pedestals; LFP per channel | DataLad MotivationalT (ODC-PDDL-1.0) | tested against chance, **not met**: on the route of the paper's code, 40 sequences on 1,328 candidates against a null 95th percentile of 60.2, with 6.2% of planted replay found, so it cannot show whether these events hold replay. Detection matches: our score matches the paper's stored score (r = 0.9999997); 73.5% and 91.6% agreement with its 1,654 events, 98.6% and 97.2% with its speed and theta |
+| [`olafsdottir_2016`](../datasets/olafsdottir_2016.md) | rat, dorsal CA1 and deep MEC | Z-shaped track (track graph), then a rest enclosure and an open field; every spike's amplitudes for clusterless decoding; LFP per channel | Zenodo 5566548 (CC-BY-4.0) | not possible yet: on the default day 61.5% of the rest's candidate events are judged replay with the line fit of the paper's own code (60.9% as first run, before the preset followed it) against the paper's pooled 41.7% (a band of 31.7% to 51.7% fixed beforehand), and a port of that code gives the same verdict on 29 of 30 of them; the paper gives no share per session. All of its replay is from the rest. Awake replay at the track's corners (Ólafsdóttir et al. 2017, `AWAKE_RESULT`): not possible yet, the band of 28.1% to 48.1% fixed beforehand is met only by readings made after earlier ones were seen: 29.8% as first run (20 cm fields), 26.6% with 40 cm fields, 34.1% with the paper's shuffle count and 38.7% (218 of 563) with the Barry lab's speed |
+| [`shin_2019`](../datasets/shin_2019.md) | rat, dorsal CA1 and prefrontal cortex | W-maze learned in one day, 8 run sessions between rest; LFP of every tetrode | DANDI 000978 (CC-BY-4.0), read by byte range | not possible yet; the paper's per-visit counts on its six rats meet four of six marks fixed before the run: 11.51 s of immobility, 7.93 SWRs and 1.38 replay events per visit (paper 10.3, 7.3, 0.9) and 87.0% of visits with two or more SWRs (85.7%), but 3.65 candidates per visit (2.3) and 72.1% of visits with two or more (53.4%). The first run met five; its visit rule and place-cell peak were corrected after that result was seen. The second also met four; its templates (now correct trials, well to well) and shuffle count (now ties not counted, as the lab's code) were changed after it was seen. The beam times, interneuron labels and ripple tetrodes the paper used are not in the files |
+| [`tirole_2022`](../datasets/tirole_2022.md) | rat, dorsal CA1 | two novel 2 m linear tracks in one session, rest before, between and after; LFP | Zenodo 7114733 (CC0) | reproduced (level A): Fig. 3A RUN regression B = 0.0538, R² = 0.464 over 225 stable cells against the paper's 0.05 and 0.41 (the authors' code on the same files: 0.0502, 0.430). Against that code's output: the paper's detector finds 99.96% of its candidates with the file's speed (80.4% with the recording's), and `TIROLE_2022` finds 90.6% of its significant replays; 95.5% of ours are among them |
+| [`diba_2007`](../datasets/diba_2007.md) | rat, dorsal CA1 and CA3 | linear tracks with water platforms at the ends (also T-maze, open field, wheel, sleep); 27 sessions of three rats, LFP of every site | CRCNS hc-3 (account required); one session's positions from Maboudi et al. 2018's sample file (license not stated) | not possible yet; hc-3 holds no positions, so one session is analysed: 89.1% of significant reverse events after the run (paper 85%) but 60.0% of forward events before it (paper 95%, p = 0.18), with the paper's template rule and significance cut, both set after the first results were seen (59.3% to 62.5% under the earlier readings), and with hc-3's units the significant events are not significantly more than chance; Diba's own sorting of the same session restores the excess (19.1% significant) but not the forward share (48.6%) |
 
 Each dataset has a page with what was recorded, the conversions the loader
 applied and the evidence for them, the pitfalls, the worked result and how to
@@ -300,10 +305,24 @@ detection, where it states them. `rec.lfp.unit_basis` and
 Ask for the channels you need: [`forli_2025`](../datasets/forli_2025.md) holds 384
 channels, one 53 MB in memory and all of them 405 GB, and
 [`huszar_2022`](../datasets/huszar_2022.md)'s LFP sits in raw files of up to
-184 GB, which `stream=True` reads by byte range. Five datasets have an LFP:
+184 GB, which `stream=True` reads by byte range. Nine datasets have an LFP:
 `forli_2025`, `igata_2021` (every tetrode of the session, read from its own
 files), `bhattarai_2020` (one channel), `carey_2019` (each channel from its own
-file) and `huszar_2022` (12 sessions).
+file), `huszar_2022` (12 sessions), `olafsdottir_2016` (the two or three
+wires the recording saved at 4.8 kHz, each trial's file joined on the day's
+clock), `tirole_2022` (the authors' four chosen channels, 1.2 to 1.7 GB per
+session) and `diba_2007` (the session archive's `.eeg`, fetched on request).
+[`shin_2019`](../datasets/shin_2019.md) holds the LFP of every tetrode inside
+its 28 to 47 GB files, which are never downloaded:
+`rec.lfp.fetch(channels, stream=True)` reads 14 to 24 GB however few channels
+you ask for, so ask for all you need in one call.
+
+`olafsdottir_2016` also keeps every spike that crossed the detection threshold,
+sorted or not. `rec.marks` holds, per tetrode, each spike's time, its largest
+sample on each wire in microvolts and the authors' cluster (-1 where the trial
+was not sorted): `rec.marks.select("T10", epochs=rec.epochs["rest"])` gives the
+times and amplitudes a clusterless decoder takes, and
+`rec.marks.waveforms("T10")` reads the full waveforms from the cached files.
 
 ## Move to pynapple or NWB
 

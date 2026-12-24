@@ -82,7 +82,7 @@ def _joint(track_a, track_b, rows_a, rows_b):
     times = np.arange(len(rows_a)) * DT
     return JointDecodingResult(
         template_names=("a", "b"),
-        template_probability=np.full((len(rows_a), 2), 0.5),
+        log_template_probability=np.log(np.full((len(rows_a), 2), 0.5)),
         conditional={
             "a": DecodingResult(
                 posterior=np.eye(track_a.n_bins)[rows_a], env=track_a, times=times
@@ -992,7 +992,9 @@ def _p_table(p_values, criteria=None, errors=None, method=KF):
         {
             "event": np.arange(n),
             "method": method.name,
-            "is_replay": criteria & ~errors & (p_values < method.alpha),
+            "is_replay": criteria
+            & ~errors
+            & method._passes_alpha(p_values, method.alpha),
             "p_value": p_values,
             "error": np.where(errors, "fewer than two time bins to score", ""),
         }
@@ -1046,16 +1048,26 @@ class TestMatchedAlpha:
         assert row["rate"] == 0.0
 
     def test_warns_at_the_smallest_p_value_the_shuffles_give(self):
+        plus_one = dataclasses.replace(KF, p_count="(k+1)/(n+1)")
         floor = 1 / (KF.n_shuffles + 1)
-        table = _p_table([floor] * 3 + [0.5] * 17)
+        table = _p_table([floor] * 3 + [0.5] * 17, method=plus_one)
         with pytest.warns(UserWarning, match="more shuffles"):
-            row = matched_alpha(table, replay_methods=[KF]).iloc[0]
+            row = matched_alpha(table, replay_methods=[plus_one]).iloc[0]
         assert row["alpha"] == floor
         assert row["rate"] == 0.0
 
+    def test_k_over_n_has_no_alpha_when_too_many_null_events_have_p_zero(self):
+        """KARLSSON_FRANK_2009 counts k / n, so an event no shuffle beats has p = 0."""
+        table = _p_table([0.0] * 3 + [0.5] * 17)
+        with pytest.warns(UserWarning, match="p_count='k/n'"):
+            row = matched_alpha(table, replay_methods=[KF]).iloc[0]
+        assert np.isnan(row["alpha"])
+
     def test_warns_at_the_two_sided_floor(self):
         """A two-sided shuffle p-value is at least 2 / (n_shuffles + 1)."""
-        diba = DIBA_BUZSAKI_2007
+        diba = dataclasses.replace(
+            DIBA_BUZSAKI_2007, p_count="(k+1)/(n+1)", p_comparison="<"
+        )
         floor = 2 / (diba.n_shuffles + 1)
         table = _p_table([floor] * 3 + [0.5] * 17, method=diba)
         with pytest.warns(UserWarning, match="more shuffles"):
@@ -1126,11 +1138,6 @@ class TestMatchedAlpha:
         diba = _p_table([0.01, 0.5], method=DIBA_BUZSAKI_2007)
         with pytest.warns(UserWarning, match="more null events"):
             matched_alpha(diba, replay_methods=[DIBA_BUZSAKI_2007])
-        with pytest.raises(ValueError, match="several templates"):
-            matched_alpha(
-                diba.assign(template=["inbound", "outbound"]),
-                replay_methods=[DIBA_BUZSAKI_2007],
-            )
 
 
 class TestApplyAlpha:
@@ -1245,6 +1252,45 @@ def test_apply_alpha_matches_running_the_method_at_that_alpha(track, sweeps_and_
     # Each method's verdicts change at its new alpha, so the check bites.
     changed = applied["is_replay"].to_numpy() != table["is_replay"].to_numpy()
     assert set(table.loc[changed, "method"]) == set(alphas)
+
+
+def test_apply_alpha_matches_a_rerun_with_two_templates(track, sweeps_and_nulls):
+    """Diba & Buzsáki's template choice does not depend on alpha.
+
+    Each event goes to the template with more active cells, then larger
+    ``|rho|``, significant or not, so rethresholding the table equals running
+    the method at the new alpha on both templates. The sweeps follow
+    ``partial``'s order, which keeps half the cells; ``shuffled`` keeps them
+    all in a shuffled order. A choice among the significant templates first
+    would take ``partial`` at 0.1 and ``shuffled`` at 0.001, where nothing
+    is significant.
+    """
+    rates, (trains, intervals), _ = sweeps_and_nulls
+    partial = rates.copy()
+    partial[len(rates) // 2 :] = 1.0  # below 5 Hz: not template cells
+    shuffled = rates[np.random.default_rng(3).permutation(len(rates))]
+    templates = {"partial": partial, "shuffled": shuffled}
+    method = dataclasses.replace(DIBA_BUZSAKI_2007, n_shuffles=200)
+
+    def run(alpha):
+        events, counts = decode_intervals(track, trains, intervals, rates, dt=DT)
+        return compare_replay_methods(
+            track,
+            events,
+            replay_methods=[dataclasses.replace(method, alpha=alpha)],
+            spike_counts=counts,
+            spike_times=trains,
+            encoding_models=templates,
+            dt=DT,
+            rng=0,
+        )
+
+    table, rerun = run(method.alpha), run(0.001)
+    assert table["template"].notna().all()
+    applied = apply_alpha(table, alpha={method.name: 0.001}, replay_methods=[method])
+    np.testing.assert_array_equal(applied["template"], rerun["template"])
+    np.testing.assert_array_equal(applied["is_replay"], rerun["is_replay"])
+    np.testing.assert_array_equal(applied["p_value"], rerun["p_value"])
 
 
 def _two_segment_method(choose):

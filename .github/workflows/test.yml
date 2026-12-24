@@ -149,7 +149,7 @@ jobs:
       # tests run only locally.
       - name: Run slow tests
         run: |
-          uv run pytest -m "slow and not napari and not gui and not wallclock" -n 4
+          uv run pytest -m "slow and not napari and not gui and not wallclock and not realdata" -n 4
         env:
           MPLBACKEND: Agg
 

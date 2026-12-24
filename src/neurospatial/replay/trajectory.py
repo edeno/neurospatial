@@ -68,7 +68,7 @@ import contextlib
 import operator
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -441,9 +441,7 @@ def _track_positions(
             "environment, with one column per bin."
         )
         raise ValueError(msg)
-    posterior = _probability_rows(
-        posterior, operation, sums="one_or_zero" if allow_zero_rows else "one"
-    )
+    posterior = _probability_rows(posterior, operation, allow_empty=allow_zero_rows)
     # A stable sort keeps bins that are already in track order in place, so
     # sampling below draws the same bins as it would in bin numbering.
     order = np.argsort(starts, kind="stable")
@@ -1608,8 +1606,9 @@ def detect_trajectory_radon(
     min_speed: float = 0.0,
     wrap: bool = False,
     line_ends: Literal["any", "on_track"] = "any",
-    off_track: Literal["band_median", "bin_median"] = "band_median",
-    zero_rows: Literal["refuse", "line_median"] = "refuse",
+    off_track: Literal["band_median", "bin_median", "zero"] = "band_median",
+    min_on_track_fraction: float = 0.0,
+    zero_rows: Literal["refuse", "line_median", "zero"] = "refuse",
     n_lines: int | None = None,
     rng: np.random.Generator | int | None = 0,
 ) -> RadonDetectionResult:
@@ -1677,16 +1676,25 @@ def detect_trajectory_radon(
         extends beyond an end of the track holds the time bin's median
         posterior density over the bins (see Notes). Not available with
         ``wrap=True``: a loop has no ends.
-    off_track : {"band_median", "bin_median"}, default="band_median"
+    off_track : {"band_median", "bin_median", "zero"}, default="band_median"
         What a time bin where the trajectory lies beyond the ends of the
         track contributes. ``"band_median"`` (Davidson et al. 2009): the
         median, over positions on the track, of the posterior mass within
         ``band`` of the position. ``"bin_median"`` (Maboudi et al. 2018):
         the median, over the track's bins, of the time bin's posterior mass
-        in one bin, much smaller than a band's mass. Only with
-        ``line_ends="any"`` on an open track, where trajectories can leave
-        the track.
-    zero_rows : {"refuse", "line_median"}, default="refuse"
+        in one bin, much smaller than a band's mass. ``"zero"``
+        (Ólafsdóttir et al. 2016, whose code pads the posterior with zeros
+        beyond the track): nothing. Only with ``line_ends="any"`` on an open
+        track, where trajectories can leave the track.
+    min_on_track_fraction : float, default=0.0
+        Smallest share of the event's time bins, from 0 to 1, at which a
+        trajectory must lie on the track to be searched. Ólafsdóttir et al.
+        (2016) left out lines on the posterior for fewer than a third of its
+        time bins, "to avoid situations where a line just cuts through a
+        small section" and scores highly (their ``lineTraj_decode.m``). 0
+        searches every trajectory on the track at some time bin. Only with
+        ``line_ends="any"`` on an open track.
+    zero_rows : {"refuse", "line_median", "zero"}, default="refuse"
         Posterior rows that are all zero: time bins without spikes, as
         ``empty_time_bins="zero"`` of
         :func:`~neurospatial.replay.replay_significance` and
@@ -1695,10 +1703,14 @@ def detect_trajectory_radon(
         (Maboudi et al. 2018) scores each such row, for every trajectory,
         by the median of that trajectory's band mass over its time bins
         with spikes on the track (0 when it has none); the score is still
-        the mean over all ``n_time_bins``. On a loop (``wrap=True``) such a
-        row holds no mass in any lap its band covers. A posterior with no
-        mass in any time bin is refused. Dropping the time bins without
-        spikes, with their times, instead leaves them out of the mean.
+        the mean over all ``n_time_bins``. ``"zero"`` scores each such row
+        0, its mass (Ólafsdóttir et al. 2016); the score is the mean over
+        all ``n_time_bins``, so it ranks trajectories as dropping those
+        rows would, while they still count for ``min_on_track_fraction``. On a loop
+        (``wrap=True``) such a row holds no mass in any lap its band
+        covers. A posterior with no mass in any time bin is refused.
+        Dropping the time bins without spikes, with their times, instead
+        leaves them out of the mean.
     n_lines : int or None, default=None
         None searches the dense grid of speeds and start positions (see
         Notes). An int searches that many lines drawn at random over every
@@ -1733,12 +1745,15 @@ def detect_trajectory_radon(
         loop (or has ``edge_spacing``), with ``line_ends="on_track"``, or
         with a ``band`` of half the loop or more; if ``off_track`` or
         ``zero_rows`` is not one of its choices, if no time bin has mass
-        with ``zero_rows="line_median"``, or
-        ``off_track="bin_median"`` is given where no trajectory leaves the
-        track (``wrap=True`` or ``line_ends="on_track"``); if ``n_lines`` is
+        with ``zero_rows`` other than ``"refuse"``, if ``min_on_track_fraction`` is
+        not between 0 and 1, or if ``off_track`` other than
+        ``"band_median"`` or ``min_on_track_fraction`` above 0 is given where no
+        trajectory leaves the track (``wrap=True`` or
+        ``line_ends="on_track"``); if ``n_lines`` is
         not a positive integer or ``rng`` an int below 0,
         or if no random line is both within the speed range and on the
-        track; if no speed of the dense grid reaches ``min_speed``.
+        track; if no speed of the dense grid reaches ``min_speed``, or no
+        line that fast is on the track for ``min_on_track_fraction`` of the time bins.
 
     See Also
     --------
@@ -1788,7 +1803,8 @@ def detect_trajectory_radon(
     start spacing, at most ``band / 5``.
 
     With ``min_speed``, trajectories slower than it are left out of the
-    search and have no score in the sinogram (NaN).
+    search and have no score in the sinogram (NaN), as are, with
+    ``min_on_track_fraction``, those on the track for too few time bins.
 
     **Random lines** (``n_lines``). Maboudi et al. (2018) "sampled randomly
     following the approach in (Kloosterman, 2012)" 35,000 lines; their code
@@ -1848,6 +1864,18 @@ def detect_trajectory_radon(
     trajectory as the code does, multiplied by ``n_time_bins`` over the
     number of time bins with spikes, so it ranks trajectories, and their
     column-cycle shuffles, as the code does.
+
+    **The line search of Ólafsdóttir et al. (2016).** Their Supplementary
+    Software (``decode_calcPosterior.m``, ``lineTraj_decode.m``) sets the
+    posterior of time bins without spikes to 0, pads the posterior with
+    zeros beyond the track, leaves out lines whose centre is on the track
+    for fewer than a third of the time bins, and divides the best band mass
+    by the summed probability, the number of time bins with spikes.
+    ``off_track="zero"``, ``min_on_track_fraction=1/3`` and ``zero_rows="zero"``
+    follow it; the score is the code's times the share of time bins with
+    spikes, the same for an event and its shuffles. The code rounds line
+    positions to bins and steps speeds by 0.5 m/s; positions here are exact
+    and the search dense.
 
     References
     ----------
@@ -1920,6 +1948,7 @@ def detect_trajectory_radon(
         wrap=wrap,
         line_ends=line_ends,
         off_track=off_track,
+        min_on_track_fraction=min_on_track_fraction,
         zero_rows=zero_rows,
         n_lines=n_lines,
         rng=rng,
@@ -1929,8 +1958,8 @@ def detect_trajectory_radon(
 
 
 _LINE_ENDS = ("any", "on_track")
-_OFF_TRACK = ("band_median", "bin_median")
-_ZERO_ROWS = ("refuse", "line_median")
+_OFF_TRACK = ("band_median", "bin_median", "zero")
+_ZERO_ROWS = ("refuse", "line_median", "zero")
 # Inside _reusing_replay_lines(): the key and lines of the latest search.
 _REUSED_LINES: ContextVar[list[Any] | None] = ContextVar("_REUSED_LINES", default=None)
 
@@ -1999,17 +2028,52 @@ def _require_closed_loop(env: Environment, operation: str) -> None:
     )
 
 
+class _LineOptions(NamedTuple):
+    """The checked options of one line search, which with its geometry identify it.
+
+    Attributes
+    ----------
+    band : float
+        Half-width of the band around a trajectory, in environment units.
+    max_speed : float
+        Largest speed searched, in environment units per second; ``np.inf``
+        with ``line_ends="on_track"`` for no bound beyond the track's.
+    min_speed : float
+        Smallest speed searched, in environment units per second.
+    wrap : bool
+        Whether the track is a closed loop.
+    line_ends, off_track, min_on_track_fraction, zero_rows
+        As for :func:`detect_trajectory_radon`.
+    n_lines : int or None
+        None for the dense grid; else the number of random lines.
+    line_stream : tuple
+        Identity of the random lines' stream, from :func:`_line_stream`.
+    """
+
+    band: float
+    max_speed: float
+    min_speed: float
+    wrap: bool
+    line_ends: str
+    off_track: str
+    min_on_track_fraction: float
+    zero_rows: str
+    n_lines: int | None
+    line_stream: tuple[Any, tuple[int, ...]]
+
+
 def _prepare_replay_lines(
     env: Environment,
     posterior: NDArray[np.float64],
     times: NDArray[np.float64],
     *,
-    band: float | None,
-    max_speed: float | None,
+    band: float | None = None,
+    max_speed: float | None = None,
     min_speed: float = 0.0,
     wrap: bool = False,
     line_ends: str = "any",
     off_track: str = "band_median",
+    min_on_track_fraction: float = 0.0,
     zero_rows: str = "refuse",
     n_lines: int | None = None,
     rng: np.random.Generator | int | None = 0,
@@ -2027,10 +2091,19 @@ def _prepare_replay_lines(
     from neurospatial._units import default_length
     from neurospatial.environment import _require_track_extents
 
-    _check_line_options(wrap, line_ends, off_track, zero_rows, n_lines, rng, operation)
+    _check_line_options(
+        wrap,
+        line_ends,
+        off_track,
+        min_on_track_fraction,
+        zero_rows,
+        n_lines,
+        rng,
+        operation,
+    )
     # Validates the environment and the posterior rows.
     _, starts, stops = _track_positions(
-        env, posterior, operation, allow_zero_rows=zero_rows == "line_median"
+        env, posterior, operation, allow_zero_rows=zero_rows != "refuse"
     )
     if wrap:
         _require_closed_loop(env, operation)
@@ -2039,9 +2112,9 @@ def _prepare_replay_lines(
         raise ValueError(
             _format_error(
                 f"{operation} got a posterior with no mass in any time bin.",
-                why="zero_rows='line_median' scores a time bin without spikes "
-                "by the line's other time bins, and here there are none, so "
-                "no line has a score",
+                why=f"zero_rows={zero_rows!r} scores a time bin without spikes "
+                "as a time bin with no position, and here every time bin is "
+                "one, so no line has a score",
                 fix="leave out events without spikes, or score them as not replay",
             )
         )
@@ -2080,34 +2153,26 @@ def _prepare_replay_lines(
             )
         )
     elapsed = times - times[0]
-    line_stream = _line_stream(rng)
-    reused = _REUSED_LINES.get()
-    key = None
-    if reused is not None:
-        arrays = (starts, stops, order, elapsed)
-        key = (
-            *(np.asarray(values).tobytes() for values in arrays),
-            *(band, speed_bound, min_speed, wrap, line_ends, off_track),
-            *(zero_rows, n_lines, line_stream),
-        )
-        if reused and reused[0] == key:
-            return reused[1], posterior
-    lines = _ReplayLines(
-        starts,
-        stops,
-        order,
-        elapsed,
-        float(band),
-        speed_bound,
-        operation,
+    options = _LineOptions(
+        band=float(band),
+        max_speed=speed_bound,
         min_speed=float(min_speed),
         wrap=bool(wrap),
         line_ends=line_ends,
         off_track=off_track,
+        min_on_track_fraction=float(min_on_track_fraction),
         zero_rows=zero_rows,
         n_lines=None if n_lines is None else int(n_lines),
-        line_stream=line_stream,
+        line_stream=_line_stream(rng),
     )
+    reused = _REUSED_LINES.get()
+    key = None
+    if reused is not None:
+        arrays = (starts, stops, order, elapsed)
+        key = (*(np.asarray(values).tobytes() for values in arrays), options)
+        if reused and reused[0] == key:
+            return reused[1], posterior
+    lines = _ReplayLines(starts, stops, order, elapsed, options, operation)
     if reused is not None:
         reused[:] = [key, lines]
     return lines, posterior
@@ -2136,6 +2201,7 @@ def _check_line_options(
     wrap: bool,
     line_ends: str,
     off_track: str,
+    min_on_track_fraction: float,
     zero_rows: str,
     n_lines: int | None,
     rng: np.random.Generator | int | None,
@@ -2143,6 +2209,7 @@ def _check_line_options(
 ) -> None:
     """Refuse line-search options that are invalid or contradict each other."""
     from neurospatial._validation import (
+        is_finite_real,
         validate_bool,
         validate_choice,
         validate_integer_at_least,
@@ -2158,17 +2225,36 @@ def _check_line_options(
     ):
         if count is not None:
             validate_integer_at_least(count, smallest, name=name, owner=operation)
-    if off_track == "bin_median" and (wrap or line_ends == "on_track"):
-        setting = "wrap=True" if wrap else "line_ends='on_track'"
+    if not (
+        is_finite_real(min_on_track_fraction, positive=False)
+        and min_on_track_fraction <= 1
+    ):
         raise ValueError(
             _format_error(
-                f"{operation} got off_track='bin_median' with {setting}.",
-                why=f"with {setting} every searched trajectory stays on the "
-                "track, so off_track would change nothing",
-                fix="leave off_track at its default, or search trajectories "
-                "that may leave the track with line_ends='any' and wrap=False",
+                f"{operation} needs min_on_track_fraction between 0 and 1, got "
+                f"{min_on_track_fraction!r}.",
+                why="it is the share of the event's time bins at which a "
+                "trajectory must lie on the track",
+                fix="pass a share, e.g. min_on_track_fraction=1/3 for a third of the "
+                "time bins, or 0 to search every trajectory",
             )
         )
+    for name, value, default in (
+        ("off_track", off_track, "band_median"),
+        ("min_on_track_fraction", min_on_track_fraction, 0.0),
+    ):
+        if value != default and (wrap or line_ends == "on_track"):
+            setting = "wrap=True" if wrap else "line_ends='on_track'"
+            raise ValueError(
+                _format_error(
+                    f"{operation} got {name}={value!r} with {setting}.",
+                    why=f"with {setting} every searched trajectory stays on "
+                    f"the track, so {name} would change nothing",
+                    fix=f"leave {name} at its default, or search trajectories "
+                    "that may leave the track with line_ends='any' and "
+                    "wrap=False",
+                )
+            )
     if wrap and line_ends == "on_track":
         raise ValueError(
             _format_error(
@@ -2279,7 +2365,9 @@ class _ReplayLines:
     and last time bins are scored, band beyond an end of the track holds the
     time bin's median posterior density, and each time bin's band mass is
     capped at 1. With ``off_track="bin_median"`` a time bin off the track
-    holds its median mass per bin instead. With ``zero_rows="line_median"``
+    holds its median mass per bin instead, with ``off_track="zero"``
+    nothing. With ``min_on_track_fraction`` a trajectory on the track for a smaller
+    share of the time bins is not searched. With ``zero_rows="line_median"``
     each all-zero row of an event adds, for each trajectory, the median of
     its band mass over the time bins with mass on the track, divided by the
     number of time bins (see :meth:`_add_line_medians`).
@@ -2292,28 +2380,10 @@ class _ReplayLines:
         Bin numbers in track order.
     elapsed : NDArray[np.float64], shape (n_time_bins,)
         Time of each time bin since the first, in seconds.
-    band : float
-        Half-width of the band around a trajectory, in environment units.
-    max_speed : float
-        Largest speed searched, in environment units per second; ``np.inf``
-        with ``line_ends="on_track"`` for no bound beyond the track's.
+    options : _LineOptions
+        The search's checked options.
     operation : str
         The calling function, for the refusal message.
-    min_speed : float, default=0.0
-        Smallest speed searched, in environment units per second.
-    wrap : bool, default=False
-        Whether the track is a closed loop.
-    line_ends : {"any", "on_track"}, default="any"
-        Which trajectories are searched (see :func:`detect_trajectory_radon`).
-    off_track : {"band_median", "bin_median"}, default="band_median"
-        What a time bin off the track holds (see
-        :func:`detect_trajectory_radon`).
-    zero_rows : {"refuse", "line_median"}, default="refuse"
-        How all-zero rows are scored (see :func:`detect_trajectory_radon`).
-    n_lines : int or None, default=None
-        None for the dense grid; else the number of random lines.
-    line_stream : tuple
-        Identity of the random lines' stream, from :func:`_line_stream`.
     """
 
     # Memory budgets, in array elements of 8 bytes: the nonzeros of one
@@ -2335,28 +2405,25 @@ class _ReplayLines:
         stops: NDArray[np.float64],
         order: NDArray[np.intp],
         elapsed: NDArray[np.float64],
-        band: float,
-        max_speed: float,
+        options: _LineOptions,
         operation: str,
-        *,
-        min_speed: float = 0.0,
-        wrap: bool = False,
-        line_ends: str = "any",
-        off_track: str = "band_median",
-        zero_rows: str = "refuse",
-        n_lines: int | None = None,
-        line_stream: tuple[Any, tuple[int, ...]] = (0, ()),
     ) -> None:
+        band, n_lines, line_stream = options.band, options.n_lines, options.line_stream
         self.order = order
-        self.min_speed = min_speed
-        self.max_speed = max_speed
         self.elapsed = elapsed
         self.band = band
-        self.wrap = wrap
-        self.line_ends = line_ends
-        self.off_track = off_track
-        self.zero_rows = zero_rows
+        self.max_speed = options.max_speed
+        self.min_speed = options.min_speed
+        self.wrap = options.wrap
+        self.line_ends = options.line_ends
+        self.off_track = options.off_track
+        self.min_on_track_fraction = options.min_on_track_fraction
+        self.zero_rows = options.zero_rows
         self.random = n_lines is not None
+        # Whether a time bin where a trajectory is off the track holds mass.
+        self.off_track_holds_mass = (
+            not self.wrap and self.line_ends == "any" and self.off_track != "zero"
+        )
         self.track_start, self.track_end = float(starts[0]), float(stops[-1])
         self.length = self.track_end - self.track_start
         n_on_track = int(np.ceil(self.length * _LINES_PER_BAND / band - 1e-9))
@@ -2384,14 +2451,12 @@ class _ReplayLines:
             if n_lines is None
             else self._random_lines(n_lines, line_stream)
         )
-        if self.random:
-            self._require_a_searched_line(operation, line_stream)
-        elif not np.any(np.abs(self.speeds) >= min_speed - 1e-9):
+        if not self.random and not np.any(np.abs(self.speeds) >= self.min_speed - 1e-9):
             raise ValueError(
                 _format_error(
                     f"{operation} searches speeds up to "
                     f"{float(np.abs(self.speeds).max()):g} units/s, all below "
-                    f"min_speed {min_speed:g}.",
+                    f"min_speed {self.min_speed:g}.",
                     why="speeds are spaced so that neighboring trajectories end "
                     "band / 5 apart, so a short event has few, widely spaced "
                     "speeds; with line_ends='on_track' they reach the track's "
@@ -2399,8 +2464,36 @@ class _ReplayLines:
                     fix="lower min_speed, raise max_speed or widen band",
                 )
             )
+        if self.random:
+            self._require_a_random_line(operation, line_stream)
+        elif self.min_on_track_fraction > 0:
+            self._require_a_grid_line(operation)
 
-    def _require_a_searched_line(
+    def _require_a_grid_line(self, operation: str) -> None:
+        """Refuse a grid of which no line is on the track for long enough."""
+        magnitudes = np.abs(self.speeds)
+        # Slow lines stay on the track longest, so the first speed usually passes.
+        for speed in self.speeds[np.argsort(magnitudes, kind="stable")]:
+            *_, in_speed_range, placed = self._search_mask(
+                np.full(self.start_positions.shape, speed), self.start_positions
+            )
+            if np.any(in_speed_range & placed):
+                return
+        slowest = float(magnitudes[magnitudes >= self.min_speed - 1e-9].min())
+        raise ValueError(
+            _format_error(
+                f"{operation} has no line to score: every line of at least "
+                f"min_speed {self.min_speed:g} units/s is on the track for a "
+                f"smaller share of the {self.elapsed.size} time bins than "
+                f"min_on_track_fraction {self.min_on_track_fraction:g}.",
+                why=f"the slowest of them, {slowest:g} units/s, travels "
+                f"{slowest * float(self.elapsed[-1]):g} units during the event, "
+                f"on a track {self.length:g} units long",
+                fix="lower min_speed or min_on_track_fraction",
+            )
+        )
+
+    def _require_a_random_line(
         self, operation: str, line_stream: tuple[Any, tuple[int, ...]]
     ) -> None:
         """Refuse random lines of which none is searched."""
@@ -2418,6 +2511,9 @@ class _ReplayLines:
         where = (
             "at the first and last time bins"
             if self.line_ends == "on_track"
+            else f"for at least min_on_track_fraction {self.min_on_track_fraction:g} "
+            "of the time bins"
+            if self.min_on_track_fraction > 0
             else "at some time bin"
         )
         raise ValueError(
@@ -2431,8 +2527,13 @@ class _ReplayLines:
                 "event's image of time bins by position bins, so few lines, "
                 "or a narrow speed range, can leave none to score",
                 fix="draw more lines (Maboudi et al. 2018 drew n_lines=35000), "
-                "widen the range between min_speed and max_speed, or search "
-                "the dense grid with n_lines=None",
+                "widen the range between min_speed and max_speed, "
+                + (
+                    "lower min_on_track_fraction, "
+                    if self.min_on_track_fraction > 0
+                    else ""
+                )
+                + "or search the dense grid with n_lines=None",
             )
         )
 
@@ -2585,7 +2686,8 @@ class _ReplayLines:
             Per event: the posterior mass before each of ``self.knots`` at
             each time bin; the off-track mass summed over the time bins before
             each time bin (``n_time_bins + 1`` prefix sums, zero unless lines
-            may leave the track); and each time bin's median posterior density
+            may leave the track and hold mass there); and each time bin's
+            median posterior density
             (zero unless ``line_ends="on_track"``). The mass before the last
             knot of a time bin is its row's total.
         """
@@ -2598,7 +2700,7 @@ class _ReplayLines:
         n_cumulative = n_time * len(self.knots)
         values = np.zeros((n_cumulative + 2 * n_time + 1, n_events))
         values[:n_cumulative] = cumulative.reshape(n_events, -1).T
-        if not self.wrap and self.line_ends == "any":
+        if self.off_track_holds_mass:
             off_track = (
                 np.median(mass, axis=-1)
                 if self.off_track == "bin_median"
@@ -2996,7 +3098,8 @@ class _ReplayLines:
             lines, at most ``max_speed``).
         placed : NDArray[np.bool_], shape (n,)
             Whether it lies on the track where the search needs it: at some
-            time bin, or at the first and last with ``line_ends="on_track"``.
+            time bin, or at the first and last with ``line_ends="on_track"``;
+            with ``min_on_track_fraction``, at that share of the time bins or more.
         """
         position = start_positions[:, None] + speeds[:, None] * self.elapsed[None, :]
         in_speed_range = np.abs(speeds) >= self.min_speed - 1e-9
@@ -3014,6 +3117,10 @@ class _ReplayLines:
                 if self.line_ends == "on_track"
                 else on_track.any(axis=1)
             )
+            if self.min_on_track_fraction > 0:
+                placed &= on_track.sum(axis=1) >= (
+                    self.min_on_track_fraction * self.elapsed.size - 1e-9
+                )
         return position, on_track, in_speed_range, placed
 
     def _block(self, candidates: NDArray[np.intp]) -> _LineBlock:
@@ -3044,7 +3151,7 @@ class _ReplayLines:
             row_parts.append(row)
             column_parts.append(time * len(self.knots) + len(self.knots) - 1)
             weight_parts.append(laps / n_time)
-        if not self.wrap and self.line_ends == "any":
+        if self.off_track_holds_mass:
             # Off-track time bins are those before the first and after the
             # last on the track (a trajectory is monotonic, so its time bins
             # on the track are a run): prefix sums of the off-track mass at
