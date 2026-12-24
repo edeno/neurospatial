@@ -112,7 +112,8 @@ here should be run again.
   its bounding box.
 - Done, saving, calibrating and changing the bin size finish a polygon still being
   drawn. The point under the cursor is no longer exported, and a polygon with
-  fewer than three clicked points is dropped.
+  fewer than three clicked points, or one stray click, is dropped instead of
+  blocking Done and saving.
 - A decimal bin size can be typed, and a refused bin size no longer stays in the
   box.
 - The E, R and Ctrl/Cmd+S keys work with the Annotations layer active. The key for
@@ -122,7 +123,8 @@ here should be run again.
 - `annotate_video` and `annotate_project` take `wall_fit="snap"` or `"split"`.
 - The default alpha-shape radius follows the positions, so inferred boundaries no
   longer depend on the units; `BoundaryConfig.alpha` defaults to `None`. Warnings
-  advise a smaller alpha to join pieces.
+  advise a smaller alpha to join pieces. A trajectory in several pieces gives a
+  warning with the share of samples outside the returned boundary.
 - Annotation project files are version 2. Version 1 files are refused.
 - `annotate_track_graph`: choosing a mode in the panel changes what a click does,
   and "Set as Start", "Apply Label" and "Delete Node" act on the node selected on
