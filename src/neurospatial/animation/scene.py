@@ -404,13 +404,16 @@ def _decoded_time_bins(
     """The ``[start, stop)`` time each row of a decoding result covers.
 
     A row's time is its bin's center, so bins that follow on meet halfway
-    between their centers, whether they tile the time or overlap. A bin at the
-    edge of a decoded window reaches half a bin width from its center
-    (``result.dt``), or to the edge of ``result.time_support`` when the width
-    is unknown. With neither, rows follow on unless a gap longer than
-    ``max_gap``, a break or a pause between spike windows lies between them,
-    a row at the edge reaches as far out as it does inward, and a row alone is
-    known at its own time only.
+    between their centers, whether they tile the time or overlap. With a known
+    bin width, ``result.dt``, a bin that starts or ends a run reaches half a
+    width from its center.
+
+    Without one, rows of a decoded window (``result.time_support``, or else a
+    spike window) follow on unless a gap longer than ``max_gap`` or a break
+    lies between them. A row that starts or ends a run reaches as far out as
+    it does inward. A row alone in a ``time_support`` window no longer than
+    ``max_gap`` fills it; any other row alone is known at its own time only.
+    No bin leaves its window.
 
     Returns
     -------
@@ -424,19 +427,12 @@ def _decoded_time_bins(
         linked = window[1:] == window[:-1]
         first, last = support[window].T
     else:
-        linked = interval_valid_mask(
-            times,
-            max_gap=max_gap,
-            epochs=recorded_windows(result.spike_window, name="spike_window"),
-            break_before=break_before,
-        )
+        linked = np.ones(len(steps), dtype=bool)
         first, last = np.full((2, len(times)), [[-np.inf], [np.inf]])
     if dt is not None:
         # As the decoders do, count bins up to half a width apart as touching.
-        linked = linked & (steps <= 1.5 * dt * (1 + 1e-9))
+        linked &= steps <= 1.5 * dt * (1 + 1e-9)
         before = after = np.full(len(times), dt / 2)
-    elif support is not None:
-        before = after = np.full(len(times), np.inf)
     else:
         inward = np.where(linked, steps / 2, 0.0)
         before, after = np.r_[inward, 0.0], np.r_[0.0, inward]
@@ -459,8 +455,20 @@ class Animation:
     def __init__(
         self,
         env: Any,
+        spikes = result.spike_window if support is None else None
+        linked &= interval_valid_mask(
+            times,
+            max_gap=max_gap,
+            epochs=recorded_windows(spikes, name="spike_window"),
+            break_before=break_before,
+        )
         fields: Any,
         *,
+        if support is not None:
+            alone = np.bincount(window, minlength=len(support))[window] == 1
+            if max_gap is not None:
+                alone &= last - first <= max_gap
+            before[alone] = after[alone] = np.inf
         frame_times: Any = None,
         overlays: Any = None,
         title: str | None = None,
@@ -618,9 +626,10 @@ class Animation:
         windows ``result.spike_window`` bound it instead. It always
         intersects ``epochs`` supplied here, so neither wider epochs nor
         ``max_gap=None`` can fill time that was not decoded. ``max_gap`` and
-        ``break_before`` matter only for a result without ``time_support``,
-        whose bins are inferred from the spacing of its times; a bin with no
-        neighbor is then shown at its center only.
+        ``break_before`` matter only for a result without ``dt``, whose bins
+        are inferred from the spacing of its times: a bin with no neighbor
+        within ``max_gap`` is then shown at its center only, unless it alone
+        fills a decoded window.
         """
         if result.times is None:
             msg = "Decoding result has no times. Decode with times to preserve its physical clock."
@@ -664,10 +673,10 @@ class Animation:
         )
         if (bins[:, 0] == bins[:, 1]).all():
             warnings.warn(
-                "The decoding result has neither dt nor time_support and no two "
-                "of its times follow on, so the width of its time bins is unknown "
-                "and the animation shows exact samples only. Decode with "
-                "decode_session, or pass time_support= to the DecodingResult.",
+                "The decoding result has no dt and no two of its times follow on "
+                "within max_gap, so the width of its time bins is unknown and the "
+                "animation shows exact samples only. Decode with decode_session, "
+                "or pass dt= to the DecodingResult.",
                 UserWarning,
                 stacklevel=_external_stacklevel(),
             )

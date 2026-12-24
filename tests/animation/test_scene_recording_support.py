@@ -231,6 +231,48 @@ class TestDecodedRowsCoverTheirTimeBins:
             # Row 0 has no neighbor to give its width.
             assert self.shown(scene, [0.05, 0.09, 0.11]).tolist() == [0, -1, 1]
 
+    def test_windows_without_a_width_are_not_filled_across_a_pause(self, env):
+        """Two runs of rows in one decoded window, and lone rows in others."""
+        times = np.array([0.05, 0.15, 0.25, 60.05, 60.15, 61.1, 70.5])
+        support = [[0.0, 60.2], [61.0, 61.2], [70.0, 75.0]]
+        result = DecodingResult(
+            np.full((7, env.n_bins), 1 / env.n_bins), env, times, time_support=support
+        )
+        query = [0.06, 0.29, 0.31, 30.0, 59.99, 60.01, 60.19, 61.05, 61.19]
+        query += [70.4, 70.5]
+        with Animation.from_decoding(result) as scene:
+            assert self.shown(scene, query).tolist() == [
+                0,
+                2,
+                -1,
+                -1,
+                -1,
+                3,
+                4,
+                5,
+                5,
+                -1,
+                6,
+            ]
+        # Every row until the next, and a lone one over its whole window.
+        with Animation.from_decoding(result, max_gap=None) as scene:
+            assert self.shown(scene, query).tolist() == [
+                0,
+                2,
+                2,
+                2,
+                3,
+                3,
+                4,
+                5,
+                5,
+                6,
+                6,
+            ]
+        breaks = np.arange(7) == 1
+        with Animation.from_decoding(result, break_before=breaks) as scene:
+            assert self.shown(scene, [0.05, 0.09, 0.11]).tolist() == [0, -1, 1]
+
     def test_the_track_panel_draws_the_same_bins(self, continuous_recording):
         times = np.r_[10.1 + 0.2 * np.arange(5), 12.1]
         result = DecodingResult(
