@@ -63,6 +63,9 @@ When the napari viewer opens:
    - Click points to define vertices
    - Press `Enter` to complete the polygon
    - This defines the spatial extent of your environment
+   - For a round arena, choose napari's **ellipse** tool instead. A boundary,
+     hole or region drawn as an ellipse is exported as a 128-sided polygon on
+     that ellipse
 
 2. **Press `M` to cycle to hole mode** (red polygon):
    - Draw any obstacles or excluded areas inside the boundary

@@ -8,6 +8,7 @@ import numpy as np
 import shapely.geometry as shp
 from shapely import Polygon
 
+from neurospatial.annotation._draft import PolygonDraft, shape_outline
 from neurospatial.annotation._types import MultipleBoundaryStrategy, RegionType
 
 if TYPE_CHECKING:
@@ -15,7 +16,6 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from neurospatial.annotation._draft import PolygonDraft
     from neurospatial.environment import Environment
     from neurospatial.landmarks import Landmark, Landmarks
     from neurospatial.ops.transforms import VideoCalibration
@@ -137,13 +137,14 @@ def shapes_to_regions(
     names: list[str],
     region_types: list[RegionType],
     *,
+    shape_types: list[str] | None = None,
     calibration: VideoCalibration | None = None,
     simplify_tolerance: float | None = None,
     multiple_boundaries: MultipleBoundaryStrategy = "last",
     validate: bool = True,
     min_area: float = 1e-6,
 ) -> tuple[Regions, Region | None, list[Region]]:
-    """Convert napari polygon shapes to Regions.
+    """Convert napari area shapes to Regions.
 
     Parameters
     ----------
@@ -154,6 +155,11 @@ def shapes_to_regions(
         Name for each shape.
     region_types : list of RegionType
         Type for each shape: "environment", "hole", or "region".
+    shape_types : list of str, optional
+        Napari shape type for each shape, such as "polygon" or "ellipse"; all
+        polygons when omitted. Give it whenever a shape may be an ellipse:
+        napari stores one as the corners of its bounding box, and it becomes
+        a 128-sided polygon on the ellipse.
     calibration : VideoCalibration, optional
         If provided, transforms pixel coordinates to world coordinates (cm)
         using ``calibration.transform_px_to_cm``.
@@ -202,11 +208,13 @@ def shapes_to_regions(
     used to create excluded areas within the environment.
 
     """
-    from neurospatial.annotation._draft import PolygonDraft
-
+    if shape_types is None:
+        shape_types = ["polygon"] * len(shapes_data)
     drafts = [
-        PolygonDraft(vertices, name, role, [], {})
-        for vertices, name, role in zip(shapes_data, names, region_types, strict=True)
+        PolygonDraft(shape_outline(vertices, shape_type), name, role, [], {})
+        for vertices, name, role, shape_type in zip(
+            shapes_data, names, region_types, shape_types, strict=True
+        )
     ]
     return _drafts_to_regions(
         drafts,
@@ -528,7 +536,7 @@ def _validate_drawn_shapes(
                 msg = "coordinates must be finite"
                 raise ValueError(msg)
             if shape_type in _AREA_SHAPES or role not in ("wall", "landmark"):
-                polygon = shp.Polygon(points)
+                polygon = shp.Polygon(shape_outline(points, shape_type))
                 if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
                     msg = "invalid polygon: draw an area with positive area and no crossing edges"
                     raise ValueError(msg)

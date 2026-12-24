@@ -23,7 +23,11 @@ from shapely.geometry import Polygon
 
 from neurospatial._validation import validate_finite_scalar
 from neurospatial.annotation._assist_widget import AnnotationAssistWidget
-from neurospatial.annotation._draft import add_polygons, annotation_roles
+from neurospatial.annotation._draft import (
+    add_polygons,
+    annotation_roles,
+    shape_outline,
+)
 from neurospatial.annotation._napari_widget import confirm_environment_replacement
 from neurospatial.annotation._polygon_outline import PolygonOutline
 from neurospatial.annotation._project_layer import capture_shapes, restore_shapes
@@ -85,6 +89,11 @@ def _same(left: _EditingState, right: _EditingState) -> bool:
         == (None if right.calibration is None else right.calibration.to_dict())
         and left.shapes == right.shapes
     )
+
+
+def _drawn_area(shape: AnnotationShape) -> float:
+    """Area in square pixels of a drawn area shape."""
+    return float(Polygon(shape_outline(shape.vertices, shape.shape_type)).area)
 
 
 class AnnotationProjectSession:
@@ -262,10 +271,10 @@ class AnnotationProjectSession:
         if not environments or self.bin_size is None:
             self.assist.set_grid_estimate(None)
             return
-        area = sum(Polygon(s.vertices).area for s in environments.values())
+        area = sum(_drawn_area(s) for s in environments.values())
         # Holes are environment interior rings or separately drawn hole shapes.
         area -= sum(
-            Polygon(s.vertices).area
+            _drawn_area(s)
             for s in shapes
             if len(s.vertices) >= 3
             and (s.parent_id in environments or (s.role == "hole" and not s.parent_id))

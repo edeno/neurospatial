@@ -103,7 +103,8 @@ def annotate_video(
     polygons to define an environment boundary and/or named regions, paths
     for named walls, and named landmarks: an ellipse marks a point (a reward
     port or a cue), a path a line (a monitor) and a polygon an area (an
-    object). Press M to cycle through these. After closing the viewer,
+    object). Press M to cycle through these. An ellipse drawn as a boundary,
+    hole or region becomes a 128-sided polygon on that ellipse. After closing the viewer,
     annotations are converted to Regions, walls and Landmarks, and optionally
     an Environment that holds all of them.
 
@@ -1050,9 +1051,6 @@ def _process_annotation_results(
         )
 
     from neurospatial.annotation._draft import polygon_drafts
-
-    drafts = polygon_drafts(shapes, shapes_data, names, roles)
-
     from neurospatial.annotation.converters import _validate_drawn_shapes
 
     _validate_drawn_shapes(shapes_data, names, roles, shape_types, calibration)
@@ -1061,7 +1059,7 @@ def _process_annotation_results(
     )
     # Convert the area shapes to regions
     regions, env_boundary, holes = _drafts_to_regions(
-        [draft for draft in drafts if draft.role not in ("wall", "landmark")],
+        polygon_drafts(shapes, shapes_data, names, roles),
         calibration=calibration,
         simplify_tolerance=simplify_tolerance,
         multiple_boundaries=multiple_boundaries,

@@ -732,3 +732,48 @@ def test_done_returns_the_calibration_applied_in_the_editor(monkeypatch):
     # Pixel tracking maps into the environment with the returned calibration.
     center_cm = result.calibration.transform_px_to_cm(np.array([[10.5, 7.5]]))
     assert result.environment.contains(center_cm).all()
+
+
+def test_resumed_ellipse_boundary_is_estimated_and_exported_as_drawn(tmp_path):
+    """A round arena keeps its area through save, resume, estimate and export."""
+    pytest.importorskip("napari")
+    from neurospatial.annotation import core
+    from neurospatial.annotation._workflow import AnnotationProjectSession
+    from neurospatial.annotation.project import AnnotationShape
+
+    corners = np.array([[10, 10], [90, 10], [90, 70], [10, 70]], dtype=float)
+    path = tmp_path / "round.annotation.npz"
+    AnnotationProject(
+        np.zeros((80, 100, 3), dtype=np.uint8),
+        shapes=[
+            AnnotationShape(
+                corners, shape_type="ellipse", role="environment", name="arena"
+            )
+        ],
+        bin_size=1.0,
+    ).save(path)
+    project = AnnotationProject.load(path)
+    viewer, shapes, controls = core._setup_annotation_viewer(
+        path, project.frame, "both", None, None, None, None, draft=project
+    )
+    session = AnnotationProjectSession(
+        viewer,
+        shapes,
+        controls,
+        project,
+        project_path=None,
+        project_saved=False,
+        autosave_interval=None,
+        segmentation_provider=None,
+    )
+    try:
+        area = np.pi * 40 * 30
+        assert session.assist._grid_estimate == pytest.approx(area, rel=1e-3)
+        result = core._process_annotation_results(
+            shapes, "both", 1.0, None, None, "last"
+        )
+        assert result.environment.arena.polygon.area == pytest.approx(area, rel=1e-3)
+        assert shapes.shape_type == ["ellipse"]
+    finally:
+        session.dispose()
+        viewer.close()

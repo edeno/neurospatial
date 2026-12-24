@@ -127,6 +127,18 @@ class TestShapesToRegions:
         assert len(regions) == 1
         assert "triangle" in regions
 
+    def test_ellipse_corners_become_the_ellipse(self):
+        """Napari stores an ellipse as the 4 corners of its bounding box."""
+        box = np.array([[10, 0], [10, 40], [30, 40], [30, 0]], dtype=float)
+        regions, _, _ = shapes_to_regions(
+            [box, box],
+            ["round", "square"],
+            ["region", "region"],
+            shape_types=["ellipse", "rectangle"],
+        )
+        assert regions["round"].data.area == pytest.approx(np.pi * 20 * 10, rel=1e-3)
+        assert regions["square"].data.area == pytest.approx(40 * 20)
+
     def test_metadata_populated(self):
         """Check metadata is properly set."""
         shapes_data = [
