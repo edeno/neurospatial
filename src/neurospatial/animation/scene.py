@@ -308,6 +308,13 @@ class AnimationField:
             return int(self._shown_rows[at])
         return None
 
+    def _rows_shown(self, times: np.ndarray) -> np.ndarray:
+        """The distinct source rows shown at any of ``times``."""
+        at = np.searchsorted(self._starts, times, side="right") - 1
+        times, at = times[at >= 0], at[at >= 0]
+        shown = (times < self._stops[at]) | (times == self._starts[at])
+        return np.unique(self._shown_rows[at[shown]])
+
     def color_limits(self) -> tuple[float, float]:
         """Return stable display limits, reading at most 100 source rows."""
         if self.vmin is not None and self.vmax is not None:

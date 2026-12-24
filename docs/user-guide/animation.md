@@ -152,11 +152,19 @@ video frame is shown and the line breaks.
 
 **`speed` sets recording seconds per playback second.** `speed=1` plays in
 real time; `speed=0.1` plays a 150 ms replay event over 1.5 s. The frame rate
-of a file is the sampling rate of `frame_times` times `speed`, so every row is
-shown once: 2 ms replay bins at `speed=0.1` give a 50 frame/s file. When that
+of a file is the sampling rate of `frame_times`, gaps aside, times `speed`, so
+evenly sampled rows are each shown once: 2 ms replay bins at `speed=0.1` give a
+50 frame/s file. When that
 rate would exceed `max_playback_fps` (default 60), the file is written at
 `max_playback_fps` with the same `speed`, skipping rows between output frames.
-Raise `max_playback_fps` or lower `speed` to keep every row.
+Raise `max_playback_fps` or lower `speed` to keep every row. A warning says how
+many rows a file skips, for example when their spacing varies.
+
+A gap in `frame_times` keeps its duration in the file. When rows exist only
+inside ripples or a few run bouts, most of the file would be empty frames, and a
+warning says so. Write the recorded parts instead, one file each, with
+`Animation.export(path, time_range=(start, stop))`, or
+[inspect the events](#inspect-replay-events-and-export-a-selected-window).
 
 Output frame *k* is at `start + k * speed / fps`. An export of the whole
 recording runs from the first to the last time in `frame_times`, so the last
