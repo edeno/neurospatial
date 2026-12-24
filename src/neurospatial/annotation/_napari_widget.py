@@ -717,6 +717,11 @@ def create_annotation_widget(
             return
         if action in {"adding", "changing"}:
             return
+        if len(shapes.features) > len(shapes.data):
+            # napari drops a drawing with too few points but keeps its features.
+            # That row is the last: only a tool that ends the drawing adds more.
+            with shapes.events.features.blocker():
+                shapes.features = shapes.features.iloc[: len(shapes.data)]
         if action == "removed":
             # Process only bookkeeping here; structural boundary decisions and
             # rejected drawings remain deferred until napari finishes removal.
