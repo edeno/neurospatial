@@ -130,15 +130,11 @@ session whose largest tracked span is outside 72 to 108 cm is refused.
 `dt` 0.25 s, and `train_epochs` / `test_epochs` the even and odd `on_maze`
 rows.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
-The paper's text gives numbers pooled over its 42 sessions (for example
-"34.8 ± 2.5 trials (mean ± SEM)" per learning session); its per-session results
-(memory retrieval, subspace expression) are plotted points without their values
-or rest on the authors' contrastive-PCA pipeline. One session's number cannot be
-checked against them.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/huszar_2026.md).
 
 ## Cite
 

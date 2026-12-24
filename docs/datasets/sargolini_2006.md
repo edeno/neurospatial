@@ -94,14 +94,11 @@ spatial-information table pynapple's tutorial prints for
 (no speed filter, as in that table); `train_epochs` and `test_epochs`,
 alternating 60 s blocks, so decoding is always tested on held-out time.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
-The candidate result is the grid scores of the session's grid cells. It waits
-because the paper's text (Sargolini et al. 2006, Science 312, 758-762) could
-not be obtained. Only what was read is
-cited, so no result is claimed.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/sargolini_2006.md).
 
 ## Cite
 

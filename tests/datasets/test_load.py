@@ -270,8 +270,63 @@ def test_fetch_all_refuses_without_room(synthetic, monkeypatch):
     usage = types.SimpleNamespace(total=10_000, used=9_000, free=1_000)
     monkeypatch.setattr(_load.shutil, "disk_usage", lambda path: usage)
     with (
-        pytest.raises(OSError, match=r"needs 1.1 kB for 2 sessions.*1 kB free"),
+        pytest.raises(
+            OSError, match=r"Storing .* needs 1.1 kB for 2 sessions.*1 kB free"
+        ),
         pytest.warns(DownloadWarning, match="2 to download"),
+    ):
+        fetch_all(DATASET, cache=synthetic.cache)
+    assert not (synthetic.cache / DATASET).exists()
+
+
+def test_fetch_all_needs_room_only_for_the_members_it_keeps(synthetic, monkeypatch):
+    """Two 40 B members of a 1 MB CRCNS archive need 80 B of disk, not 1 MB."""
+    from neurospatial.datasets._fetch import crcns_url
+
+    registry = synthetic.registry
+    first = registry["sessions"][0]
+    registry["sessions"] = [
+        {
+            **first,
+            "url": crcns_url("hc-3/top/s.tar.gz"),
+            "size_bytes": 1_000_000,
+            "members": [
+                {"path": f"top/s/{name}", "sha256": "0" * 64, "size_bytes": 40}
+                for name in ("s.clu.1", "s.res.1")
+            ],
+        }
+    ]
+    synthetic.registry_path.write_text(json.dumps(registry))
+    fetched = []
+    monkeypatch.setattr(
+        _load, "fetch_session", lambda entry, *, cache: fetched.append(entry.session)
+    )
+    announced = r"1 to download \(1 MB\)"
+
+    def with_free(free):
+        usage = types.SimpleNamespace(total=10_000, used=0, free=free)
+        monkeypatch.setattr(_load.shutil, "disk_usage", lambda path: usage)
+
+    with_free(79)
+    with (
+        pytest.raises(OSError, match=r"needs 80 B.*79 B free"),
+        pytest.warns(DownloadWarning, match=announced),
+    ):
+        fetch_all(DATASET, cache=synthetic.cache)
+    assert fetched == []
+    with_free(80)
+    with pytest.warns(DownloadWarning, match=announced):
+        fetch_all(DATASET, cache=synthetic.cache)
+    assert fetched == [first["session"]]
+
+
+def test_fetch_all_refuses_a_stream_only_session_before_downloading(synthetic):
+    """A session too large to download refuses fetch_all, which downloads nothing."""
+    synthetic.registry["archive"]["stream_only"] = "each file is 40 GB"
+    synthetic.registry_path.write_text(json.dumps(synthetic.registry))
+    with pytest.raises(
+        InputError,
+        match=r"cannot download 2 of its sessions \(s1, clock_off\): each file is 40 GB",
     ):
         fetch_all(DATASET, cache=synthetic.cache)
     assert not (synthetic.cache / DATASET).exists()
@@ -459,3 +514,34 @@ def test_importing_a_reader_keeps_the_pandas_settings(tmp_path, monkeypatch):
 
     assert pd.get_option("future.infer_string") == before
     sys.modules.pop("flips_a_pandas_option", None)
+
+
+def test_download_warning_counts_a_crcns_archive_only_for_a_missing_member(tmp_path):
+    """A .tar.gz is streamed from its start: one missing member costs the archive."""
+    from neurospatial.datasets._fetch import crcns_url
+
+    registry = json.loads(
+        (Path(_load.__file__).parent / "registry" / "forli_2025.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    row = registry["sessions"][0]
+    row.pop("asset_id", None)
+    row.update(url=crcns_url("hc-3/top/s.tar.gz"), size_bytes=1000)
+    row["members"] = [
+        {"path": "top/s/s.res.1", "sha256": "a" * 64, "size_bytes": 10},
+        {
+            "path": "t.zip",
+            "sha256": "b" * 64,
+            "size_bytes": 7,
+            "url": "https://x/t.zip",
+        },
+    ]
+    entry = _read(registry, "forli_2025.json")[0]
+    folder = tmp_path / entry.info.dataset / entry.session
+    assert _load._missing_bytes(tmp_path, entry) == 1007
+    folder.mkdir(parents=True)
+    (folder / "s.res.1").write_bytes(b"0" * 10)
+    assert _load._missing_bytes(tmp_path, entry) == 7
+    (folder / "t.zip").write_bytes(b"0" * 7)
+    assert _load._missing_bytes(tmp_path, entry) == 0

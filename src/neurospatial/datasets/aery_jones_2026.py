@@ -93,32 +93,8 @@ __all__ = [
     "EXPECTED_WATCH_OUTS",
     "REQUIRES",
     "WATCH_OUTS",
-    "WORKED_RESULT",
     "load_session",
 ]
-
-#: The paper's finding this dataset reproduces, or why there is none yet.
-WORKED_RESULT: dict[str, Any] = {
-    "status": "not possible yet",
-    "level": None,
-    "finding": None,
-    "quote": None,
-    "source": None,
-    "paper": None,
-    "ours": None,
-    "criterion": None,
-    "parameters": None,
-    "unmatched": (),
-    "attempted": None,
-    "why": (
-        "The paper's numbers are means over mice of per-session values "
-        '("it is always mean over mice", Statistics and reproducibility), '
-        "shown as plotted points, and its central results rest on a "
-        "state-space decoder of linearized position in 2 ms bins and on "
-        "trial outcomes. The files hold no trial table, and one session's "
-        "number cannot be checked against a mean over twelve mice."
-    ),
-}
 
 #: Modules of the ``datasets`` extra the loader imports.
 REQUIRES = ("pynwb",)

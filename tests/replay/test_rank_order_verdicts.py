@@ -141,6 +141,75 @@ def test_diba_prefers_the_template_with_more_cells(place_code):
     assert chosen.template == "all"
 
 
+def test_diba_breaks_a_tie_in_cells_by_the_size_of_rho_not_its_sign():
+    """Reverse replay of one direction: rho = -1 beats a weak positive rho.
+
+    12 cells have fields in order along "right_runs" and in a random order
+    along "left_runs". They fire in the reverse of "right_runs", so both
+    templates have 12 active cells and "right_runs" has the larger |rho|.
+    """
+    env = Environment.linear_track(
+        endpoints=[[0.0, 0.0], [200.0, 0.0]], bin_size=4.0, units="cm"
+    )
+    x = env.bin_centers[:, 0]
+    centers = np.linspace(5.0, 195.0, 12)
+    shuffled = np.random.default_rng(1).permutation(centers)
+    templates = {
+        "left_runs": 20 * np.exp(-((x - shuffled[:, None]) ** 2) / 200),
+        "right_runs": 20 * np.exp(-((x - centers[:, None]) ** 2) / 200),
+    }
+    spikes = _firing(range(11, -1, -1), n_cells=12, step=0.01)
+    other = stats.spearmanr(-centers, shuffled).statistic
+    assert 0 < other < 0.5  # a choice by signed rho would take "left_runs"
+    result = detect_rank_order_replay(
+        env,
+        spikes,
+        (1.0, 1.12),
+        templates,
+        rank_order_method=DIBA_BUZSAKI_2007,
+        rng=0,
+    )
+    assert result.template == "right_runs"
+    assert result.score == pytest.approx(-1.0)
+    assert result.is_replay
+
+
+def test_only_the_chosen_template_is_shuffled(place_code, monkeypatch):
+    """The template is chosen without p-values, so one cell-order test runs.
+
+    The chosen template keeps its own stream: the result is the one testing
+    every template gave (pinned from that code: p = 2 / 501, z = 3.887...).
+    """
+    import neurospatial.replay.rank_order as rank_order
+
+    env, rates = place_code
+    few = rates.copy()
+    few[[c for c in range(40) if not 10 <= c < 25]] *= 0.1
+    order = [10, 11, 12, 13, 14, 15, 16, 17, 25, 18, 19, 26, 20, 27, 21, 28, 22, 29]
+    order += [23, 24]
+    tests = []
+    original = rank_order._cell_order_test
+
+    def counting(*args, **kwargs):
+        tests.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rank_order, "_cell_order_test", counting)
+    result = detect_rank_order_replay(
+        env,
+        _firing(order),
+        (1.0, 1.2),
+        {"all": rates, "few": few, "rev": rates[::-1]},
+        rank_order_method=DIBA_BUZSAKI_2007,
+        rng=3,
+    )
+    assert len(tests) == 1
+    assert result.template == "all"
+    assert result.p_value == 0.0  # k / n: no permutation is as extreme
+    assert result.n_shuffles_used == 500
+    assert result.z_scores["cell_order"] == pytest.approx(3.887256637203999, rel=1e-9)
+
+
 def _epoch(env, n_cells, orders, start=10.0):
     """One event per order, 1 s apart, and decoded events holding only times."""
     trains = [[] for _ in range(n_cells)]
@@ -315,6 +384,7 @@ def test_template_order_does_not_change_the_shuffles(place_code, name, seed):
     assert run(templates, "forward").score != run(templates, "few").score
     first, second = run(templates), run(reordered)
     assert first.template == second.template
-    assert 1 / 100 < first.p_value < 1.0  # above the floor of 99 shuffles
+    assert first.p_value < 1.0
     assert first.p_value == second.p_value
+    assert dict(first.z_scores) == dict(second.z_scores)
     assert first.score == second.score

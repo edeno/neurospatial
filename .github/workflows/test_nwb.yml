@@ -65,6 +65,8 @@ jobs:
             tests/datasets/test_fetch.py::test_open_nwb_reads_those_types_when_the_extension_is_not_imported \
             tests/datasets/test_fetch.py::test_open_nwb_keeps_an_extension_loaded_at_the_files_version \
             tests/datasets/test_fetch.py::test_open_nwb_says_what_to_do_when_hdmf_cannot_set_the_loaded_version_aside \
+            tests/datasets/test_shin_2019.py \
+            tests/datasets/test_tirole_2022.py \
             -n 0 -q
         env:
           MPLBACKEND: Agg

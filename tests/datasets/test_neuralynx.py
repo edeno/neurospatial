@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -106,6 +107,22 @@ def test_mclust_times_are_big_endian_tenths_of_a_millisecond(tmp_path, line_end)
     header = line_end.join([b"%%BEGINHEADER", b"% T-file", b"%%ENDHEADER", b""])
     path.write_bytes(header + struct.pack(">II", 15_000_000, 15_000_123))
     assert read_spike_times(path) == pytest.approx([1500.0, 1500.0123])
+
+
+def test_mclust_times_are_the_correctly_rounded_ticks_over_10000(tmp_path):
+    """Each time is the float nearest ticks / 10,000, bit for bit.
+
+    These ticks are ones where ``ticks * 1e-4`` lands one bit off, which can
+    move a spike on a time-bin edge into the next bin.
+    """
+    ticks = [15_000_002, 15_000_003, 15_000_004, 15_000_011]
+    path = tmp_path / "TT04_1.t"
+    path.write_bytes(
+        b"%%BEGINHEADER\n%%ENDHEADER\n" + struct.pack(f">{len(ticks)}I", *ticks)
+    )
+    nearest = [float(Fraction(tick, 10_000)) for tick in ticks]
+    assert all(near != tick * 1e-4 for near, tick in zip(nearest, ticks, strict=True))
+    assert read_spike_times(path).tolist() == nearest
 
 
 def test_mclust_times_stored_in_64_bits_are_read_from_their_low_words(tmp_path):

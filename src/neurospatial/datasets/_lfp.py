@@ -59,7 +59,7 @@ _MAX_DEFAULT_CHANNELS = 32
 
 @dataclass(frozen=True)
 class LFPFile:
-    """One file, or one member of a zip, that holds LFP.
+    """One file, or one member of an archive (a zip, or a CRCNS ``.tar.gz``), that holds LFP.
 
     Parameters
     ----------
@@ -76,17 +76,27 @@ class LFPFile:
         The file's URL (the zip's, for a member), or its DANDI asset id;
         exactly one.
     member : str or None
-        The member's path inside the zip at ``url``, read by byte range.
+        The member's path inside the archive at ``url``: a zip's member is
+        read by byte range; a CRCNS ``.tar.gz`` (``url`` from
+        ``_fetch.crcns_url``) is read from its start up to the member.
     channels : tuple of str, default ()
         The channels this file holds, so a request for one channel fetches
         only the files it needs. Empty when every file is needed for any
         channel (one file per trial).
+    stream_only : str, default ""
+        Why the file is read by byte range rather than downloaded, for a
+        DANDI file too large to keep (a session's whole NWB file); empty for
+        a file that is downloaded. :meth:`LFPSource.fetch` streams such a
+        file whatever its ``stream`` says, unless it is already in the cache.
+    archive_size_bytes : int or None, default None
+        The size of the archive at ``url``, for a ``member`` of one; None
+        where it is not known.
 
     Raises
     ------
     InputError
-        If the location or checksum is inconsistent; the message names each
-        problem.
+        If the location or checksum is inconsistent, or a stream-only file
+        is not a DANDI asset; the message names each problem.
     """
 
     path: str
@@ -96,12 +106,19 @@ class LFPFile:
     asset_id: str | None = None
     member: str | None = None
     channels: tuple[str, ...] = ()
+    stream_only: str = ""
+    archive_size_bytes: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "channels", tuple(self.channels))
         problems = []
         if (self.url is None) == (self.asset_id is None):
             problems.append("give exactly one of url and asset_id")
+        if self.stream_only and self.asset_id is None:
+            problems.append(
+                "a stream-only file needs an asset_id: only DANDI files are "
+                "read by byte range"
+            )
         if self.member is not None and self.url is None:
             problems.append("a zip member needs the zip's url")
         if self.member is not None and Path(self.member).name != Path(self.path).name:
@@ -135,6 +152,24 @@ class LFPFile:
             return dandi_asset_url(self.asset_id)
         assert self.url is not None  # checked at construction
         return self.url
+
+    @property
+    def download_bytes(self) -> int:
+        """The bytes a download of the file reads.
+
+        A member of a CRCNS ``.tar.gz`` is read from the archive's start, so
+        it costs up to the whole archive; any other file costs its own size.
+        """
+        from neurospatial.datasets._fetch import crcns_path
+
+        if (
+            self.member is not None
+            and self.archive_size_bytes is not None
+            and self.url is not None
+            and crcns_path(self.url) is not None
+        ):
+            return self.archive_size_bytes
+        return self.size_bytes
 
 
 @dataclass(frozen=True)
@@ -261,7 +296,8 @@ class LFPSource:
         """Download the LFP once, verified, and read it.
 
         A download not yet cached is announced first with a
-        :class:`~neurospatial.datasets.DownloadWarning` giving its size.
+        :class:`~neurospatial.datasets.DownloadWarning` giving its size, and
+        so is a file streamed because it is too large to download.
 
         Parameters
         ----------
@@ -279,7 +315,10 @@ class LFPSource:
         stream : bool, default False
             Read DANDI files by HTTP byte range instead of downloading them,
             after checking that the archive still publishes the pinned
-            SHA-256. Nothing is cached.
+            SHA-256. Nothing is cached. A file too large to download (its
+            ``stream_only`` set, as for each ``shin_2019`` session's NWB
+            file) is streamed whatever this says, unless it is already in
+            the cache.
 
         Returns
         -------
@@ -338,13 +377,27 @@ class LFPSource:
                 )
             )
         files = self._files_of(chosen)
-        sources: tuple[str | Path, ...]
-        if stream:
-            sources = tuple(self._stream_url(file) for file in files)
-        else:
-            sources = self._download(
-                files, Path(cache) if cache is not None else self.cache
+        root = Path(cache) if cache is not None else self.cache
+        too_large = [file for file in files if self._too_large(file, root)]
+        if too_large and not stream:
+            from neurospatial.datasets._load import _size
+
+            warnings.warn(
+                f"Streaming {self.dataset} LFP: reading {len(too_large)} file(s) "
+                f"of {_size(sum(file.size_bytes for file in too_large))} by byte "
+                "range, whatever the channels up to all of the LFP in them, and "
+                "caching nothing, so every fetch reads it again "
+                f"({too_large[0].stream_only})",
+                DownloadWarning,
+                stacklevel=2,
             )
+        streamed = set(files) if stream else set(too_large)
+        kept = tuple(file for file in files if file not in streamed)
+        downloaded = dict(zip(kept, self._download(kept, root), strict=True))
+        sources = tuple(
+            self._stream_url(file) if file in streamed else downloaded[file]
+            for file in files
+        )
         samples, times = self.reader(sources, chosen)
         return self._checked(samples, times, len(chosen))
 
@@ -355,6 +408,15 @@ class LFPSource:
             file
             for file in self.files
             if not file.channels or wanted & set(file.channels)
+        )
+
+    def _too_large(self, file: LFPFile, cache: Path | None) -> bool:
+        """Whether ``file`` is stream-only and not already in the cache."""
+        from neurospatial.datasets._fetch import cache_root
+
+        return (
+            bool(file.stream_only)
+            and not (cache_root(cache) / self.dataset / file.path).exists()
         )
 
     def _stream_url(self, file: LFPFile) -> str:
@@ -376,13 +438,13 @@ class LFPSource:
         self, files: tuple[LFPFile, ...], cache: Path | None
     ) -> tuple[Path, ...]:
         """Each of ``files`` in the cache, downloaded once."""
-        from neurospatial.datasets._fetch import cache_root, fetch, fetch_zip_member
+        from neurospatial.datasets._fetch import cache_root, fetch, fetch_members
         from neurospatial.datasets._load import _size
 
         folder = cache_root(cache) / self.dataset
         missing = [file for file in files if not (folder / file.path).exists()]
         if missing:
-            total = _size(sum(file.size_bytes for file in missing))
+            total = _size(sum(file.download_bytes for file in missing))
             warnings.warn(
                 f"Downloading {self.dataset} LFP: {total} in {len(missing)} "
                 f"file(s) from {missing[0].download_url} into {folder}",
@@ -395,13 +457,9 @@ class LFPSource:
             subdir = str(Path(self.dataset) / relative.parent)
             if file.member is not None:
                 assert file.url is not None  # checked at construction
-                path = fetch_zip_member(
-                    file.url,
-                    file.member,
-                    sha256=file.sha256,
-                    subdir=subdir,
-                    cache=cache,
-                )
+                path = fetch_members(
+                    file.url, {file.member: file.sha256}, subdir=subdir, cache=cache
+                )[file.member]
             else:
                 path = fetch(
                     file.download_url,

@@ -152,14 +152,11 @@ bins and running-speed filter; `analysis_epochs`, the maze trials, so rate
 maps leave out the rest box; `train_epochs` and `test_epochs`, the even and
 odd maze trials, for held-out decoding at `dt` 0.25 s.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
-The paper's numbers pool many mice and days (for example the peak firing
-rates of 232 wild-type and 222 NL-G-F place cells), and its replay results
-need a replay analysis of the rest recordings; none is a number one day can
-reproduce.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/shipley_2026.md).
 
 ## Cite
 

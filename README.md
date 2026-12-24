@@ -251,12 +251,12 @@ It loads the recording with `neurospatial.datasets.load("comrie_2026")`; to
 download ahead of time, run that once. See [the data guide](data/README.md) for
 units and attribution.
 
-`neurospatial.datasets` loads eighteen published datasets the same way: rat
+`neurospatial.datasets` loads twenty-three published datasets the same way: rat
 and mouse hippocampus on tracks, mazes, a cheeseboard, a figure-eight maze, a
 learning lattice, a sequence task, a food-or-water T-maze and a 3-D climbing lattice; grid modules and
 head direction in rat entorhinal cortex; mouse entorhinal cortex on an X-maze;
 head direction in mouse thalamus and retrosplenial cortex; mouse CA1 with video;
-a flying bat; and six datasets with
+a flying bat; and ten datasets with
 LFP. `catalog()` lists the sessions, and `load(dataset)`
 checks one and returns a `Recording` with the arrays, the conversions applied and
 the pitfalls to watch out for. Install it with

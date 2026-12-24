@@ -1,7 +1,7 @@
 """Carey et al. (2019), DataLad MotivationalT: synthetic files, and the real session.
 
 The real-data tests hold the validation against the paper's own candidate
-events and the worked result. The paper's candidate files are in its code
+events. The paper's candidate files are in its code
 repository (github.com/vandermeerlab/papers, Git LFS), whose license speaks of
 software and not of data, so they are downloaded here, pinned by SHA-256, and
 not redistributed. Each stores the paper's joint score sample by sample
@@ -17,12 +17,12 @@ import numpy as np
 import pytest
 from scipy.io import savemat
 
+from neurospatial._intervals import times_in_intervals
 from neurospatial.datasets import carey_2019, load
 from neurospatial.datasets._catalog import sessions
 from neurospatial.datasets._neuralynx import (
     HEADER_BYTES,
     SAMPLES_PER_RECORD,
-    read_video_track,
 )
 
 SESSION = "R050-2014-03-29"
@@ -52,32 +52,6 @@ CANDIDATES_SHA256 = {
     "R064-2015-04-22": "f02c5f03c9c2551ab7c1fc38602b050542f02ed85f74810135ac79ef78e69856",
     "R064-2015-04-23": "38de21b30968002e733eab2043c11bdc5dd93a63d13d9cb9772ecb5bf4f872e7",
 }
-#: Draws of each null, and its seed, as tests/datasets/test_worked_results.py.
-N_NULL = 20
-NULL_SEED = 2026
-#: Decoding rows: counts in 5 ms bins, summed over five of them.
-STEP, N_SUMMED = 0.005, 5
-#: Generate_DecSeq.m: fewest gated spikes for a unit, and the track's ends left
-#: out of the rate maps, from the start and the end of the trajectory, cm.
-MIN_SPIKES = 25
-TRACK_ENDS = (20.0, 15.0)
-#: DecodeZ.m: the Poisson exposure is the 5 ms step, for 25 ms counts.
-EXPOSURE = STEP
-#: MakeQfromS.m: each unit's 5 ms counts are smoothed by a Gaussian of 2 ms SD,
-#: 0.4 bins, before the sum. Past 5 bins its weights are under 1e-34.
-_SPIKE_DENSITY = np.exp(-0.5 * (np.arange(-5, 6) / (0.002 / STEP)) ** 2)
-SPIKE_DENSITY = _SPIKE_DENSITY / _SPIKE_DENSITY.sum()
-#: Generate_DecSeq.m: a time row needs this many active cells, and a sequence
-#: this many rows; a jump of up to 40 cm counts in bins of pathlength / 112.
-MIN_ACTIVE_CELLS, MIN_ROWS = 4, 10
-MAX_JUMP_CM, N_EDGES = 40.0, 112
-#: The worked result: sequences left and right on our candidates and the
-#: paper's; events a sequence overlaps, on one side or the other only; and
-#: each null's range and 95th percentile.
-OURS_SEQUENCES, PAPER_SEQUENCES = (9, 32), (11, 34)
-OURS_EVENTS = (60, 8, 31)
-FITTED_RANGE, FITTED_P95 = (18, 59), 52.35
-MOVED_RANGE, MOVED_P95 = (0, 8), 8.0
 
 KEYS = """
 ExpKeys.RestrictionType = 'food'; % note, 'what' was *withheld*
@@ -246,7 +220,7 @@ def test_trajectory_environment_runs_from_the_stem_to_the_arms_end():
     ("arms", "bad", "left", "right"),
     [
         ("LRLR", [], [0, 2], [1, 3]),
-        ("LRRRL", [2], [0, 4], [2, 3]),  # bad trial 2 is row 1
+        ("LRRRRL", [2], [0, 5], [2, 4]),  # bad trial 2 is row 1
         ("RRLLLL", [], [2, 3], [0, 1]),  # the nearest left trials to rows 0 and 1
         ("LLLR", [], [2], [3]),
         ("LRL", [], [2], [1]),  # rows 0 and 2 are as near row 1: the later one
@@ -261,28 +235,21 @@ def test_matched_trials_take_the_nearest_of_the_commoner_side(arms, bad, left, r
     assert matched[1].tolist() == right
 
 
-def test_blocks_are_runs_of_active_rows_long_enough_for_a_sequence():
-    active = np.zeros(40, dtype=bool)
-    active[2:12] = True  # 10 rows
-    active[15:24] = True  # 9 rows
-    active[30:] = True  # 10 rows, to the end
-    assert _blocks(active).tolist() == [[2, 12], [30, 40]]
-
-
-def test_spike_density_is_makeqfroms_gaussian_of_two_ms():
-    """gausskernel at SD 0.4 bins, normalized, keeps a spike's mass near its bin."""
-    # By hand: exp(-1 / (2 * 0.4**2)) = 0.0439, so 1 / (1 + 2 * 0.0439) at the centre.
-    assert SPIKE_DENSITY[5] == pytest.approx(0.9192, abs=1e-4)
-    assert SPIKE_DENSITY.sum() == pytest.approx(1.0)
-    np.testing.assert_allclose(SPIKE_DENSITY, SPIKE_DENSITY[::-1])
-
-
-def test_a_candidate_overlaps_strictly_and_the_other_side_also_by_a_touch():
-    """IntersectIV takes a strict overlap; DifferenceIV counts shared ends."""
-    rows = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
-    others = np.array([[2.0, 3.0], [5.5, 5.6]])
-    assert _meets(rows, others).tolist() == [False, False, True]
-    assert _meets(rows, others, closed=True).tolist() == [True, True, True]
+@pytest.mark.parametrize(
+    ("arms", "bad", "left", "right"),
+    [
+        ("LRLRL", [5], [0, 2, 4], [1, 3]),  # bad row 4 is kept: 3 left, 2 right
+        ("LRRRL", [2], [0, 4], [1, 2, 3]),
+        ("RLRL", [1, 4], [1, 3], [0, 2]),
+    ],
+)
+def test_equal_good_counts_keep_every_trial_as_the_code(arms, bad, left, right):
+    """GetMatchedTrials.m returns trial_iv_L and trial_iv_R whole on equal good counts."""
+    matched = carey_2019.matched_trials(
+        np.array(list(arms), dtype=object), np.array(bad, dtype=int)
+    )
+    assert matched[0].tolist() == left
+    assert matched[1].tolist() == right
 
 
 def test_a_left_arm_on_the_right_of_travel_is_named_mirrored(session):
@@ -393,333 +360,10 @@ def paper():
     return _paper_candidates(SESSION)
 
 
-def _intervals_of(evt) -> np.ndarray:
-    return np.column_stack([evt.tstart, evt.tend])
-
-
-def _share_overlapped(events, others) -> float:
-    """The share of ``events`` that some row of ``others`` overlaps at all."""
-    events = events[np.argsort(events[:, 0])]
-    others = others[np.argsort(others[:, 0])]
-    started = np.searchsorted(others[:, 0], events[:, 1], side="right")
-    ended = np.searchsorted(others[:, 1], events[:, 0], side="left")
-    return float(np.mean(started > ended))
-
-
-def _mua_score(rec, times) -> np.ndarray:
-    """``amMUA.m``, written from it: the capped spike density above its slow part.
-
-    Each spike goes to its nearest sample; each unit is convolved with a
-    Gaussian of 40 samples (5 SD on each side) and capped at 2 spikes' peak.
-    The sum, less its 125 ms smooth (capped at 4 cells) and one cell's cap, is
-    scaled by the sum's mean and floored at 0.
-    """
-    from scipy.signal import oaconvolve
-
-    def kernel(radius, sd):
-        taps = np.exp(-(np.arange(-radius, radius + 1) ** 2) / (2.0 * sd**2))
-        return taps / taps.sum()
-
-    n_time = times.size
-    cap = 2.0 / 40.0 / np.sqrt(2.0 * np.pi)
-    spikes = kernel(200, 40)
-    total = np.zeros(n_time)
-    for train in rec.spike_times:
-        after = np.clip(np.searchsorted(times, train), 1, n_time - 1)
-        nearest = after - (times[after] - train > train - times[after - 1])
-        counts = np.bincount(nearest, minlength=n_time).astype(np.float64)
-        total += np.minimum(oaconvolve(counts, spikes, mode="same"), cap)
-    slow = oaconvolve(np.minimum(4.0 * cap, total), kernel(3000, 250), mode="same")
-    return np.maximum(0.0, (total - slow - cap) / total.mean())
-
-
-def _adaptive_speed(times, x, *, window=1.0, smoothing=0.5) -> np.ndarray:
-    """``dxdt.m``, written from it, for one coordinate.
-
-    For each sample, the backward slope over 3 to ``window`` s of samples whose
-    linear fit has the smallest squared error, then a boxcar of ``smoothing``
-    s. Time steps count as their mean, as there.
-    """
-    step = float(np.nanmean(np.diff(times)))
-    n_window = int(np.ceil(window / step))
-    best = np.full(x.size, np.inf)
-    slope = np.zeros(x.size)
-
-    def lagged(lag):
-        return np.r_[np.full(lag, np.nan), x[:-lag]]
-
-    for span in range(3, n_window + 1):
-        candidate = (lagged(span) - x) / span
-        error = sum((lagged(k) - x + candidate * k) ** 2 for k in range(1, span + 1))
-        error = error / span
-        better = error < best
-        best[better] = error[better]
-        slope[better] = candidate[better]
-    n_smooth = int(np.ceil(smoothing / step))
-    return np.convolve(slope / step, np.ones(n_smooth) / n_smooth, mode="same")
-
-
-def _papers_speed(times) -> np.ndarray:
-    """The paper's speed, pixels/s, on ``times``: dxdt of the tracked frames' pixels."""
-    from neurospatial.datasets._fetch import cache_root
-
-    track = read_video_track(cache_root() / "carey_2019" / SESSION / "VT1.nvt")
-    tracked = (track.x != 0) & (track.y != 0)
-    clock = track.times[tracked]
-    x = track.x[tracked].astype(np.float64)
-    y = track.y[tracked].astype(np.float64)
-    speed = np.hypot(_adaptive_speed(clock, x), _adaptive_speed(clock, y))
-    return np.interp(times, clock, speed, left=np.nan, right=np.nan)
-
-
-def _intersection(rows, others) -> np.ndarray:
-    """The parts of (n, 2) ``rows`` inside (m, 2) ``others``, in order."""
-    starts = np.maximum.outer(rows[:, 0], others[:, 0])
-    stops = np.minimum.outer(rows[:, 1], others[:, 1])
-    overlap = starts < stops
-    return np.column_stack([starts[overlap], stops[overlap]])
-
-
-def _trial_epochs(rec, side) -> np.ndarray:
-    """A side's matched trials, each from 1 s before its next centre photobeam.
-
-    As Generate_DecSeq.m, they leave out what R042's ``*times.mat`` cuts and
-    R044's seconds with no spike at all.
-    """
-    rows = np.array(rec.epochs[f"matched_{side}"])
-    centre = rec.events["center_photobeam"]
-    following = np.minimum(np.searchsorted(centre, rows[:, 0]), centre.size - 1)
-    rows[:, 0] = centre[following] - 1.0
-    rows = rows[rows[:, 0] < rows[:, 1]]
-    if rec.session.startswith("R042"):
-        return _intersection(rows, rec.epochs["spikes_kept"])
-    if rec.session.startswith("R044"):
-        spikes = np.concatenate(rec.spike_times)
-        edges = np.arange(spikes.min(), spikes.max() + 2.0)
-        fired = np.histogram(spikes, edges)[0] > 0
-        return _intersection(rows, np.column_stack([edges[:-1], edges[1:]])[fired])
-    return rows
-
-
-def _jump_bins(rec) -> int:
-    """The largest step of a sequence, bins: the code's round(40 / (L / 112))."""
-    return round(MAX_JUMP_CM / (rec.params["pathlength"] / N_EDGES))
-
-
-def _rates_on_side(rec, side, trains):
-    """One trajectory's track, the units kept, their rate maps, and the jump limit."""
-    from neurospatial import compute_spatial_rates
-
-    env = carey_2019.trajectory_environment(
-        rec.params[f"{side}_trajectory"],
-        track_width=rec.params["track_width"],
-        name=side,
-    )
-    bin_width = float(env.bin_sizes.sum()) / env.n_bins
-    pathlength = rec.params["pathlength"]
-    placed = np.zeros(rec.times.size, dtype=bool)
-    tracked = np.flatnonzero(np.isfinite(rec.positions).all(axis=1))
-    placed[tracked] = np.asarray(env.bin_at(rec.positions[tracked])) >= 0
-    linear = np.full(rec.times.size, np.nan)
-    linear[placed] = np.asarray(env.to_linear(rec.positions[placed]))
-    linear *= pathlength / float(env.bin_sizes.sum())  # the code's scale
-    kept = (linear >= TRACK_ENDS[0]) & (linear <= pathlength - TRACK_ENDS[1])
-    positions = np.array(rec.positions)
-    positions[~kept] = np.nan
-
-    epochs = _trial_epochs(rec, side)
-    min_speed = rec.params["min_speed"]
-    moving = np.nan_to_num(rec._speed) > min_speed
-    usable = kept & moving
-    units = []
-    for unit, train in enumerate(trains):
-        sample = np.clip(np.searchsorted(rec.times, train), 0, rec.times.size - 1)
-        row = np.searchsorted(epochs[:, 0], train, side="right") - 1
-        in_trial = (row >= 0) & (train < epochs[np.maximum(row, 0), 1])
-        if int(np.sum(in_trial & usable[sample])) >= MIN_SPIKES:
-            units.append(unit)
-    rates = compute_spatial_rates(
-        env,
-        [trains[unit] for unit in units],
-        rec.times,
-        positions,
-        epochs=epochs,
-        min_speed=min_speed,
-        method="binned",
-        bandwidth=bin_width,
-    )
-    # A jump of up to this many bins continues a sequence; half a bin more
-    # separates it from the next count of bins, whose pieces differ at corners.
-    return env, np.array(units), rates, (_jump_bins(rec) + 0.5) * bin_width
-
-
-def _window_sums(fine):
-    """Sums of five 5 ms bins, a row every bin."""
-    running = np.vstack([np.zeros((1, fine.shape[1]), fine.dtype), fine]).cumsum(axis=0)
-    return running[N_SUMMED:] - running[:-N_SUMMED]
-
-
-def _summed_counts(trains, start, stop):
-    """25 ms windows stepped by 5 ms over [start, stop).
-
-    Returns the counts, which decide the active cells, the same windows of the
-    code's spike density, which are decoded, and their centres.
-    """
-    from scipy.ndimage import convolve1d
-
-    from neurospatial.decoding import bin_spikes_in_time
-
-    fine, _ = bin_spikes_in_time(
-        trains, dt=STEP, t_start=float(start), t_stop=float(stop)
-    )
-    fine = np.asarray(fine)
-    density = convolve1d(
-        fine.astype(np.float64), SPIKE_DENSITY, axis=0, mode="constant"
-    )
-    summed = _window_sums(fine)
-    centres = start + STEP * N_SUMMED / 2 + STEP * np.arange(summed.shape[0])
-    return summed, _window_sums(density), centres
-
-
-def _blocks(active) -> np.ndarray:
-    """(n, 2) first and past-last rows of each run of ``active`` of ``MIN_ROWS`` or more."""
-    edges = np.flatnonzero(np.diff(np.r_[False, active, False].astype(np.int8)))
-    blocks = edges.reshape(-1, 2)
-    return blocks[blocks[:, 1] - blocks[:, 0] >= MIN_ROWS]
-
-
-def _sequences_in(model, summed, smoothed, centres) -> np.ndarray:
-    """(n, 2) first and last row times of each sequence in these 25 ms rows.
-
-    Rows with too few active cells in ``summed`` are left out, and
-    ``replay_segments`` runs within each contiguous run of the rest, with
-    ``smoothed`` decoded at an exposure of 5 ms.
-    """
-    from neurospatial.decoding import decode_position
-    from neurospatial.replay import replay_segments
-
-    env, _, rates, max_jump = model
-    blocks = _blocks(np.sum(summed > 0, axis=1) >= MIN_ACTIVE_CELLS)
-    if blocks.shape[0] == 0:
-        return np.empty((0, 2))
-    rows = np.concatenate([np.arange(first, last) for first, last in blocks])
-    posterior = decode_position(
-        env,
-        smoothed[rows],
-        rates,
-        dt=EXPOSURE,
-        times=centres[rows],
-        fractional_counts=True,
-    ).posterior
-    cuts = np.cumsum(blocks[:, 1] - blocks[:, 0])[:-1]
-    found = []
-    for piece, times in zip(
-        np.split(np.asarray(posterior), cuts),
-        np.split(centres[rows], cuts),
-        strict=True,
-    ):
-        segments = replay_segments(
-            env, piece, times, max_jump=max_jump, method="map", min_time_bins=MIN_ROWS
-        )
-        found.append(np.column_stack([segments.start_times, segments.end_times]))
-    return np.vstack(found)
-
-
-def _scan(model, trains) -> np.ndarray:
-    """Sequences of one side over the whole session, from its first spike."""
-    chosen = [trains[unit] for unit in model[1]]
-    start = min(train[0] for train in chosen if train.size)
-    stop = max(train[-1] for train in chosen if train.size) + STEP
-    return _sequences_in(model, *_summed_counts(chosen, start, stop))
-
-
-def _meets(rows, others, *, closed=False) -> np.ndarray:
-    """Which (n, 2) ``rows`` overlap any of ``others``; ``closed`` counts a touch."""
-    before, after = ("right", "left") if closed else ("left", "right")
-    started = np.searchsorted(np.sort(others[:, 0]), rows[:, 1], side=before)
-    ended = np.searchsorted(np.sort(others[:, 1]), rows[:, 0], side=after)
-    return started > ended
-
-
-def _eligible(sequences, events) -> np.ndarray:
-    """getEligibleSequences.m's first steps: overlap with a candidate, then 50 ms."""
-    from neurospatial.replay.methods import CAREY_2019
-
-    (criterion,) = CAREY_2019.criteria
-    lasting = sequences[:, 1] - sequences[:, 0] >= criterion.threshold - 1e-9
-    return sequences[_meets(sequences, events) & lasting]
-
-
-def _judged(rec, events, *, fit_on=None, decode=None):
-    """Sequences of each side in ``events``, and what the old event count gives.
-
-    The rate maps come from ``fit_on`` spikes and the decoding from ``decode``.
-    The last step of getEligibleSequences.m takes from each side what overlaps
-    the other side's eligible sequences.
-    """
-    fit_on = rec.spike_times if fit_on is None else fit_on
-    decode = rec.spike_times if decode is None else decode
-    left, right = (
-        _eligible(_scan(_rates_on_side(rec, side, fit_on), decode), events)
-        for side in ("left", "right")
-    )
-    hit_left, hit_right = _meets(events, left), _meets(events, right)
-    return {
-        "left": int(np.sum(~_meets(left, right, closed=True))),
-        "right": int(np.sum(~_meets(right, left, closed=True))),
-        "events": int(np.sum(hit_left | hit_right)),
-        "events_left": int(np.sum(hit_left & ~hit_right)),
-        "events_right": int(np.sum(hit_right & ~hit_left)),
-    }
-
-
-def _own_offsets(rec, draw):
-    """Null A's spikes: each unit shifted alone, circularly within the task."""
-    rng = np.random.default_rng(np.random.SeedSequence(NULL_SEED, spawn_key=(draw, 0)))
-    start, stop = rec.epochs["task"][0]
-    length = stop - start
-    shifted = []
-    for train in rec.spike_times:
-        moved = train.copy()
-        in_task = (train >= start) & (train < stop)
-        offset = rng.uniform(10.0, length - 10.0)
-        moved[in_task] = start + np.mod(train[in_task] - start + offset, length)
-        shifted.append(np.sort(moved))
-    return tuple(shifted)
-
-
-def _common_offset(rec, draw):
-    """Null B's spikes: every unit by one offset, circularly over the recording."""
-    rng = np.random.default_rng(np.random.SeedSequence(NULL_SEED, spawn_key=(draw, 1)))
-    start, stop = rec.times[0], rec.times[-1]
-    span = stop - start + 1e-3
-    offset = rng.uniform(10.0, span - 10.0)
-    return tuple(
-        np.sort(start + np.mod(train - start + offset, span))
-        for train in rec.spike_times
-    )
-
-
 @pytest.fixture(scope="module")
 def lfp(rec):
     samples, times = rec.lfp.fetch(("CSC03a",))
     return samples, times
-
-
-@pytest.fixture(scope="module")
-def detected(rec, lfp):
-    """``literature_methods.carey_2019`` as packaged, on the paper's channel."""
-    pytest.importorskip("ripple_detection.literature_methods")
-    from ripple_detection.literature_methods import run_method
-
-    from neurospatial.datasets._ripple import ripple_recording
-
-    samples, times = lfp
-    recording = ripple_recording(
-        rec, samples, times, example_ripples=rec.events["hand_labelled_swr"]
-    )
-    table = run_method("carey_2019", recording)
-    return table[["start_time", "end_time"]].to_numpy()
 
 
 @pytest.mark.realdata
@@ -744,7 +388,7 @@ def test_events_land_at_the_behavior_they_name(rec):
     ):
         times, rows = rec.events[name], rec.epochs[epochs]
         assert times.size == len(rows)
-        assert np.all(carey_2019._inside(times, rows[np.argsort(rows[:, 0])]))
+        assert np.all(times_in_intervals(rows[np.argsort(rows[:, 0])], times))
 
 
 @pytest.mark.realdata
@@ -763,210 +407,32 @@ def test_spikes_share_the_lfps_clock(rec, paper):
     assert per_bin.max() > 3 * np.median(per_bin)
 
 
-@pytest.mark.realdata
-def test_our_joint_score_is_the_papers_stored_score(rec, paper, lfp):
-    """The file's 50 examples, its LFP and its spikes give the paper's score.
+def _drawn_point_offset(path) -> float:
+    """Largest gap, in bins, between the code's and arc length's position of a drawn point.
 
-    This is the score before any event logic. It says the data are read right,
-    and that these 50 examples build the template of the published candidates,
-    which the metadata's 2017 date left open.
+    ``LinearizePos.m`` places a sample at its nearest drawn point ``k`` (from
+    1) of ``n`` and the code scales that to ``k / n * pathlength``;
+    ``trajectory_environment`` places it by arc length along the drawn path.
+    The two agree only when the drawn points are evenly spaced.
     """
-    pytest.importorskip("ripple_detection.literature_methods")
-    import ripple_detection as rd
-
-    samples, times = lfp
-    ripple = rd.carey_spectral_ripple_score(
-        times, samples[:, 0], 2000.0, rec.events["hand_labelled_swr"]
-    )
-    joint = np.sqrt(ripple * _mua_score(rec, times))
-    joint *= 0.5 / joint.mean()
-    assert np.corrcoef(joint, paper.data)[0, 1] > 0.99999
-    ours, theirs = joint > 4, paper.data > 4
-    assert np.sum(ours & theirs) / np.sum(ours | theirs) > 0.9999
-
-
-def _detector(rec, lfp, *, theta, speed, threshold):
-    """The detector with ``carey_2019``'s settings and these two inputs."""
-    pytest.importorskip("ripple_detection.literature_methods")
-    import ripple_detection as rd
-
-    from neurospatial.datasets._ripple import spike_counts
-
-    samples, times = lfp
-    events = rd.Carey_candidate_detector(
-        times,
-        None,
-        spike_counts(rec.spike_times, times, sampling_rate=2000.0).astype(np.float64),
-        speed,
-        2000.0,
-        ripple_score=rd.carey_spectral_ripple_score(
-            times, samples[:, 0], 2000.0, rec.events["hand_labelled_swr"]
-        ),
-        threshold_method="mean",
-        low_threshold=4.0,
-        high_threshold=4.0,
-        theta_lfp=theta,
-        speed_threshold=threshold,
-    )
-    return events[["start_time", "end_time"]].to_numpy()
+    steps = np.linalg.norm(np.diff(path, axis=0), axis=1)
+    arc = np.r_[0.0, np.cumsum(steps)] / steps.sum()
+    index = np.arange(1, len(path) + 1) / len(path)
+    return float(np.max(np.abs(index - arc)) * carey_2019.TRAJECTORY_BINS)
 
 
 @pytest.mark.realdata
-def test_agreement_of_the_packaged_method_with_the_papers_events(detected, paper):
-    """Pinned: 1,328 events; 73.5% of the paper's are found, 91.6% of ours are its.
-
-    A later change that moves these fails here. The cause of the gap is the
-    next test.
-    """
-    theirs = _intervals_of(paper)
-    assert len(theirs) == 1654
-    assert len(detected) == 1328
-    assert _share_overlapped(theirs, detected) == pytest.approx(0.7352, abs=5e-4)
-    assert _share_overlapped(detected, theirs) == pytest.approx(0.9157, abs=5e-4)
-
-
-@pytest.mark.realdata
-def test_the_papers_speed_and_theta_channel_close_the_gap(rec, lfp, paper):
-    """The named cause of the gap, with the paper's two inputs in its place.
-
-    The paper's speed is dxdt.m's, in pixels/s, smoothed over 0.5 s, against 10
-    pixels/s; ``carey_2019`` is given the session's speed (smoothed over
-    0.1 s) against 4 cm/s. The paper's theta is ``goodTheta``'s first channel;
-    ``carey_2019`` takes theta from the ripple channel.
-    """
-    theta, _ = rec.lfp.fetch((rec.params["theta_channel"],))
-    events = _detector(
-        rec, lfp, theta=theta[:, 0], speed=_papers_speed(lfp[1]), threshold=10.0
-    )
-    theirs = _intervals_of(paper)
-    assert len(events) == 1678
-    assert _share_overlapped(theirs, events) == pytest.approx(0.9861, abs=5e-4)
-    assert _share_overlapped(events, theirs) == pytest.approx(0.9720, abs=5e-4)
-
-
-@pytest.mark.realdata
-def test_decoding_rows_are_25_ms_windows_5_ms_apart(rec):
-    """What the worked result decodes: overlapping windows, truly summed."""
-    summed, smoothed, centres = _summed_counts(rec.spike_times, 3100.0, 3101.0)
-    # The density only spreads a spike across neighbouring windows.
-    assert smoothed.shape == summed.shape
-    assert not np.allclose(smoothed, summed)
-    assert np.all(smoothed >= 0)
-    assert np.allclose(np.diff(centres), 0.005)
-    assert centres[0] == pytest.approx(3100.0125)
-    assert summed.shape == (196, rec.n_units)
-    for row in (0, 77, 195):
-        edges = centres[row] - 0.0125, centres[row] + 0.0125
-        direct = [
-            np.searchsorted(train, edges[1]) - np.searchsorted(train, edges[0])
-            for train in rec.spike_times
-        ]
-        assert summed[row].tolist() == direct
-
-
-@pytest.mark.realdata
-def test_rate_maps_are_speed_gated_and_exclude_rest(rec):
-    """The gate is on: rest spikes and slow spikes do not reach the maps."""
-    from neurospatial import compute_spatial_rates
-
-    env, _, rates, _ = _rates_on_side(rec, "left", rec.spike_times)
-    assert rates.analysis_settings["min_speed"] == rec.params["min_speed"]
-    assert rates.analysis_settings["epochs"] == _trial_epochs(rec, "left").tolist()
-    # Trains firing only at rest, or only while slow in a trial, give empty maps.
-    epochs = _trial_epochs(rec, "left")
-    pedestal = rec.epochs["rest_left_pedestal"]
-    in_trial = carey_2019._inside(rec.times, epochs)
-    slow = rec.times[in_trial & (np.nan_to_num(rec._speed, nan=99.0) < 3.0)]
-    assert slow.size > 100
-    maps = compute_spatial_rates(
-        env,
-        [np.linspace(pedestal[0, 0], pedestal[0, 1], 500), slow],
-        rec.times,
-        rec.positions,
-        epochs=epochs,
-        min_speed=rec.params["min_speed"],
-        method="binned",
-        bandwidth=rec.params["bin_size"],
-    )
-    assert np.nansum(np.asarray(maps[0].firing_rate)) == 0.0
-    assert np.nansum(np.asarray(maps[1].firing_rate)) == 0.0
-
-
-@pytest.mark.realdata
-@pytest.mark.parametrize("side", ["left", "right"])
-def test_a_jump_is_the_codes_number_of_bins(rec, side):
-    """round(40 / (pathlength / 112)) bins continue a sequence, and one more ends it."""
-    from neurospatial.ops.distance import geodesic_distance_matrix
-
-    env, _, _, max_jump = _rates_on_side(rec, side, rec.spike_times)
-    distance = geodesic_distance_matrix(env, metric="bin_graph")
-    jump = _jump_bins(rec)
-    assert jump == 13
-    bins = np.arange(env.n_bins - jump - 1)
-    assert np.all(distance[bins, bins + jump] < max_jump)
-    assert np.all(distance[bins, bins + jump + 1] >= max_jump)
-
-
-@pytest.mark.realdata
-def test_worked_result_sequences_in_the_candidates(rec, detected):
-    """Level B, on the paper's code's route: above each of two nulls.
-
-    The count is of sequences left after the code's order: overlap with a
-    candidate, at least 50 ms, then removal against the other side. Null A
-    fits the rate maps on spikes with each unit shifted alone within the task,
-    which keeps each event's burst and breaks which place each cell codes.
-    Null B decodes all spikes shifted by one offset, which keeps co-firing and
-    moves it off the events.
-    """
-    record = carey_2019.WORKED_RESULT
-    seen = _judged(rec, detected)
-    count = seen["left"] + seen["right"]
-    assert record["ours"] == round(count / len(detected), 3)
-    assert (seen["left"], seen["right"]) == OURS_SEQUENCES
-    assert (seen["events"], seen["events_left"], seen["events_right"]) == OURS_EVENTS
-    fitted, moved = [], []
-    for draw in range(N_NULL):
-        sides = _judged(rec, detected, fit_on=_own_offsets(rec, draw))
-        fitted.append(sides["left"] + sides["right"])
-        sides = _judged(rec, detected, decode=_common_offset(rec, draw))
-        moved.append(sides["left"] + sides["right"])
-    assert (min(fitted), max(fitted)) == FITTED_RANGE
-    assert (min(moved), max(moved)) == MOVED_RANGE
-    assert round(float(np.percentile(fitted, 95)), 2) == FITTED_P95
-    assert round(float(np.percentile(moved, 95)), 2) == MOVED_P95
-
-
-@pytest.mark.realdata
-def test_the_papers_own_candidates_give_their_count(rec, paper):
-    seen = _judged(rec, _intervals_of(paper))
-    assert (seen["left"], seen["right"]) == PAPER_SEQUENCES
-
-
-@pytest.mark.realdata
-def test_the_left_share_over_the_papers_sessions():
-    """Exploratory, on the paper's candidates in its 19 sessions: see ACROSS_SESSIONS.
-
-    Sequences per rat beside Supplementary Fig. 6, and the left share by what
-    was restricted, beside the paper's 0.35 and 0.57. The paper's identity-shuffle
-    filter is not applied. The left share is not a reproduction of the
-    paper's finding: see the record for shifted rate maps (20 draws are recorded,
-    not rerun here).
-    """
-    record = carey_2019.ACROSS_SESSIONS
-    per_rat: dict[str, int] = {}
-    shares, restrictions, left_trials = [], [], []
+def test_r042s_drawn_points_are_unevenly_spaced():
+    """R042's bins are up to 4 bins from the code's; every other rat's within half a bin."""
+    offsets: dict[str, list[float]] = {}
     for session in sorted(carey_2019.PAPER_SESSIONS):
         rec = load("carey_2019", session)
-        seen = _judged(rec, _intervals_of(_paper_candidates(session)))
-        rat = session[:4]
-        per_rat[rat] = per_rat.get(rat, 0) + seen["left"] + seen["right"]
-        shares.append(seen["left"] / (seen["left"] + seen["right"]))
-        restrictions.append(rec.params["restriction"])
-        left_trials.append(float(np.mean(rec.trials.arm == "L")))
-    assert per_rat == record["sequences_per_rat"]
-    shares = np.array(shares)
-    food = np.array(restrictions) == "food"
-    assert round(float(shares[food].mean()), 3) == record["left_share_food"]
-    assert round(float(shares[~food].mean()), 3) == record["left_share_water"]
-    correlation = np.corrcoef(shares, left_trials)[0, 1]
-    assert round(float(correlation), 2) == record["r_with_left_trials"]
+        for side in ("left", "right"):
+            path = np.asarray(rec.params[f"{side}_trajectory"], dtype=float)
+            offset = _drawn_point_offset(path)
+            offsets.setdefault(session[:4], []).append(offset)
+    assert (round(min(offsets["R042"]), 2), round(max(offsets["R042"]), 2)) == (
+        3.73,
+        4.03,
+    )
+    assert max(max(v) for rat, v in offsets.items() if rat != "R042") < 0.5

@@ -182,19 +182,20 @@ class TestPublishedMethods:
     def test_spike_methods_call_random_events_replay_at_alpha(
         self, place_code, method, n_events
     ):
-        """Random events are replay at the shuffle test's rate, 0.04.
+        """Random events are replay at the shuffle test's rate, 0.05.
 
-        A random event's time bins are independent, so Karlsson & Frank's
-        and Wu's time-bin permutations are exact. Their counts at 0.04 and
-        at the levels of ``NULL_LEVELS`` are held to both ends of the 99%
-        interval. With 80% power, Wu's 1000 events detect a true rate of
-        0.064 at alpha (1.6 times 0.04) and 0.235 at the 0.2 level (1.2
-        times 0.19); Karlsson & Frank's 600 events, which cost twice as
-        much each, detect 0.071 (1.8 times) and 0.247 (1.3 times).
+        The three recipes count k / n, so with 99 shuffles P(p < 0.05) is
+        P(k <= 4) = 0.05. A random event's time bins are independent, so
+        Karlsson & Frank's and Wu's time-bin permutations are exact. Their
+        counts at 0.05 and at the levels of ``NULL_LEVELS`` are held to both
+        ends of the 99% interval. With 80% power, Wu's 1000 events detect a
+        true rate of 0.077 at alpha (1.5 times 0.05) and 0.245 at the 0.2
+        level (1.2 times 0.2); Karlsson & Frank's 600 events, which cost
+        twice as much each, detect 0.086 (1.7 times) and 0.259 (1.3 times).
 
         Tirole's p-value is the largest of three, which can only lower the
-        rate, so it is held to the interval's high end only: 13 of 150,
-        which a true rate of 0.112 exceeds with 80% power.
+        rate, so it is held to the interval's high end only: 15 of 150,
+        which a true rate of 0.126 exceeds with 80% power.
         """
         env, rates = place_code
         method = self._spike_method(method, n_shuffles=99)
@@ -223,6 +224,8 @@ class TestPublishedMethods:
             # of 10%.
             min_eligible=int(0.9 * n_events),
             conservative=len(method.nulls) > 1,
+            p_count=method.p_count,
+            p_comparison=method.p_comparison,
         )
 
     def test_silva_thresholds_correlation_and_jump(self, place_code):
@@ -523,14 +526,14 @@ class TestJointDecode:
         counts, grid = bin_spikes_in_time(
             list(event.spike_times), dt=DT, t_start=0.0, t_stop=event.duration
         )
-        share = decode_jointly(envs, counts, models, dt=DT).joint("a")
-        return envs, models, counts, grid, share
+        joint = decode_jointly(envs, counts, models, dt=DT)
+        return envs, models, counts, grid, joint
 
     def test_tirole_on_one_tracks_share_of_a_joint_decode(self, two_tracks):
-        envs, models, counts, grid, share = two_tracks
+        envs, models, counts, grid, joint = two_tracks
         result = detect_replay(
             envs,
-            share,
+            joint,
             grid,
             replay_method=_fast(TIROLE_2022),
             spike_counts=counts,
@@ -541,12 +544,28 @@ class TestJointDecode:
         )
         assert result.is_replay, result.summary()
 
-    def test_one_tracks_rate_maps_do_not_reproduce_a_joint_share(self, two_tracks):
-        envs, models, counts, grid, share = two_tracks
+    def test_other_rate_maps_do_not_reproduce_the_joint_decode(self, two_tracks):
+        envs, models, counts, grid, joint = two_tracks
         with pytest.raises(ValueError, match="does not reproduce posterior"):
             detect_replay(
+                envs,
+                joint,
+                grid,
+                replay_method=_fast(TIROLE_2022),
+                spike_counts=counts,
+                encoding_models={"a": models["a"], "b": 2.0 * models["b"]},
+                dt=DT,
+                template="a",
+                rng=0,
+            )
+
+    def test_a_bare_share_is_refused(self, two_tracks):
+        """A share's rows sum to its template's probability, not to 1."""
+        envs, models, counts, grid, joint = two_tracks
+        with pytest.raises(ValueError, match="pass result itself with template=name"):
+            detect_replay(
                 envs["a"],
-                share,
+                np.asarray(joint.joint("a")),
                 grid,
                 replay_method=_fast(TIROLE_2022),
                 spike_counts=counts,
@@ -554,11 +573,21 @@ class TestJointDecode:
                 dt=DT,
                 rng=0,
             )
+        with pytest.raises(ValueError, match="not a JointDecodingResult"):
+            detect_replay(
+                envs,
+                joint.conditional["a"].posterior,
+                grid,
+                replay_method=SILVA_2015,
+                template="a",
+            )
 
     def test_a_mapping_of_environments_needs_a_template(self, two_tracks):
-        envs, _, _, grid, share = two_tracks
+        envs, _, _, grid, joint = two_tracks
         with pytest.raises(ValueError, match="needs template"):
-            detect_replay(envs, share, grid, replay_method=SILVA_2015)
+            detect_replay(
+                envs, joint.conditional["a"].posterior, grid, replay_method=SILVA_2015
+            )
 
 
 class TestCompareStreamsAndPool:
@@ -832,7 +861,8 @@ class TestSegmentationRecipes:
         )
         null = tests[0].shuffles["place_field_circular"].null_scores
         assert set(np.unique(null)) <= {0.0, 1.0}
-        assert result.p_value == pytest.approx((null.sum() + 1) / (len(null) + 1))
+        # IGATA_2021 counts as the SI does: the share of surrogates, k / n.
+        assert result.p_value == pytest.approx(null.sum() / len(null))
         assert result.criteria["segment_path_length > 20"]
         assert result.is_replay
         assert result.p_value < 0.05
@@ -1017,8 +1047,12 @@ class TestSegmentationRecipes:
         assert p_value(False) < 1.0
 
     def test_chance_counts_every_template_of_a_joint_decode(self, place_code):
-        """Peak mass 0.02 on one track of two: 1.5 x chance is 0.015."""
-        env, rates = place_code
+        """Peak mass 0.02 on one track of two: 1.5 x chance is 0.015, not 0.03.
+
+        Over one track's 50 bins, 1.5 x chance would be 0.03, which 0.02
+        fails; a peak of 0.01 fails 0.015 too.
+        """
+        env, _ = place_code
         method = ReplayMethod(
             name="chance",
             reference="test",
@@ -1028,25 +1062,18 @@ class TestSegmentationRecipes:
                 relative_to={"min_peak_probability": "chance"},
             ),
         )
-        share = 0.02 * _one_hot(env, range(10))
+        sweep = _one_hot(env, range(10))
         times = _steps(10)
-        joint = detect_replay(
-            {"a": env, "b": env}, share, times, replay_method=method, template="a"
-        )
-        alone = detect_replay(env, share, times, replay_method=method)
-        assert joint.is_replay
-        assert not alone.is_replay
-        both = detect_replay(
-            env,
-            share,
-            times,
-            replay_method=method,
-            template="a",
-            encoding_models={"a": rates, "b": rates},
-        )
-        assert both.is_replay
-        with pytest.raises(ValueError, match="every template's rate maps"):
-            detect_replay(env, share, times, replay_method=method, template="a")
+        for envs in (env, {"outbound": env, "inbound": env}):
+            for p_outbound, replay in ((0.02, True), (0.01, False)):
+                result = detect_replay(
+                    envs,
+                    _joint_event(env, sweep, sweep, p_outbound),
+                    times,
+                    replay_method=method,
+                    template="outbound",
+                )
+                assert result.is_replay is replay
 
     def test_methods_without_segmentation_ignore_valid_time_bins(self, place_code):
         env, _ = place_code
@@ -1282,6 +1309,12 @@ def direction_track():
     )
 
 
+def _log(probability):
+    """Log template probabilities; a probability of 0 is -inf."""
+    with np.errstate(divide="ignore"):
+        return np.log(np.asarray(probability, dtype=float))
+
+
 def _joint_event(env, outbound, inbound, p_outbound):
     """A joint decode whose conditional posteriors are given row by row.
 
@@ -1293,7 +1326,7 @@ def _joint_event(env, outbound, inbound, p_outbound):
     times = _steps(len(outbound))
     return JointDecodingResult(
         template_names=("outbound", "inbound"),
-        template_probability=np.column_stack([p_outbound, 1.0 - p_outbound]),
+        log_template_probability=_log(np.column_stack([p_outbound, 1.0 - p_outbound])),
         conditional={
             "outbound": DecodingResult(posterior=outbound, env=env, times=times),
             "inbound": DecodingResult(posterior=inbound, env=env, times=times),
@@ -1630,7 +1663,7 @@ class TestRankOrderMethods:
         )
         assert result.is_replay
         assert result.score == pytest.approx(order)
-        assert result.p_value == pytest.approx(2 / 501)
+        assert result.p_value == 0.0  # k / n: no permutation is as extreme
 
     def test_diba_rejects_a_shuffled_order(self, place_code):
         env, rates = place_code
@@ -1833,7 +1866,8 @@ class TestRankOrderTemplates:
         inbound = rates[np.random.default_rng(7).permutation(40)]
         return env, {"outbound": rates, "inbound": inbound}
 
-    def test_diba_takes_the_template_the_event_is_replay_on(self, directions):
+    def test_diba_breaks_an_active_cell_tie_by_rho(self, directions):
+        """Both templates have the same 15 active cells; outbound has |rho| 1."""
         env, templates = directions
         result = detect_rank_order_replay(
             env,
@@ -1861,6 +1895,70 @@ class TestRankOrderTemplates:
         )
         assert result.template == "outbound"
         assert result.values["n_active_cells >= 5"] == 20.0
+
+    def test_diba_takes_more_active_cells_over_significance(self, place_code):
+        """Diba & Buzsáki 2007: an event detected on both templates goes to
+        the one with more participating cells, significant there or not.
+
+        Twenty cells fire in field order. On ``ordered`` only 12 of them are
+        template cells, and the event is significant; on ``scrambled`` all 20
+        are, in a shuffled field order, and it is not.
+        """
+        env, rates = place_code
+        ordered = rates.copy()
+        ordered[22:] = 1.0  # cells 22-39 peak below 5 Hz: not template cells
+        templates = {
+            "ordered": ordered,
+            "scrambled": rates[np.random.default_rng(7).permutation(40)],
+        }
+
+        def run(template=None):
+            return detect_rank_order_replay(
+                env,
+                _firing(range(10, 30)),
+                (1.0, 1.3),
+                templates,
+                rank_order_method=DIBA_BUZSAKI_2007,
+                template=template,
+                rng=0,
+            )
+
+        on_ordered, on_scrambled = run("ordered"), run("scrambled")
+        assert on_ordered.is_replay
+        assert on_ordered.values["n_active_cells >= 5"] == 12.0
+        assert not on_scrambled.is_replay
+        assert on_scrambled.values["n_active_cells >= 5"] == 20.0
+        assert all(on_scrambled.criteria.values())  # a candidate on scrambled
+        chosen = run()
+        assert chosen.template == "scrambled"
+        assert not chosen.is_replay
+
+    def test_diba_skips_a_template_the_event_is_no_candidate_on(self):
+        """More active cells on ``wide``, but under 30% of its 80 cells.
+
+        On ``narrow`` 10 of its 15 template cells fire: a candidate. On
+        ``wide`` 22 of 80 fire (27.5%), short of the 30% rule.
+        """
+        env = Environment.linear_track(
+            endpoints=[[0.0, 0.0], [200.0, 0.0]], bin_size=4.0, units="cm"
+        )
+        x = env.bin_centers[:, 0]
+        wide = 0.5 + 25.0 * np.exp(
+            -0.5 * ((x - np.linspace(0.0, 200.0, 80)[:, None]) / 5.0) ** 2
+        )
+        narrow = wide.copy()
+        narrow[15:] = 1.0  # cells 0-14 are its template cells
+        result = detect_rank_order_replay(
+            env,
+            _firing(range(5, 27), n_cells=80),
+            (1.0, 1.3),
+            {"wide": wide, "narrow": narrow},
+            rank_order_method=DIBA_BUZSAKI_2007,
+            rng=0,
+        )
+        assert result.template == "narrow"
+        assert result.values["n_active_cells >= 5"] == 10.0
+        assert all(result.criteria.values())
 
     def test_a_named_template_is_tested(self, directions):
         env, templates = directions
@@ -2224,7 +2322,7 @@ class TestWeightedCorrelationRecipes:
         times = _steps(10)
         event = JointDecodingResult(
             template_names=("outbound", "inbound"),
-            template_probability=np.full((10, 2), 0.5),
+            log_template_probability=np.log(np.full((10, 2), 0.5)),
             conditional={
                 "outbound": DecodingResult(
                     posterior=_one_hot(env, range(10)), env=env, times=times
@@ -2387,14 +2485,15 @@ class TestOlafsdottir:
     def test_detects_a_sweep(self, place_code):
         sweep = self._detect(*place_code, "sweep", seed=1)
         assert sweep.is_replay
-        assert sweep.p_value == pytest.approx(1 / 101)
+        assert sweep.p_value == 0.0  # k / n: no shuffle scores as high
 
     @pytest.mark.slow
     def test_calls_random_events_replay_at_alpha(self, place_code):
         """150 random events at the recipe's 100 shuffles and alpha = 0.025.
 
-        P(p < 0.025) is 2 / 101 for an exact test, so the 99% interval runs
-        from 0 to 8 replay events, and 4 are replay.
+        The recipe counts k / n, so P(p < 0.025) is P(k <= 2) = 3 / 101 for an
+        exact test, the 99% interval runs from 0 to 11 replay events, and 5
+        are replay.
 
         The place-field shift null still gives too many small p-values: 93
         of the 150 fall below 0.5 (62%), where an exact test gives 50 / 101
@@ -2415,9 +2514,10 @@ class TestOlafsdottir:
             # Every event passes the criteria; the minimum leaves a margin
             # of 10%.
             min_eligible=135,
+            p_count=OLAFSDOTTIR_2017.p_count,
         )
         assert_rejections_at_rate(
-            verdicts.replay, verdicts.exact_rate(OLAFSDOTTIR_2017.alpha)
+            verdicts.replay, verdicts.replay_rate(OLAFSDOTTIR_2017.alpha)
         )
         assert_rejections_at_rate(verdicts.below(0.5), 93 / 150)
         with pytest.raises(AssertionError, match="null cases rejected"):

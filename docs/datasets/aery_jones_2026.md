@@ -178,10 +178,9 @@ trials.
 `dt` 0.25 s, the loader's choice (the paper's decoder uses 2 ms bins);
 `train_epochs` / `test_epochs` the alternating 60 s blocks of the tracked span.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
+No result of the paper has been reproduced from these files.
 The paper's numbers are means over mice of per-session values, shown as plotted
 points, and its central results rest on a state-space decoder of linearized
 position in 2 ms bins and on trial outcomes. The files hold no trial table, and

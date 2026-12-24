@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import pickle
 from types import SimpleNamespace
 
@@ -391,7 +392,9 @@ class TestSegments:
         times = np.arange(20) * 0.005
         event = JointDecodingResult(
             template_names=("outbound", "inbound"),
-            template_probability=np.column_stack([np.full(20, 0.8), np.full(20, 0.2)]),
+            log_template_probability=np.log(
+                np.column_stack([np.full(20, 0.8), np.full(20, 0.2)])
+            ),
             conditional={
                 "outbound": DecodingResult(
                     posterior=np.eye(env.n_bins)[10:30], env=env, times=times
@@ -415,6 +418,42 @@ class TestSegments:
         assert result.tested_values["mean_mean_jump"] == pytest.approx(4.0)
         assert result.p_value == pytest.approx(1 / 100)
         assert result.is_replay
+
+    def test_a_tested_peak_reads_the_templates_share(self, place_code):
+        """The tested peak is the criterion's and trajectory_metrics' value.
+
+        Each time bin's peak is the template's probability (0.9 or 0.3)
+        times the conditional peak (1), so the mean is 0.6, not the
+        conditional's 1.
+        """
+        from neurospatial.decoding import DecodingResult, JointDecodingResult
+
+        env, _ = place_code
+        times = np.arange(10) * 0.02
+        share = np.tile([0.9, 0.3], 5)
+        event = JointDecodingResult(
+            template_names=("outbound", "inbound"),
+            log_template_probability=np.log(np.column_stack([share, 1 - share])),
+            conditional={
+                name: DecodingResult(
+                    posterior=np.eye(env.n_bins)[rows], env=env, times=times
+                )
+                for name, rows in (("outbound", range(10, 20)), ("inbound", [40] * 10))
+            },
+        )
+        public = trajectory_metrics(env, event, times, template="outbound")
+        assert public.mean_peak_probability == pytest.approx(0.6)
+        method = _method(
+            nulls=("column_cycle",),
+            n_shuffles=19,
+            tested_quantities={"mean_peak_probability": "greater"},
+            criteria=(ReplayCriterion("mean_peak_probability", ">=", 0.0),),
+        )
+        result = detect_replay(
+            env, event, times, replay_method=method, template="outbound", rng=0
+        )
+        assert result.values["mean_peak_probability >= 0"] == pytest.approx(0.6)
+        assert result.tested_values["mean_peak_probability"] == pytest.approx(0.6)
 
 
 class TestValidation:
@@ -504,6 +543,8 @@ class TestWidloskiFoster2025:
             "reference",
             "nulls",
             "n_shuffles",
+            "p_ties",
+            "p_comparison",
             "tested_quantities",
             "decoding",
             "notes",
@@ -548,3 +589,31 @@ class TestWidloskiFoster2025:
         assert result.segment is None
         assert not result.is_replay
         assert np.isnan(result.tested_p_values["mean_spread"])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"nulls": ("time_bin_permutation",), "tested_quantities": {}},
+        {
+            "nulls": (),
+            "tested_quantities": {},
+            "criteria": (ReplayCriterion("score", ">", 0.5),),
+        },
+        {"nulls": ("time_bin_permutation",)},
+    ],
+    ids=["score_tested", "score_untested", "with_tested_quantities"],
+)
+def test_a_partials_own_rng_reaches_the_score(place_code, sweep, changes):
+    """A seed fixed in ``functools.partial`` is kept, whether or not the score is tested."""
+    env, _ = place_code
+    posterior, times, _ = sweep
+    seen = []
+
+    def sampled(env, posterior, times, *, rng=0):
+        seen.append(rng)
+        return SimpleNamespace(score=1.0)
+
+    method = _method(score=functools.partial(sampled, rng=3), n_shuffles=5, **changes)
+    detect_replay(env, posterior, times, replay_method=method, rng=0)
+    assert set(seen) == {3}

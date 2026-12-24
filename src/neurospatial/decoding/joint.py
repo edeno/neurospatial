@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -32,6 +32,7 @@ from neurospatial.decoding._result import DecodingResult
 from neurospatial.decoding._time_bins import centered_bin_support, validate_dt
 
 if TYPE_CHECKING:
+    from neurospatial.decoding.likelihood import _PoissonRates
     from neurospatial.encoding.spatial import SpatialRatesResult
     from neurospatial.environment import Environment
 
@@ -46,10 +47,10 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
     ----------
     template_names : tuple of str
         Name of each rate-map set ("template"), in the order of the columns
-        of ``template_probability``.
-    template_probability : NDArray[np.float64], shape (n_time_bins, n_templates)
-        Probability that each template generated the spikes in each time
-        bin. Each row is non-negative and sums to 1.
+        of ``log_template_probability``.
+    log_template_probability : NDArray[np.float64], shape (n_time_bins, n_templates)
+        Natural log of the probability that each template generated the
+        spikes in each time bin. Each row's probabilities sum to 1.
     conditional : Mapping[str, DecodingResult]
         For each template, the posterior over its own bins given that it
         generated the spikes: each row sums to 1 over that template's bins.
@@ -58,12 +59,19 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
     ----------
     n_time_bins : int
         Number of decoded time bins.
+    template_probability : NDArray[np.float64], shape (n_time_bins, n_templates)
+        ``exp(log_template_probability)``. A template whose probability is
+        below about 1e-308 in a time bin has probability 0 here, but its
+        log probability stays finite.
 
     Notes
     -----
     The joint posterior of a template is its conditional posterior times
     its template probability, ``joint(name)``. Its rows sum, over all
-    templates, to 1.
+    templates, to 1. Where another template explains the spikes far better,
+    a template's joint posterior underflows to 0; the conditional posterior
+    and the log probability keep both parts exact, and the replay functions
+    read them from this result (pass it with ``template=``).
 
     The arrays are read-only copies the result owns, and ``conditional`` is
     a read-only mapping. Results compare equal only to themselves.
@@ -74,7 +82,7 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
     """
 
     template_names: tuple[str, ...]
-    template_probability: NDArray[np.float64]
+    log_template_probability: NDArray[np.float64]
     conditional: Mapping[str, DecodingResult]
 
     def __post_init__(self) -> None:
@@ -82,13 +90,13 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
         object.__setattr__(self, "template_names", tuple(self.template_names))
         object.__setattr__(
             self,
-            "template_probability",
-            read_only_copy(self.template_probability, np.float64),
+            "log_template_probability",
+            read_only_copy(self.log_template_probability, np.float64),
         )
         object.__setattr__(
             self, "conditional", MappingProxyType(dict(self.conditional))
         )
-        probability = self.template_probability
+        probability = self.log_template_probability
         problems = []
         if tuple(self.conditional) != self.template_names:
             problems.append(
@@ -97,7 +105,7 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
             )
         if probability.ndim != 2 or probability.shape[1] != len(self.template_names):
             problems.append(
-                "template_probability must have shape (n_time_bins, "
+                "log_template_probability must have shape (n_time_bins, "
                 f"{len(self.template_names)}), got {probability.shape}"
             )
         else:
@@ -106,23 +114,27 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
                 if result.n_time_bins != n_time:
                     problems.append(
                         f"conditional[{name!r}] has {result.n_time_bins} time "
-                        f"bins but template_probability has {n_time}"
+                        f"bins but log_template_probability has {n_time}"
                     )
             if (
-                not np.isfinite(probability).all()
-                or np.any(probability < 0)
-                or not np.allclose(probability.sum(axis=1), 1.0, atol=1e-6)
+                np.isnan(probability).any()
+                or np.any(probability > 0)
+                or (
+                    n_time > 0
+                    and not np.allclose(logsumexp(probability, axis=1), 0.0, atol=1e-6)
+                )
             ):
                 problems.append(
-                    "each template_probability row must be finite, "
-                    "non-negative and sum to 1"
+                    "each log_template_probability row must hold log "
+                    "probabilities (no NaN, at most 0) whose probabilities "
+                    "sum to 1"
                 )
         if problems:
             raise ValueError(
                 _format_error(
                     "JointDecodingResult: " + "; ".join(problems) + ".",
-                    why="row i of template_probability gives, for time bin i, "
-                    "the probability of each template, and conditional holds "
+                    why="row i of log_template_probability gives, for time bin "
+                    "i, the log probability of each template, and conditional holds "
                     "one posterior per template over the same time bins",
                     fix="build the result with decode_jointly()",
                 )
@@ -134,7 +146,7 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
             type(self),
             (
                 self.template_names,
-                np.array(self.template_probability),
+                np.array(self.log_template_probability),
                 dict(self.conditional),
             ),
         )
@@ -142,7 +154,14 @@ class JointDecodingResult(ReadOnlyArraysMixin, ResultMixin):
     @property
     def n_time_bins(self) -> int:
         """Number of decoded time bins."""
-        return int(self.template_probability.shape[0])
+        return int(self.log_template_probability.shape[0])
+
+    @property
+    def template_probability(self) -> NDArray[np.float64]:
+        """Probability of each template in each time bin, ``(n_time_bins, n_templates)``."""
+        probability = np.exp(self.log_template_probability)
+        probability.flags.writeable = False
+        return probability
 
     def joint(self, name: str) -> NDArray[np.float64]:
         """Joint posterior over one template's bins.
@@ -260,7 +279,7 @@ def decode_jointly(
     Returns
     -------
     JointDecodingResult
-        The probability of each template in each time bin, and each
+        The (log) probability of each template in each time bin, and each
         template's posterior over its own bins given that template.
 
     Raises
@@ -358,6 +377,60 @@ def decode_jointly(
     >>> int(counts[0].sum()), result.template_probability[0].round(2)
     (1, array([0.48, 0.52]))
     """
+    from neurospatial.decoding.posterior import _validate_spike_counts
+
+    spike_counts = np.asarray(spike_counts)
+    templates = _prepare_templates(
+        env, encoding_models, prior, len(spike_counts), dt=dt, validate=validate
+    )
+    if validate:
+        _validate_spike_counts(spike_counts)
+    log_probability, posteriors = _joint_posteriors(spike_counts, templates)
+    dt = float(dt)
+    return JointDecodingResult(
+        template_names=tuple(templates),
+        log_template_probability=log_probability,
+        conditional={
+            name: DecodingResult._from_owned_posterior(
+                posterior,
+                env=templates[name].env,
+                times=times,
+                spike_window=None,
+                time_support=centered_bin_support(times, dt),
+                interval_id=None,
+                dt=dt,
+            )
+            for name, posterior in posteriors.items()
+        },
+    )
+
+
+class _Template(NamedTuple):
+    """One template of a joint decode, checked and ready to decode with.
+
+    ``prior`` is the mass per bin, zero in excluded bins (``None`` is flat),
+    and ``log_total`` the log of the template's whole prior weight, excluded
+    bins included.
+    """
+
+    env: Environment
+    rates: _PoissonRates
+    prior: NDArray[np.float64] | None
+    log_total: NDArray[np.float64]
+
+
+def _prepare_templates(
+    env: Any,
+    encoding_models: Mapping[str, Any],
+    prior: Any,
+    n_time: int,
+    *,
+    dt: float,
+    validate: bool = True,
+) -> dict[str, _Template]:
+    """Check :func:`decode_jointly`'s inputs and build each template's terms."""
+    from neurospatial.decoding.posterior import _prepare_decode_inputs
+
     names = tuple(encoding_models)
     if len(names) < 2:
         raise ValueError(
@@ -385,18 +458,7 @@ def decode_jointly(
     if priors is None:
         _require_comparable_measures(envs)
 
-    from neurospatial.decoding.posterior import (
-        _posterior_blocks,
-        _prepare_decode_inputs,
-        _validate_spike_counts,
-    )
-
-    spike_counts = np.asarray(spike_counts)
-    if validate:
-        _validate_spike_counts(spike_counts)
-    n_time = len(spike_counts)
-    log_evidence = []
-    conditional = {}
+    templates = {}
     for name in names:
         context = f"{_OPERATION} template {name!r}"
         weights = _bin_measures(envs[name], context) if priors is None else priors[name]
@@ -410,41 +472,36 @@ def decode_jointly(
             validate=validate,
             context=context,
         )
-        posterior = np.empty((n_time, envs[name].n_bins))
+        templates[name] = _Template(envs[name], rates, weights, np.log(total))
+    return templates
+
+
+def _joint_posteriors(
+    spike_counts: NDArray[Any], templates: Mapping[str, _Template]
+) -> tuple[NDArray[np.float64], dict[str, NDArray[np.float64]]]:
+    """Log probability of each template, and the posterior given each."""
+    from neurospatial.decoding.posterior import _posterior_blocks
+
+    n_time = len(spike_counts)
+    log_evidence = []
+    posteriors = {}
+    for name, template in templates.items():
         # One block: the normalizer of the posterior under the template's
         # normalized prior is its evidence relative to its total weight.
         # Excluded bins lose their weight; normalizing spreads it over the
         # template's other bins, so its prior probability stays its full
         # total.
-        [(_, _, _, log_norm)] = _posterior_blocks(
+        [(_, _, posteriors[name], log_norm)] = _posterior_blocks(
             lambda start, stop: spike_counts[start:stop],
             n_time,
-            rates,
-            weights,
+            template.rates,
+            template.prior,
             time_chunk=max(n_time, 1),
             dtype=np.float64,
-            out=posterior,
         )
-        log_evidence.append(log_norm + np.log(total))
-        conditional[name] = DecodingResult._from_owned_posterior(
-            posterior,
-            env=envs[name],
-            times=times,
-            spike_window=None,
-            time_support=centered_bin_support(times, dt),
-            interval_id=None,
-            dt=dt,
-        )
-
-    log_evidence_array = np.column_stack(log_evidence)
-    template_probability = np.exp(
-        log_evidence_array - logsumexp(log_evidence_array, axis=1, keepdims=True)
-    )
-    return JointDecodingResult(
-        template_names=names,
-        template_probability=template_probability,
-        conditional=conditional,
-    )
+        log_evidence.append(log_norm + template.log_total)
+    evidence = np.column_stack(log_evidence)
+    return evidence - logsumexp(evidence, axis=1, keepdims=True), posteriors
 
 
 def _bin_measures(env: Environment, context: str) -> NDArray[np.float64]:

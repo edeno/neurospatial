@@ -62,7 +62,10 @@ and dispenser events, named as the lab's `getEvents_Tmaze.m` names them, and
 80 ms each. `rec.params["restriction"]` says what was withheld that day,
 `"layout"` where the food was, and `"in_paper"` whether the paper used the session.
 `rec.epochs["matched_left"]` and `["matched_right"]` are equal numbers of each
-side without the bad trials, the paper's rule.
+side without the bad trials, by the paper's code (`GetMatchedTrials.m`). When
+both sides have the same number of good trials, the code keeps every trial of
+each side, bad ones included, and so does the loader. In the 24 sessions this
+happens only on R042-2013-08-18, which has no bad trials.
 
 Sources read: the paper and its supplement (Nature Neuroscience 22, 1450-1459);
 the archive's `README.txt` and `datapackage.json`; the files; the paper's code
@@ -120,156 +123,18 @@ cm, within 30%, since the head and the pedestals reach past the maze.
 
 | `rec.params` | Value | Source |
 | --- | --- | --- |
-| `bin_size` | 3 cm | the paper: "approximately 3 cm per bin", for `rec.env`. `trajectory_environment` cuts a trajectory into 111 equal bins, as the paper's code does: about 3 cm, 2.3 cm on R042's shorter paths |
+| `bin_size` | 3 cm | the paper: "approximately 3 cm per bin", for `rec.env`. `trajectory_environment` cuts a trajectory into 111 bins of equal length along the drawn path: about 3 cm, 2.3 cm on R042's shorter paths. The paper's code bins the index of the nearest drawn point, scaled to `pathlength`, which gives equal bins only when the drawn points are evenly spaced. They nearly are for R044, R050 and R064 (0.37 to 0.42 cm apart; the two binnings stay within half a bin). R042's are 0.34 to 0.54 cm apart, so the code's bins there are 2.1 to 2.8 cm and ours lie up to 4.0 bins from them (`test_r042s_drawn_points_are_unevenly_spaced`). This binning is not changed |
 | `min_speed` | 5 cm/s | the run gate of the paper's code; its text says about 4 cm/s. Its code's detection gate is 10 pixels/s, 3.4 to 4.2 cm/s by axis and rat |
 | `pathlength` | from `keys.m` | the length the paper's code scales each trajectory to, cm |
 | `dt` | 0.25 s | our choice, for held-out decoding of running |
 | `analysis_epochs` | the trials | |
 | `train_epochs`, `test_epochs` | even and odd trials | held-out decoding |
 
-## Validation against the paper's events
+## Results from the paper
 
-The paper's code ships its candidate events, one file per session, and each
-stores the paper's joint score sample by sample. Its repository's license speaks
-of software and not of data, so the files are not redistributed; a test downloads
-one. So detection can be checked before any event logic.
-
-Run on the default session, `CSC03a`, with the 50 hand-labelled SWRs:
-
-| Step | Result |
-| --- | --- |
-| Our joint score against the stored one | r = 0.9999997; 99.99% of samples above 4 agree |
-| `literature_methods.carey_2019` as packaged | 1,328 events against the paper's 1,654; 73.5% of the paper's overlap ours, 91.6% of ours overlap the paper's |
-| With the paper's theta channel only | 1,363; 78.3% and 95.0% |
-| With the paper's speed only | 1,632; 92.9% and 94.1% |
-| With both | 1,678; 98.6% and 97.2% |
-
-The score matching says the data are read right and that these 50 examples build
-the published template. The gap is in two inputs, not in the score:
-
-- **Speed, the larger part.** The paper's `dxdt.m` picks an adaptive window up to
-  1 s, then smooths by 0.5 s, and thresholds 10 pixels/s. The session speed given
-  to the detector is smoothed by 0.1 s, against 4 cm/s, so it crosses the
-  threshold more often: of 4,628 events above the score threshold, 1,974 survive
-  it against 2,516.
-- **Theta channel.** `ripple_detection`'s `carey_2019` filters theta from the
-  ripple channel; the paper's code uses `goodTheta`, here the reference channel
-  `HS1R2`.
-
-Nothing was tuned. Use the packaged method as it is and expect fewer events, or
-pass the paper's two inputs to `Carey_candidate_detector` as
-`tests/datasets/test_carey_2019.py` does.
-
-## Worked result
-
-**Status: tested against chance (level B). Not met: 41 sequences against a null 95th
-percentile of 52.35.** This check finds 5.8% of planted replay in this session, so it
-cannot show whether these events hold replay. It tests the detection and decoder, and
-it is not a number of the paper, which states no count for one session.
-
-The analysis follows the paper's code where the code and the text differ, since the
-code made the published numbers.
-
-| Step | The paper's text | Here, from its code |
-| --- | --- | --- |
-| Run gate for rate maps | about 4 cm/s | 5 cm/s |
-| Poisson exposure | not stated | 5 ms for the 25 ms counts, as `DecodeZ.m` |
-| Position bins | about 3 cm | 111 over each drawn path: 2.76 and 2.86 cm on this session, 2.3 cm on R042 |
-| Largest step of a sequence | 40 cm | 13 bins, 17 for R042 |
-
-The whole session is counted in 25 ms windows stepped by 5 ms, on each trajectory's
-own units. As in `MakeQfromS.m`, each unit's 5 ms counts are first smoothed by a
-Gaussian of 2 ms SD, and the summed values are decoded with `fractional_counts=True`.
-Windows with at least 4 active cells, counted from the raw spikes, are decoded, and
-`replay_segments` finds sequences of at least 10 of them within each contiguous run, with the
-preset `CAREY_2019`'s rules in the code's bins. Then, in the
-code's order, each side keeps sequences that overlap a candidate and last at least
-50 ms, and loses any that overlap the other side's. One step is not applied: the
-paper's identity-shuffle filter, because in `Generate_DecSeqShuf.m`
-`shuf_Q(shuf_mask)` uses row numbers as linear indices, so every shuffled time bin is
-read from the session's first bin.
-
-The criterion and both nulls were fixed in writing for events, before any decode.
-The count moved to sequences before this count was seen, with the same draws and
-seeds. Event counts of an earlier route at 4 cm/s had been seen by then. The spike
-density was added later, once `decode_position` could take it, and written down before
-it ran. By then the count without it had been seen: 43 against 45.6, also not met. The
-criterion, nulls and draws did not change.
-
-| | Sequences | 95th percentile, 20 draws |
-| --- | --- | --- |
-| Our 1,328 candidates | 41 (9 left, 32 right) | |
-| Maps fitted with each unit's spikes shifted | 18 to 59, median 38 | 52.35 |
-| Decoded spikes all shifted by one offset | 0 to 8 | 8.0 |
-| The paper's 1,654 candidates | 45 (11 left, 34 right) | 64.5 and 9.0 |
-
-The criterion is not met. The count exceeds the second null and not the first, on
-our candidates and on the paper's. The first null keeps each event's burst and
-breaks only which place each cell codes, so a count of this size is what these fixed
-rules give without that code: a 50 ms sequence is about two independent 25 ms
-windows. The old count, candidates that a sequence overlaps before the two sides are
-compared, is 60 here, just above both 95th percentiles for that count, 59.65 and 10.05.
-The criterion now asks about sequences, the count the paper makes.
-
-Against the paper: Supplementary Fig. 6 gives 429 sequences for R050's six sessions,
-with no figure per session. Here the 41 are 9 left and 32 right, a left share of
-0.22 on a food-restricted day, where the paper's mean over food-restricted sessions
-is 0.35. The first null gives a median of 0.34, so this one session says nothing
-about that finding.
-
-**What the number can say.** We planted replay into each of the 1,328 candidates,
-once on each trajectory. Every spike kept its time. Within the candidate, the cell
-of each kept unit's spike was drawn from that side's rate maps along a real running
-path played 15 times faster. Each was then judged by the route above.
-
-| Planted into the 1,328 candidates, each side | Judged replay |
-| --- | --- |
-| Sweep along a path | 155 of 2,656, 5.8% |
-| Stays in one place | 175 of 2,656, 6.6% |
-| No position content | 93 of 2,656, 3.5% |
-
-Before the two sides are compared the sweep is 9.9%: a planted sequence that also
-decodes on the other side is removed. Recall depends on length: 0.1% of sweeps under
-60 ms are judged (2 of 1,440), 7.1% from 60 to 90 ms, and 24.2% at 90 ms or more (94
-of 388). The path stays inside the candidate, the median candidate is under 60 ms,
-and the rule needs 50 ms of it, so a real sequence that runs past its candidate's
-ends is not what this measures. This judge passes about one known replay in twenty
-at these spike counts, and it passes a stationary event as often. The real
-candidates' 3.1% is no more than events with no content pass. It is not a rate of
-replay, and a low share is not evidence that replay is absent. This is a limit of
-the number, not a measurement of these rats: planted events come from the model the
-decoder assumes, and compression 15 is a choice.
-
-### Across the paper's 19 sessions
-
-An exploratory run, with no criterion: the same analysis on the paper's own
-candidates in each of its sessions. It was written down before those sessions ran,
-and moved to this route before these counts were seen. `carey_2019.ACROSS_SESSIONS`
-holds the numbers, and a test pins the observed ones.
-
-| | R042 | R044 | R050 | R064 |
-| --- | --- | --- | --- | --- |
-| Sequences here | 1,196 | 90 | 391 | 1,842 |
-| The paper's sequences (Supplementary Fig. 6) | 1,257 | 95 | 429 | 1,999 |
-| Events with a sequence on one side, the old count | 1,134 | 89 | 378 | 1,767 |
-
-In all 3,519 against the paper's 3,780, without the step named above. With each
-unit's spikes shifted before fitting the maps, the same total is 2,854 to 3,407 over
-20 draws, median 3,086. So it is above every draw, but most of it is what the rules
-find anyway. Three of the 19 sessions pass the 95th percentile of their own null.
-
-The left share looks like the paper's main finding and is not a reproduction of it.
-It is 0.37 on food-restricted days and 0.58 on water-restricted days (the paper: 0.35
-and 0.57), z = -2.58 with the labels permuted, and it correlates -0.66 with the share
-of left trials (the paper: -0.54). But the shifted maps give the same difference: a
-median of -0.258 against the observed -0.207, and 16 of 20 draws reach it. The left
-share follows the share of kept units on the left (r = 0.89; 44% on food days, 54% on
-water days), and this analysis keeps units per side as the paper's code does. Why the
-kept units follow the restriction was not established. So this analysis cannot tell
-that shift from a bias of the decoder.
-
-All of this is measured on our analysis. This page does not assess the paper's own
-finding.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/carey_2019.md).
 
 ## Cite
 

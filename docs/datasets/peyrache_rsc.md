@@ -129,14 +129,11 @@ cm); a session outside 40 to 100 cm loads with a watch-out.
 `None` (no source read states a running threshold); `dt` 0.25 s and
 alternating 60 s `train_epochs` and `test_epochs`.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
-DANDI says the files were used for Figure 5F of the Current Biology paper,
-which was not read. The preprint, which was, analyses the RSC units' sleep
-dynamics pooled over sessions and gives no spatial or head-direction number for
-one session to check.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/peyrache_rsc.md).
 
 ## Cite
 
