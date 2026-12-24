@@ -548,6 +548,8 @@ class PreparedScene:
         """Consecutive valid samples in ``[start, stop)`` across a supported gap.
 
         One pair per gap: the interval that ends at a valid sample names it.
+        On a polar environment, samples on either side of the angle range's
+        edge are not joined.
         """
         intervals = np.arange(start, max(start, stop - 1))
         first, _ = self.gap_ends(position.sample_valid)
@@ -555,8 +557,12 @@ class PreparedScene:
             position.interval_valid[intervals] & position.sample_valid[intervals + 1]
         ]
         starts = first[ends]
-        inside = starts >= start
-        return starts[inside], ends[inside] + 1
+        joined = starts >= start
+        if position.angle_center is not None:
+            # A step across the edge of the angle range has no straight line.
+            angles = position.data[:, 1]
+            joined &= np.abs(angles[ends + 1] - angles[starts]) <= np.pi
+        return starts[joined], ends[joined] + 1
 
     def trail_capacity(self, position: Any) -> int:
         """The most samples any trail of ``position`` holds."""

@@ -236,6 +236,9 @@ class PositionOverlay(_Overlay):
         position at a time point. Dimensionality must match the environment
         (env.n_dims). The animation system handles coordinate transformation
         automatically, including axis swap and Y-axis inversion for proper display.
+        On a polar environment the rows are ``(distance, angle)``: between
+        samples the angle turns the short way, and a trail breaks where it
+        crosses the edge of the angle range.
     times : ndarray of shape (n_samples,), dtype float64, optional
         Timestamps for each position sample, in seconds. If None, samples are
         aligned to animation frames by sample index. Must be monotonically
@@ -404,6 +407,7 @@ class PositionOverlay(_Overlay):
             interp=self.interp,
             sample_valid=sample_valid,
             interval_valid=interval_valid,
+            angle_center=_angle_center(env),
         )
 
 
@@ -1616,6 +1620,7 @@ class EventOverlay(_Overlay):
                     interp=self.interp,
                     sample_valid=rows_valid,
                     interval_valid=rows_intervals,
+                    angle_center=_angle_center(env),
                 )
 
             # Compute frame indices (nearest frame for each event)
@@ -3174,6 +3179,10 @@ class PositionData(_SampledData):
         How views sample the rows between observations.
     sample_valid, interval_valid : ndarray of bool, optional
         Samples and intervals that may be used; see ``_SampledData``.
+    angle_center : float, optional
+        Middle of the environment's angle range, in radians, when the rows
+        are ``(distance, angle)``: between samples the angle then turns the
+        short way. None for Cartesian rows.
 
     See Also
     --------
@@ -3190,6 +3199,7 @@ class PositionData(_SampledData):
     # None accepts every finite row; __post_init__ always stores an array.
     sample_valid: NDArray[np.bool_] = None  # type: ignore[assignment]
     interval_valid: NDArray[np.bool_] = None  # type: ignore[assignment]
+    angle_center: float | None = None
 
     def __post_init__(self) -> None:
         """Resolve the rows' support."""
@@ -3219,6 +3229,7 @@ class PositionData(_SampledData):
             self.interval_valid,
             clock,
             interp=self.interp,
+            angle_center=self.angle_center,
         )
         return _moved(
             self,
@@ -4389,6 +4400,17 @@ def _require_allocentric(env: Any, overlay: str, *, why: str) -> None:
         fix="animate on the allocentric environment the animal moves in, or "
         "draw positions as (distance, angle) rows with PositionOverlay",
     )
+
+
+def _angle_center(env: Any) -> float | None:
+    """The middle of a polar environment's angle range, in radians.
+
+    None on a Cartesian environment, whose rows hold no angle.
+    """
+    if env.coordinate_system.kind != "polar":
+        return None
+    low, high = env.dimension_ranges[1]
+    return float((low + high) / 2)
 
 
 def _validate_video_env(env: Any) -> None:

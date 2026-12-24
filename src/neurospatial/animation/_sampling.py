@@ -18,6 +18,7 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._angles import wrap_angle
 from neurospatial._intervals import gap_endpoints, validate_max_gap
 from neurospatial._observation import (
     resolve_sample_support,
@@ -132,6 +133,7 @@ def _between(
     *,
     interp: Literal["linear", "nearest"],
     circular: bool,
+    angle_center: float | None,
 ) -> NDArray[np.float64]:
     """Sample between the valid rows ``left`` and ``right`` around each query."""
     fraction = (query_times - times[left]) / (times[right] - times[left])
@@ -146,7 +148,16 @@ def _between(
         sampled = np.arctan2(sine, cosine)
     else:
         weight = fraction.reshape((-1,) + (1,) * (values.ndim - 1))
-        sampled = (1 - weight) * values[left] + weight * values[right]
+        before, after = values[left], values[right]
+        if angle_center is not None:
+            # Turn the short way: past the edge of the angle range if need be.
+            after[:, 1] = before[:, 1] + wrap_angle(after[:, 1] - before[:, 1])
+        sampled = (1 - weight) * before + weight * after
+        if angle_center is not None:
+            beyond = np.abs(sampled[:, 1] - angle_center) > np.pi
+            sampled[beyond, 1] = angle_center + wrap_angle(
+                sampled[beyond, 1] - angle_center
+            )
     return sampled
 
 
@@ -159,6 +170,7 @@ def sample_at_times(
     sample_valid: NDArray[np.bool_],
     interval_valid: NDArray[np.bool_],
     circular: bool = False,
+    angle_center: float | None = None,
     gap_ends: GapEnds | None = None,
 ) -> NDArray[np.float64]:
     """Sample observed values; exact samples survive even beside a break.
@@ -166,7 +178,9 @@ def sample_at_times(
     Between samples both interpolation methods require a valid interval and
     sample between the valid rows that bound its gap, so missing rows behave
     as deleted ones. Nearest ties select the earlier observation. Circular
-    interpolation takes the short path on the unit circle. Queries outside
+    interpolation takes the short path on the unit circle, and
+    ``angle_center`` does the same for the angle column of ``(distance,
+    angle)`` rows, keeping samples within π of it. Queries outside
     the observed clock return NaN. The masks describe the rows, as
     :func:`resolve_support` returns them; values are not checked again.
     ``gap_ends`` is ``gap_endpoints(sample_valid)[:2]``, for callers that
@@ -200,6 +214,7 @@ def sample_at_times(
         end[interval],
         interp=interp,
         circular=circular,
+        angle_center=angle_center,
     )
     return result
 
@@ -276,6 +291,7 @@ def resample(
     *,
     interp: Literal["linear", "nearest"],
     circular: bool = False,
+    angle_center: float | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
     """Move observed rows and their support onto another clock.
 
@@ -294,6 +310,9 @@ def resample(
         How rows are sampled between observations.
     circular : bool, default=False
         Interpolate angles in radians on the unit circle.
+    angle_center : float, optional
+        Middle of the angle range, in radians, of ``(distance, angle)`` rows,
+        whose angle turns the short way between samples.
 
     Returns
     -------
@@ -314,6 +333,7 @@ def resample(
         sample_valid=sample_valid,
         interval_valid=interval_valid,
         circular=circular,
+        angle_center=angle_center,
     )
     valid = np.asarray(np.isfinite(samples.reshape(len(clock), -1)).all(axis=1))
     left = np.clip(
@@ -349,6 +369,7 @@ def sample_observation(
         sample_valid=sample_valid,
         interval_valid=interval_valid,
         circular=circular,
+        angle_center=getattr(item, "angle_center", None),
         gap_ends=gap_ends,
     )
     return np.asarray(sampled[0], dtype=np.float64)
