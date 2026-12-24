@@ -889,8 +889,9 @@ class EventOverlay(_Overlay):
     - Explicitly provided per event (for rewards, stimuli, zone events)
     - Interpolated from animal trajectory (for spikes, licks, animal-centric events)
 
-    Supports multiple event types with distinct colors and optional temporal
-    persistence (decay) to show recent event history.
+    Supports multiple event types with distinct colors. By default each event
+    stays on screen once it has occurred, so the events accumulate over the
+    animation; ``decay_frames`` shows only the recent ones.
 
     Parameters
     ----------
@@ -949,13 +950,13 @@ class EventOverlay(_Overlay):
     size : float, optional
         Marker diameter in logical screen pixels. Default is 8.0.
     decay_frames : int | None, optional
-        Number of frames over which event markers persist and fade.
+        How long an event's marker stays, in scene frames.
 
-        - None: Events appear only on their exact frame (instant)
-        - 0: Same as None (instant)
-        - >0: Events persist for N frames with decaying opacity
+        - None: every event stays once it has occurred (cumulative)
+        - 0: an event shows only on its own frame
+        - N > 0: an event stays for N more frames and fades
 
-        Default is None (instant, no decay).
+        Default is None.
     markers : str | dict[str, str] | None, optional
         Matplotlib marker code(s) ('o', 's', '^', 'v', 'd'), drawn by every
         backend.
@@ -987,7 +988,7 @@ class EventOverlay(_Overlay):
     size : float
         Marker size.
     decay_frames : int | None
-        Decay frame count.
+        Scene frames an event's marker stays; None keeps every past event.
     markers : str | dict[str, str] | None
         Marker styles.
     border_color : str
@@ -1092,13 +1093,13 @@ class EventOverlay(_Overlay):
             markers={"lick": "o", "reward": "s", "lever_press": "^"},
         )
 
-    With temporal decay (events visible for 5 frames)::
+    Only the recent events, each fading over the 5 frames after its own::
 
         events = EventOverlay(
             event_times=event_times,
             positions=trajectory,
             position_times=timestamps,
-            decay_frames=5,  # Recent events fade over 5 frames
+            decay_frames=5,
         )
     """
 
@@ -1297,8 +1298,10 @@ class EventOverlay(_Overlay):
         opacity : float, optional
             Base opacity for visible events (0.0-1.0). Default is 0.7.
         decay_frames : int | None, optional
-            Number of frames over which event markers persist and fade.
-            Default is None (instant).
+            How long an event's marker stays, in scene frames: None keeps
+            every event once it has occurred, 0 shows an event only on its
+            own frame, and N > 0 keeps it for N more frames as it fades.
+            Default is None.
         markers : str | dict[str, str] | None, optional
             Marker style(s). Default is None.
         border_color : str, optional
@@ -1411,8 +1414,10 @@ class EventOverlay(_Overlay):
         opacity : float, optional
             Base opacity for visible events (0.0-1.0). Default is 0.7.
         decay_frames : int | None, optional
-            Number of frames over which event markers persist and fade.
-            Default is None (instant).
+            How long an event's marker stays, in scene frames: None keeps
+            every event once it has occurred, 0 shows an event only on its
+            own frame, and N > 0 keeps it for N more frames as it fades.
+            Default is None.
         markers : str | dict[str, str] | None, optional
             Marker style(s). Default is None.
         border_color : str, optional

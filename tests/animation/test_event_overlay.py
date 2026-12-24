@@ -80,7 +80,7 @@ class TestEventOverlayBasicCreation:
 
         assert overlay.colors is None  # Auto-assign from tab10
         assert overlay.size == 8.0
-        assert overlay.decay_frames is None  # Instant (no decay)
+        assert overlay.decay_frames is None  # Every past event stays
         assert overlay.markers is None  # Default 'o'
         assert overlay.border_color == "white"
         assert (
