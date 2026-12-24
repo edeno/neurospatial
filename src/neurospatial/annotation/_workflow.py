@@ -195,6 +195,16 @@ class AnnotationProjectSession:
         if controls_dock is not None:
             controls_dock.show()
             controls_dock.raise_()
+        # napari's File menu has the save key for its own layers. With two owners
+        # Qt runs neither, so the editor holds the key while it is open.
+        save_key = QKeySequence(QKeySequence.StandardKey.Save)
+        self._lent_save_actions = [
+            action
+            for action in viewer.window.file_menu.actions()
+            if action.shortcut() == save_key
+        ]
+        for action in self._lent_save_actions:
+            action.setShortcut(QKeySequence())
         self._shortcuts = []
         for key, callback in (
             (QKeySequence.StandardKey.Save, self.save_project),
@@ -534,3 +544,6 @@ class AnnotationProjectSession:
             with suppress(RuntimeError):
                 shortcut.setEnabled(False)
                 shortcut.deleteLater()
+        for action in self._lent_save_actions:
+            with suppress(RuntimeError):
+                action.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))

@@ -132,9 +132,10 @@ bin_indices = env.bin_sequence(times, positions)
 | `M` | Cycle annotation mode (environment → hole → region → wall → landmark) |
 | `E` | Environment mode |
 | `R` | Region mode |
-| `3` | Move shape mode |
-| `4` | Edit vertices mode |
-| `Delete` | Remove selected shape |
+| `5` | Select and move shapes |
+| `4` | Edit vertices |
+| `3` or `Delete` | Remove the selected shape |
+| `Enter` | Finish the polygon or path being drawn |
 | `Escape` | Finish/cancel the current napari drawing operation |
 | `Ctrl`/`Cmd` + `S` | Save Project |
 | `Ctrl`/`Cmd` + `Z` | Undo (a brush stroke while painting an outline) |
@@ -829,7 +830,8 @@ pip install napari[all]
 
 ### Shapes don't appear
 
-Ensure you're in polygon drawing mode (default). Press `3` to move shapes or `4` to edit vertices.
+Ensure you're in polygon drawing mode (default). Press `P` to
+return to it after moving shapes (`5`) or editing vertices (`4`).
 
 ### Calibration appears wrong
 

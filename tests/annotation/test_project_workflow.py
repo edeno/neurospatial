@@ -1085,3 +1085,85 @@ def test_a_refused_bin_size_is_not_left_in_the_box(session_factory):
     assert session.bin_size == session.assist.bin_size.value() == 2.0
     assert "2 px bins" in session.assist.units_toggle.text()
     assert "Could not change output bin size" in session.assist.status.text()
+
+
+def test_documented_keys_act_with_the_annotations_layer_active(
+    session_factory, tmp_path
+):
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QApplication
+
+    path = tmp_path / "draft.annotation.npz"
+    _session, viewer, shapes, controls = session_factory(
+        initial_mode="environment", project_path=path
+    )
+    canvas = viewer.window._qt_viewer.canvas.native
+    role = controls.role_selector
+
+    def press(key, modifier=Qt.KeyboardModifier.NoModifier):
+        QTest.keyClick(canvas, key, modifier)
+        QApplication.processEvents()
+        controls.flush_pending()
+
+    assert viewer.layers.selection.active is shapes
+    press(Qt.Key.Key_R)
+    assert (role.value, str(shapes.mode)) == ("region", "add_polygon")
+    press(Qt.Key.Key_E)
+    assert (role.value, str(shapes.mode)) == ("environment", "add_polygon")
+    press(Qt.Key.Key_M)
+    assert role.value == "hole"
+
+    press(Qt.Key.Key_R)
+    corners = [(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)]
+    for finish in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+        _click_polygon(shapes, corners, cursor=(5.0, 23.0))
+        press(finish)
+        assert not shapes._is_creating
+        assert_allclose(shapes.data[-1], corners)
+
+    press(Qt.Key.Key_4)
+    assert str(shapes.mode) == "direct"
+    press(Qt.Key.Key_P)
+    assert str(shapes.mode) == "add_polygon"
+    press(Qt.Key.Key_5)
+    assert str(shapes.mode) == "select"
+    assert len(shapes.data) == 2
+    for remove in (Qt.Key.Key_3, Qt.Key.Key_Delete):
+        shapes.selected_data = {0}
+        press(remove)
+    assert len(shapes.data) == 0
+
+
+def test_save_and_history_shortcuts_reach_the_session(session_factory, tmp_path):
+    from qtpy.QtGui import QKeySequence
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QApplication
+
+    path = tmp_path / "draft.annotation.npz"
+    session, viewer, shapes, controls = session_factory(project_path=path)
+    window = viewer.window._qt_window
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    canvas = viewer.window._qt_viewer.canvas.native
+
+    def press(standard_key):
+        combination = QKeySequence(standard_key)[0]
+        QTest.keyClick(canvas, combination.key(), combination.keyboardModifiers())
+        QApplication.processEvents()
+
+    _draw_region(shapes, controls, [[1, 1], [1, 10], [10, 10], [10, 1]])
+    press(QKeySequence.StandardKey.Save)
+    assert len(AnnotationProject.load(path).shapes) == 1
+    press(QKeySequence.StandardKey.Undo)
+    assert len(shapes.data) == 0
+    press(QKeySequence.StandardKey.Redo)
+    assert len(shapes.data) == 1
+
+    # The save key goes back to napari's menu for later viewers.
+    save_key = QKeySequence(QKeySequence.StandardKey.Save)
+    menu = viewer.window.file_menu
+    assert save_key not in [action.shortcut() for action in menu.actions()]
+    session.dispose()
+    assert save_key in [action.shortcut() for action in menu.actions()]

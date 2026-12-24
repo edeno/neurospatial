@@ -178,9 +178,9 @@ def create_annotation_widget(
             "• M = cycle modes (environment → hole → region → wall → landmark)\n"
             "• E = environment mode\n"
             "• R = region mode\n"
-            "• 3 = move shape\n"
+            "• 5 = select and move shapes\n"
             "• 4 = edit vertices\n"
-            "• Delete = remove shape\n"
+            "• 3 or Delete = remove selected shape\n"
             "\n"
             "Note: Holes are subtracted from the environment boundary;\n"
             "walls are clipped to it."
@@ -509,16 +509,23 @@ def create_annotation_widget(
         viewer.status = _MODE_STATUS[role_selector.value]
 
     @viewer.bind_key("e")  # type: ignore[misc, unused-ignore]
-    def set_environment_mode(viewer: napari.Viewer) -> None:
+    def set_environment_mode(_source: Any) -> None:
         """Switch directly to environment (boundary) mode."""
         role_selector.value = "environment"
         viewer.status = _MODE_STATUS["environment"]
 
     @viewer.bind_key("r")  # type: ignore[misc, unused-ignore]
-    def set_region_mode(viewer: napari.Viewer) -> None:
+    def set_region_mode(_source: Any) -> None:
         """Switch directly to region mode."""
         role_selector.value = "region"
         viewer.status = _MODE_STATUS["region"]
+
+    shapes_layer = get_shapes()
+    if shapes_layer is not None:
+        # napari's Shapes layer has E and R for its ellipse and rectangle tools,
+        # and the active layer's keys win over the viewer's.
+        shapes_layer.bind_key("e", set_environment_mode, overwrite=True)
+        shapes_layer.bind_key("r", set_region_mode, overwrite=True)
 
     # --- Data Change Callback ---
     # Use events.data instead of mouse_drag_callbacks for reliable detection
