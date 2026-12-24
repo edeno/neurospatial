@@ -81,6 +81,8 @@ When the napari viewer opens:
      connections name the wall that closes them
    - A wall is clipped to the boundary, so it may start on or just past the
      boundary's edge
+   - By default a wall is moved onto the nearest bin edges; see
+     [Fitting Walls to the Bins](#fitting-walls-to-the-bins)
 
 5. **Press `M` again for landmark mode** (orange):
    - Name the landmark, then choose the napari tool by what it is: an
@@ -629,6 +631,31 @@ Higher values produce smoother polygons but may lose detail.
 
 Simplification does not repair self-intersections. Correct intersecting edges
 in the viewer before saving so that the intended area is unambiguous.
+
+## Fitting Walls to the Bins
+
+`wall_fit` says what to do with a bin that a drawn wall divides, as in
+`Environment.from_polygon`. The default, `"snap"`, keeps every bin and moves the
+wall onto the nearest bin edges. `"split"` keeps the wall where you drew it and
+cuts each bin it crosses.
+
+```python
+result = annotate_video("experiment.mp4", bin_size=2.0, wall_fit="split")
+```
+
+`"snap"` cannot place a wall that separates no two bin centers, such as the
+outline of a pillar smaller than a bin, or a wall traced just inside the
+boundary. Done then says so and keeps the editor open. Lower **Output bin
+size**, delete the wall, or save the project and reopen it with
+`"split"`; the project keeps that setting:
+
+<!-- docs-test: skip interactive viewer -->
+```python
+result = annotate_project("arena.annotation.npz", wall_fit="split")
+```
+
+[Environments](environments.md) describes both choices and which analyses
+accept split bins.
 
 ## Annotation Modes
 

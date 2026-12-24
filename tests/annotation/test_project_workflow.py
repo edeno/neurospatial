@@ -904,3 +904,32 @@ def test_a_point_region_outside_the_image_plane_is_refused_before_opening(annota
             initial_regions=Regions([Region("perch", "point", [1.0, 2.0, 3.0])]),
             mode="regions",
         )
+
+
+def test_wall_fit_split_exports_a_wall_that_snap_refuses(annotate, tmp_path):
+    """A pillar smaller than a bin blocks "snap"; the project keeps "split"."""
+    from shapely.geometry import box
+
+    def draw_pillar(session):
+        session.controls.role_selector.value = "wall"
+        session.controls.name_input.value = "pillar"
+        _draw_region(
+            session.layer, session.controls, [[41, 41], [41, 43], [43, 43], [43, 41]]
+        )
+        session.save_if_path()
+
+    path = tmp_path / "arena.annotation.npz"
+    annotate.edit = draw_pillar
+    arena = {"initial_boundary": box(0, 0, 100, 100), "bin_size": 10.0}
+    with pytest.raises(ValueError, match="cannot place wall 'pillar'"):
+        annotate.video(**arena, project_path=path)
+    split = annotate.video(**arena, wall_fit="split").environment
+    assert split.arena.wall_names == ("pillar",)
+    assert split.n_bins > 100
+
+    annotate.edit = lambda session: None
+    assert AnnotationProject.load(path).wall_fit == "snap"
+    resumed = annotate.project(path, wall_fit="split").environment
+    assert resumed.n_bins == split.n_bins
+    assert AnnotationProject.load(path).wall_fit == "split"
+    assert annotate.project(path).environment.n_bins == split.n_bins

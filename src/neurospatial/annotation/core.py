@@ -18,6 +18,7 @@ from neurospatial.annotation._types import (
     AnnotationConfig,
     MultipleBoundaryStrategy,
     RegionType,
+    WallFit,
 )
 
 # Module logger for debug output
@@ -86,6 +87,7 @@ def annotate_video(
     calibration: VideoCalibration | None = None,
     mode: Literal["environment", "regions", "both"] = "both",
     bin_size: float | None = None,
+    wall_fit: WallFit = "snap",
     initial_boundary: Polygon | NDArray[np.float64] | None = None,
     boundary_config: BoundaryConfig | None = None,
     # Individual params (can be overridden by config)
@@ -137,6 +139,16 @@ def annotate_video(
     bin_size : float, optional
         Bin size for environment discretization. Required if mode is
         "environment" or "both".
+    wall_fit : {"snap", "split"}, default="snap"
+        What to do with a bin that a drawn wall divides, as in
+        :meth:`Environment.from_polygon <neurospatial.Environment.from_polygon>`:
+        ``"snap"`` keeps every bin and moves the wall onto the nearest bin
+        edges; ``"split"`` keeps the wall where it was drawn and cuts each bin
+        it crosses. ``"snap"`` refuses a wall that separates no two bin
+        centers, such as the outline of a pillar smaller than a bin or a wall
+        traced just inside the boundary. It is stored with the project:
+        reopen the draft with ``annotate_project(path, wall_fit="split")`` to
+        change it.
     initial_boundary : Polygon or NDArray, optional
         Pre-drawn boundary for editing. Can be:
 
@@ -328,6 +340,7 @@ def annotate_video(
         bin_size=bin_size,
         simplify_tolerance=resolved.simplify_tolerance,
         multiple_boundaries=resolved.multiple_boundaries,
+        wall_fit=wall_fit,
     )
 
     # Process initial boundary (from polygon or positions)
@@ -361,6 +374,7 @@ def annotate_video(
 def annotate_project(
     project: AnnotationProject | str | Path,
     *,
+    wall_fit: WallFit | None = None,
     project_path: str | Path | None = None,
     overwrite: bool = False,
     autosave_interval: float | None = 30.0,
@@ -376,6 +390,10 @@ def annotate_project(
     ----------
     project : AnnotationProject or str or Path
         In-memory draft or saved project file. The source video is never opened.
+    wall_fit : {"snap", "split"}, optional
+        How drawn walls are fitted to the bins; see :func:`annotate_video`.
+        By default the project's own setting. A value given here replaces it,
+        also in later saves.
     project_path : str or Path, optional
         Destination for draft saves. When resuming a file, defaults to that file.
         For an in-memory project, choose a destination in the UI or pass one here.
@@ -439,6 +457,8 @@ def annotate_project(
             owner="annotate_project()",
             hint="pass an AnnotationProject or a project file path",
         )
+    if wall_fit is not None:
+        draft = draft._replace(wall_fit=wall_fit)
     project_saved = (
         source is not None
         and project_path is not None
@@ -553,6 +573,7 @@ def _run_annotation_editor(
             session.calibration,
             session.simplify_tolerance,
             project.multiple_boundaries,
+            wall_fit=project.wall_fit,
             point_regions=project.point_regions,
         )
         try:
@@ -1066,6 +1087,7 @@ def _process_annotation_results(
     simplify_tolerance: float | None,
     multiple_boundaries: MultipleBoundaryStrategy,
     *,
+    wall_fit: WallFit = "snap",
     point_regions: Sequence[Region] = (),
 ) -> AnnotationResult:
     """Convert napari shapes to AnnotationResult.
@@ -1084,6 +1106,8 @@ def _process_annotation_results(
         Polygon simplification tolerance.
     multiple_boundaries : MultipleBoundaryStrategy
         How to handle multiple environment boundaries.
+    wall_fit : {"snap", "split"}
+        How drawn walls are fitted to the bins.
     point_regions : sequence of Region
         Point regions in pixels that the result holds beside the drawn ones.
 
@@ -1193,7 +1217,7 @@ def _process_annotation_results(
         assert bin_size is not None  # Validated earlier
         logger.debug("Building environment with bin_size=%s", bin_size)
         environment = env_from_boundary_region(
-            env_boundary, bin_size, holes=holes, walls=walls
+            env_boundary, bin_size, holes=holes, walls=walls, wall_fit=wall_fit
         )
         logger.debug(
             "Created environment with %d bins, attaching %d regions",

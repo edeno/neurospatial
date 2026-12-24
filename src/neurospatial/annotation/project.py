@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 from neurospatial._results import read_only_copy
 from neurospatial._validation import (
     check_writable,
+    validate_choice,
     validate_finite_scalar,
     validate_instance,
     validate_integer_at_least,
@@ -32,6 +33,7 @@ from neurospatial.annotation._types import (
     AnnotationMode,
     MultipleBoundaryStrategy,
     RegionType,
+    WallFit,
 )
 from neurospatial.ops.transforms import VideoCalibration
 from neurospatial.regions import Region
@@ -215,6 +217,9 @@ class AnnotationProject:
         Nonnegative simplification tolerance used during export.
     multiple_boundaries : {"last", "first", "error"}
         Export policy when multiple environment boundaries are drawn.
+    wall_fit : {"snap", "split"}
+        How drawn walls are fitted to the bins on export, as in
+        :meth:`Environment.from_polygon <neurospatial.Environment.from_polygon>`.
     point_regions : sequence of Region
         Uniquely named ``kind="point"`` regions in pixel ``(x, y)``
         coordinates, such as goal locations. The editor neither shows nor
@@ -234,6 +239,7 @@ class AnnotationProject:
     bin_size: float | None
     simplify_tolerance: float | None
     multiple_boundaries: MultipleBoundaryStrategy
+    wall_fit: WallFit
     point_regions: tuple[Region, ...]
     _calibration: VideoCalibration | None = field(repr=False)
 
@@ -249,6 +255,7 @@ class AnnotationProject:
         bin_size: float | None = None,
         simplify_tolerance: float | None = None,
         multiple_boundaries: MultipleBoundaryStrategy = "last",
+        wall_fit: WallFit = "snap",
         point_regions: Sequence[Region] = (),
     ) -> None:
         """Validate a structurally complete snapshot of an editable draft."""
@@ -277,6 +284,9 @@ class AnnotationProject:
         if multiple_boundaries not in get_args(MultipleBoundaryStrategy):
             msg = f"Unknown multiple_boundaries policy {multiple_boundaries!r}."
             raise ValueError(msg)
+        validate_choice(
+            wall_fit, get_args(WallFit), name="wall_fit", owner="AnnotationProject"
+        )
         validate_finite_scalar(
             bin_size, name="bin_size", positive=True, none_allowed=True
         )
@@ -345,6 +355,7 @@ class AnnotationProject:
                 None if simplify_tolerance is None else float(simplify_tolerance),
             ),
             ("multiple_boundaries", multiple_boundaries),
+            ("wall_fit", wall_fit),
             ("point_regions", point_regions),
             ("_calibration", owned_calibration),
         ):
@@ -366,6 +377,7 @@ class AnnotationProject:
             "bin_size": self.bin_size,
             "simplify_tolerance": self.simplify_tolerance,
             "multiple_boundaries": self.multiple_boundaries,
+            "wall_fit": self.wall_fit,
             "point_regions": self.point_regions,
         }
         return AnnotationProject(self.frame, **(settings | changes))
@@ -402,6 +414,7 @@ class AnnotationProject:
             "bin_size": self.bin_size,
             "simplify_tolerance": self.simplify_tolerance,
             "multiple_boundaries": self.multiple_boundaries,
+            "wall_fit": self.wall_fit,
             "shapes": [
                 {
                     "shape_type": shape.shape_type,
@@ -493,6 +506,7 @@ class AnnotationProject:
                             "bin_size",
                             "simplify_tolerance",
                             "multiple_boundaries",
+                            "wall_fit",
                             "shapes",
                             "point_regions",
                         },
@@ -549,6 +563,7 @@ class AnnotationProject:
                         multiple_boundaries=cast(
                             "MultipleBoundaryStrategy", document["multiple_boundaries"]
                         ),
+                        wall_fit=document["wall_fit"],
                         point_regions=points,
                     )
             except _UnsupportedVersionError:
@@ -581,6 +596,7 @@ class AnnotationProject:
                     "bin_size": self.bin_size,
                     "simplify_tolerance": self.simplify_tolerance,
                     "multiple_boundaries": self.multiple_boundaries,
+                    "wall_fit": self.wall_fit,
                     "point_regions": self.point_regions,
                 },
             ),

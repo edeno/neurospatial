@@ -333,6 +333,11 @@ def test_display_preflight_allows_native_incomplete_and_complete_cardinalities()
             )
 
 
+def test_unknown_wall_fit_is_refused():
+    with pytest.raises(ValueError, match="wall_fit"):
+        AnnotationProject(np.zeros((8, 8, 3), dtype=np.uint8), wall_fit="bend")
+
+
 def test_point_regions_survive_save_load_and_copy(tmp_path):
     goal = Region("goal", "point", [3.25, 7.5], {"role": "reward", "wells": [1, 2]})
     project = AnnotationProject(
