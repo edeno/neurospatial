@@ -14,6 +14,7 @@ without napari.
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -909,6 +910,7 @@ class TrackGraphWidget:
 
         # Validation status (compact)
         self._validation_label = QLabel("")
+        self._validation_label.setWordWrap(True)
         layout.addWidget(self._validation_label)
 
         # Save and Close button - prominent
@@ -1243,12 +1245,14 @@ class TrackGraphWidget:
             self._edge_order_list.addItem(f"{i + 1}. ({edge[0]}, {edge[1]})")
 
         # Update validation status
-        _is_valid, errors, warnings = self.get_validation_status()
+        _is_valid, errors, cautions = self.get_validation_status()
         if errors:
             self._validation_label.setText(f"❌ {errors[0]}")
             self._validation_label.setStyleSheet("color: red;")
-        elif warnings:
-            self._validation_label.setText(f"⚠️ {warnings[0]}")
+        elif cautions:
+            self._validation_label.setText(
+                "\n".join(f"⚠️ {caution}" for caution in cautions)
+            )
             self._validation_label.setStyleSheet("color: orange;")
         else:
             self._validation_label.setText("✓ Valid")
@@ -1289,7 +1293,7 @@ class TrackGraphWidget:
         """
         from qtpy.QtWidgets import QMessageBox
 
-        is_valid, errors, warnings = self.get_validation_status()
+        is_valid, errors, cautions = self.get_validation_status()
 
         if not is_valid:
             QMessageBox.warning(
@@ -1304,19 +1308,24 @@ class TrackGraphWidget:
         )
 
         try:
-            prepare_track_graph_result(self._state, self._calibration)
+            with warnings.catch_warnings(record=True) as shown_on_close:
+                warnings.simplefilter("always")
+                prepare_track_graph_result(self._state, self._calibration)
         except (ValueError, IndexError) as error:
             QMessageBox.warning(
                 self._widget, "Validation Failed", f"Cannot save: {error}"
             )
             return False
 
-        # Show warnings but allow save
-        if warnings:
+        # Closing the window shows the result's own warnings, with the choice to
+        # keep editing. Show only the others here.
+        on_close = {str(warning.message) for warning in shown_on_close}
+        cautions = [caution for caution in cautions if caution not in on_close]
+        if cautions:
             QMessageBox.information(
                 self._widget,
                 "Warnings",
-                "Saved with warnings:\n• " + "\n• ".join(warnings),
+                "Saved with warnings:\n• " + "\n• ".join(cautions),
             )
 
         # Mark as saved

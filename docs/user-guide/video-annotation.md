@@ -507,8 +507,10 @@ it; the spacing control displays the unit. The automatic edge order begins at
 the start node and follows each arm or loop to its end before taking the next,
 so an animal running steadily along an arm moves steadily in linear position.
 Automatic gaps follow the selected edge order: 15 units wherever an edge does
-not begin where the previous one ends. Disconnected components are included in
-the result. Adding a
+not begin where the previous one ends. A track in separate pieces can be
+returned, for example two mazes in one image, but a missed connection looks the
+same: the panel and the **Check Annotations** dialog name the pieces and any
+nodes without an edge, so you can join them. Adding a
 node keeps a manual edge order and gaps; adding or deleting edges, or deleting
 nodes, returns to the automatic layout.
 

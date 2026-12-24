@@ -591,77 +591,50 @@ class TestValidation:
 
         assert state.get_effective_start_node() is None
 
-    def test_validate_returns_dict_with_expected_keys(self) -> None:
-        """validate returns a dict with 'valid', 'errors', 'warnings' keys."""
+    @staticmethod
+    def _state(n_nodes, edges):
         from neurospatial.annotation._track_state import TrackBuilderState
 
         state = TrackBuilderState()
-        state.add_node(0.0, 0.0)
-        state.add_node(10.0, 0.0)
-        state.add_edge(0, 1)
+        for i in range(n_nodes):
+            state.add_node(10.0 * i, 0.0)
+        for edge in edges:
+            assert state.add_edge(*edge)
+        return state
 
-        result = state.validate()
+    def test_separate_pieces_warn_before_the_missing_start_node(self) -> None:
+        """A track in two pieces can be saved, but says which nodes they hold."""
+        state = self._state(4, [(0, 1), (2, 3)])
 
-        assert isinstance(result, dict)
-        assert "valid" in result
-        assert "errors" in result
-        assert "warnings" in result
+        is_valid, errors, warnings = state.is_valid_for_save()
 
-    def test_validate_valid_graph(self) -> None:
-        """validate returns valid=True for a valid graph."""
-        from neurospatial.annotation._track_state import TrackBuilderState
+        assert is_valid
+        assert errors == []
+        assert len(warnings) == 2
+        assert "2 separate pieces: nodes 0, 1; nodes 2, 3" in warnings[0]
+        assert "start node" in warnings[1]
 
-        state = TrackBuilderState()
-        state.add_node(0.0, 0.0)
-        state.add_node(10.0, 0.0)
-        state.add_edge(0, 1)
+        assert state.add_edge(1, 2)
+        state.set_start_node(0)
+        assert state.is_valid_for_save() == (True, [], [])
 
-        result = state.validate()
+    def test_unconnected_nodes_are_named(self) -> None:
+        """Nodes without an edge are not track, and are not counted as pieces."""
+        state = self._state(5, [(0, 1), (1, 3)])
+        state.set_start_node(0)
 
-        assert result["valid"] is True
+        is_valid, _errors, warnings = state.is_valid_for_save()
 
-    def test_validate_invalid_graph_empty_state(self) -> None:
-        """validate returns valid=False for empty state."""
-        from neurospatial.annotation._track_state import TrackBuilderState
+        assert is_valid
+        assert len(warnings) == 1
+        assert "No edge reaches nodes 2, 4" in warnings[0]
 
-        state = TrackBuilderState()
+    def test_no_connection_warning_before_the_first_edge(self) -> None:
+        """While nodes are being placed the missing edge is the only problem."""
+        state = self._state(3, [])
+        state.set_start_node(0)
 
-        result = state.validate()
-
-        assert result["valid"] is False
-
-    def test_validate_invalid_graph_no_edges(self) -> None:
-        """validate returns valid=False for graph with no edges."""
-        from neurospatial.annotation._track_state import TrackBuilderState
-
-        state = TrackBuilderState()
-        state.add_node(0.0, 0.0)
-        state.add_node(10.0, 0.0)
-        # No edges
-
-        result = state.validate()
-
-        assert result["valid"] is False
-
-    def test_validate_uses_check_track_graph_validity(self) -> None:
-        """validate uses track_linearization.check_track_graph_validity when available."""
-        pytest.importorskip("track_linearization")
-
-        from neurospatial.annotation._track_state import TrackBuilderState
-
-        state = TrackBuilderState()
-        state.add_node(0.0, 0.0)
-        state.add_node(10.0, 0.0)
-        state.add_edge(0, 1)
-
-        result = state.validate()
-
-        # When track_linearization is available, it provides richer validation
-        # The result should have the expected structure
-        assert isinstance(result, dict)
-        assert "valid" in result
-        # check_track_graph_validity returns True for a valid simple graph
-        assert result["valid"] is True
+        assert state.is_valid_for_save() == (False, ["Need at least 1 edge"], [])
 
 
 class TestToTrackGraph:

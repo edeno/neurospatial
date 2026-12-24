@@ -23,6 +23,14 @@ def _enter_from_key(editor, mode):
     editor.press({"add_node": "2", "add_edge": "E", "delete": "3"}[mode])
 
 
+def _finish(editor):
+    """Leave a track that closes without a question: one edge and a start node."""
+    editor.nodes.selected_data = set(range(2, len(editor.state.nodes)))
+    editor.nodes.remove_selected()
+    editor.state.add_edge(0, 1)
+    editor.state.set_start_node(0)
+
+
 @pytest.mark.parametrize("enter", [_enter_from_dropdown, _enter_from_key])
 @pytest.mark.parametrize("before", ["add_node", "add_edge", "delete"])
 @pytest.mark.parametrize("mode", ["add_node", "add_edge", "delete"])
@@ -46,7 +54,7 @@ def test_a_click_does_what_the_chosen_mode_says(monkeypatch, enter, before, mode
             assert len(editor.state.nodes) == 3
             assert editor.nodes.selected_data == {1}
             assert editor.state.edges == [(1, 2)]
-        editor.state.set_start_node(0)
+        _finish(editor)
 
     run_track_editor(
         monkeypatch, use, initial_nodes=THREE_NODES, initial_edges=[(1, 2)]
@@ -80,7 +88,7 @@ def test_choosing_the_shown_mode_again_ends_panning(monkeypatch):
         editor.choose_mode("add_node")
         editor.click(400, 100)
         assert len(editor.state.nodes) == 4
-        editor.state.set_start_node(0)
+        _finish(editor)
 
     run_track_editor(
         monkeypatch, use, initial_nodes=THREE_NODES, initial_edges=[(0, 1), (1, 2)]
@@ -197,3 +205,62 @@ def test_panel_follows_a_node_just_placed(monkeypatch):
         editor.state.set_start_node(0)
 
     run_track_editor(monkeypatch, use, **FOUR_NODE_LINE)
+
+
+TWO_PIECES = {"initial_nodes": FOUR_NODES, "initial_edges": [(0, 1), (2, 3)]}
+
+
+@pytest.mark.parametrize("close", ["save button", "window"])
+def test_separate_pieces_are_reported_while_they_can_be_joined(monkeypatch, close):
+    """The panel and the closing dialog both name the pieces; editing goes on."""
+    dialogs = []
+
+    def keep_editing(messages):
+        dialogs.append(messages)
+        return True
+
+    def use(editor):
+        editor.state.set_start_node(0)
+        editor.widget.sync_from_state()
+        assert "2 separate pieces" in editor.panel_status
+        if close == "save button":
+            editor.widget._save_btn.click()
+        else:
+            editor.viewer.window._qt_window.close()
+        assert len(dialogs) == 1
+        assert len(dialogs[0]) == 1
+        assert "nodes 0, 1; nodes 2, 3" in dialogs[0][0]
+        # The editor is still open: join the pieces.
+        editor.press("E")
+        editor.click(200, 100)
+        editor.click(300, 100)
+        assert editor.panel_status == "✓ Valid"
+
+    result = run_track_editor(
+        monkeypatch, use, keep_editing_on_warnings=keep_editing, **TWO_PIECES
+    )
+    assert len(dialogs) == 1
+    assert result.edges == [(0, 1), (2, 3), (1, 2)]
+
+
+def test_separate_pieces_can_be_returned(monkeypatch):
+    """Two tracks in one image are a valid result; the script is told."""
+    with pytest.warns(UserWarning, match="2 separate pieces"):
+        result = run_track_editor(
+            monkeypatch, lambda editor: editor.state.set_start_node(0), **TWO_PIECES
+        )
+    assert result.edge_order == [(0, 1), (2, 3)]
+    assert result.to_environment(bin_size=10.0).n_bins == 20
+
+
+def test_panel_shows_every_warning(monkeypatch):
+    """One warning does not hide the next."""
+
+    def use(editor):
+        editor.widget.sync_from_state()
+        assert "2 separate pieces" in editor.panel_status
+        assert "No start node set" in editor.panel_status
+        assert editor.state.add_edge(1, 2)
+        editor.state.set_start_node(0)
+
+    run_track_editor(monkeypatch, use, **TWO_PIECES)

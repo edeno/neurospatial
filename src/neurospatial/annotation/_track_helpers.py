@@ -15,6 +15,7 @@ TrackBuilderState : State management for annotation session
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, NamedTuple
 
 import networkx as nx
@@ -311,12 +312,20 @@ def prepare_track_graph_result(
     ValueError
         If a nonempty draft is not a complete, valid track graph.
 
+    Warns
+    -----
+    UserWarning
+        If the track is in separate pieces, or a node has no edge.
+
     """
     if state.nodes or state.edges:
         valid, errors, _ = state.is_valid_for_save()
         if not valid:
             raise ValueError("Cannot save track graph: " + "; ".join(errors))
-    return build_track_graph_result(state, calibration)
+    result = build_track_graph_result(state, calibration)
+    for message in state.connection_warnings():
+        warnings.warn(message, UserWarning, stacklevel=2)
+    return result
 
 
 def build_track_graph_result(

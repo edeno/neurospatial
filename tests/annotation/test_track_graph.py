@@ -361,7 +361,7 @@ class TestAnnotateTrackGraphInitialData:
         initial_nodes = np.array([[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]])
 
         annotate_track_graph(
-            image=image, initial_nodes=initial_nodes, initial_edges=[(0, 1)]
+            image=image, initial_nodes=initial_nodes, initial_edges=[(0, 1), (1, 2)]
         )
 
         # Check state was populated
@@ -1103,7 +1103,21 @@ class TestInitialEdgeValidation:
         assert state.edges == [(0, 1), (1, 2)]
 
 
+def _return_despite_warnings(monkeypatch):
+    """Answer the Check Annotations dialog: some edits leave the graph in pieces."""
+    from neurospatial.annotation import _session
+
+    monkeypatch.setattr(_session, "_accept_with_warnings", lambda *_: True)
+
+
+# For tests whose edits leave the graph in pieces, which is not their subject.
+in_pieces = pytest.mark.filterwarnings(
+    "ignore:The track is in 2 separate pieces", "ignore:No edge reaches"
+)
+
+
 @pytest.mark.gui
+@in_pieces
 @pytest.mark.parametrize(
     "edit",
     [
@@ -1182,12 +1196,10 @@ def test_native_and_widget_edits_share_atomic_history(monkeypatch, edit):
             assert state.redo()
             widget.sync_from_state()
             assert state._snapshot() == after
-            # Leave a complete explicit layout for disconnected test graphs.
-            state.set_edge_order(list(state.edges))
-            state.set_edge_spacing([0.0] * max(0, len(state.edges) - 1))
         finally:
             captured["viewer"].close()
 
+    _return_despite_warnings(monkeypatch)
     monkeypatch.setattr(module, "create_track_widget", capture)
     monkeypatch.setattr(napari, "run", run)
     module.annotate_track_graph(
@@ -1240,8 +1252,6 @@ def test_native_duplicate_identity_and_rejected_assignment(monkeypatch, edit):
                 np.testing.assert_array_equal(
                     nodes.data, np.asarray(state.nodes)[:, ::-1]
                 )
-            state.set_edge_order(list(state.edges))
-            state.set_edge_spacing([0.0] * (len(state.edges) - 1))
         finally:
             captured["viewer"].close()
 
@@ -1256,6 +1266,7 @@ def test_native_duplicate_identity_and_rejected_assignment(monkeypatch, edit):
 
 
 @pytest.mark.gui
+@in_pieces
 @pytest.mark.parametrize("edit", ["delete", "label", "geometry", "preview"])
 def test_native_edges_and_labels_follow_graph_history(monkeypatch, edit):
     """The public session exports the graph displayed after native edits."""
@@ -1316,6 +1327,7 @@ def test_native_edges_and_labels_follow_graph_history(monkeypatch, edit):
             assert len(state.undo_stack) == depth
         captured["viewer"].window._qt_window.close()
 
+    _return_despite_warnings(monkeypatch)
     monkeypatch.setattr(module, "create_track_widget", capture)
     monkeypatch.setattr(napari, "run", run)
     result = module.annotate_track_graph(
@@ -1428,6 +1440,7 @@ def test_track_incomplete_window_close_retains_draft(monkeypatch, invalid_draft)
 
 
 @pytest.mark.gui
+@in_pieces
 @pytest.mark.parametrize("edit", ["delete", "geometry"])
 def test_native_fractional_edge_coordinates_preserve_exact_layer_contract(
     monkeypatch, edit
@@ -1471,6 +1484,7 @@ def test_native_fractional_edge_coordinates_preserve_exact_layer_contract(
             assert len(state.undo_stack) == depth
         assert captured["viewer"].window._qt_window.close()
 
+    _return_despite_warnings(monkeypatch)
     monkeypatch.setattr(module, "create_track_widget", capture)
     monkeypatch.setattr(napari, "run", run)
     result = module.annotate_track_graph(

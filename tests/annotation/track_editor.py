@@ -102,11 +102,19 @@ class TrackEditor:
         combo.textActivated.emit(combo.itemText(index))
 
 
-def run_track_editor(monkeypatch: Any, use: Any, **kwargs: Any) -> Any:
+def run_track_editor(
+    monkeypatch: Any,
+    use: Any,
+    *,
+    keep_editing_on_warnings: Any = lambda messages: False,
+    **kwargs: Any,
+) -> Any:
     """Open the editor, call ``use(editor)``, close it, and return the result.
 
-    ``kwargs`` go to ``annotate_track_graph``. ``use`` stands for the time the
-    napari window is open.
+    ``use`` stands for the time the napari window is open, and
+    ``keep_editing_on_warnings(messages)`` for the user's answer to the Check
+    Annotations dialog. A draft that cannot be saved is discarded, which raises.
+    ``kwargs`` go to ``annotate_track_graph``.
     """
     import napari
     from napari.components import ViewerModel
@@ -114,7 +122,7 @@ def run_track_editor(monkeypatch: Any, use: Any, **kwargs: Any) -> Any:
     from napari.utils.shortcuts import default_shortcuts
     from qtpy.QtWidgets import QApplication, QMainWindow, QMessageBox
 
-    from neurospatial.annotation import track_graph
+    from neurospatial.annotation import _session, track_graph
 
     app = QApplication.instance() or QApplication([])
     # napari binds its number keys when it creates a canvas.
@@ -162,6 +170,12 @@ def run_track_editor(monkeypatch: Any, use: Any, **kwargs: Any) -> Any:
     monkeypatch.setattr(napari, "Viewer", Viewer)
     monkeypatch.setattr(napari, "run", run)
     monkeypatch.setattr(track_graph, "create_track_widget", capture)
+    monkeypatch.setattr(
+        _session,
+        "_accept_with_warnings",
+        lambda _parent, messages: not keep_editing_on_warnings(messages),
+    )
+    monkeypatch.setattr(_session, "_keep_editing", lambda _parent, _error: False)
     for name in ("information", "warning"):
         monkeypatch.setattr(QMessageBox, name, unexpected_dialog)
     kwargs.setdefault("image", np.zeros((480, 640, 3), dtype=np.uint8))

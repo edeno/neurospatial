@@ -172,6 +172,12 @@ def annotate_track_graph(
         user discards it. The editor shows the problem first and lets the user
         keep editing.
 
+    Warns
+    -----
+    UserWarning
+        If the returned track is in separate pieces, or a node has no edge. The
+        editor shows this first and lets the user keep editing.
+
     Examples
     --------
     >>> # From video file

@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
 import networkx as nx
 import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial.annotation._track_types import TrackGraphMode
+
+
+def _listed(nodes: list[int], limit: int = 8) -> str:
+    """Join node numbers for a message, shortening a long list."""
+    shown = ", ".join(map(str, nodes[:limit]))
+    return shown if len(nodes) <= limit else f"{shown}, … ({len(nodes)} in all)"
 
 
 @dataclass
@@ -450,36 +456,43 @@ class TrackBuilderState:
 
         return graph
 
-    def validate(self) -> dict[str, Any]:
-        """Validate graph using track_linearization.check_track_graph_validity.
+    def connection_warnings(self) -> list[str]:
+        """Describe nodes and pieces of track that no edge joins to the rest.
 
-        Builds temporary graph in pixel coordinates for validation.
-        If track_linearization is not installed, performs basic validation
-        (at least 2 nodes and 1 edge).
+        Separate pieces are allowed, for example two mazes in one image, but
+        they are also what a missed connection looks like.
 
         Returns
         -------
-        dict
-            Validation report with keys 'valid', 'errors', 'warnings'.
-
-        Notes
-        -----
-        Full validation requires the track_linearization package. Without it,
-        only basic structural checks are performed (node/edge count).
+        list of str
+            One message per kind of break; empty for a track in one piece.
 
         """
-        try:
-            from track_linearization import check_track_graph_validity
-
-            graph = self.to_track_graph()
-            return cast("dict[str, Any]", check_track_graph_validity(graph))
-        except ImportError:
-            # Return basic validation if track_linearization not available
-            return {
-                "valid": len(self.nodes) >= 2 and len(self.edges) >= 1,
-                "errors": [],
-                "warnings": [],
-            }
+        if not self.edges:
+            return []
+        messages = []
+        components = [
+            sorted(nodes) for nodes in nx.connected_components(self.to_track_graph())
+        ]
+        pieces = [nodes for nodes in components if len(nodes) > 1]
+        unconnected = [
+            node for nodes in components if len(nodes) == 1 for node in nodes
+        ]
+        if len(pieces) > 1:
+            listed = "; ".join(f"nodes {_listed(nodes)}" for nodes in pieces)
+            messages.append(
+                f"The track is in {len(pieces)} separate pieces: {listed}. "
+                "The environment will have no path between them. If the animal "
+                "can move between them, connect them with an edge."
+            )
+        if unconnected:
+            messages.append(
+                f"No edge reaches node{'s' if len(unconnected) > 1 else ''} "
+                f"{_listed(unconnected)}, so the environment will leave "
+                f"{'them' if len(unconnected) > 1 else 'it'} out. "
+                "Connect or delete."
+            )
+        return messages
 
     def is_valid_for_save(self) -> tuple[bool, list[str], list[str]]:
         """Check if state is valid for saving.
@@ -500,6 +513,7 @@ class TrackBuilderState:
             errors.append("Need at least 2 nodes")
         if len(self.edges) < 1:
             errors.append("Need at least 1 edge")
+        warnings.extend(self.connection_warnings())
         if self.start_node is None and len(self.nodes) > 0:
             warnings.append("No start node set. Defaulting to Node 0.")
 
