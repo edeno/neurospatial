@@ -106,7 +106,12 @@ cm arm for each of the eight arms, 2 cm bins along the track. Where the
 maze lies comes from the maze trials' samples (an inferred ``Conversion``):
 eight directions 45 degrees apart are turned to fit the samples, each arm
 visited enough then takes the principal axis of its samples beyond the
-platform, and the centre is the point nearest those axes in least squares. The track's width is a placement tolerance measured from the
+platform, and the centre is the point nearest those axes in least squares.
+This is repeated around each new centre until the centre settles, because the
+first centre, the middle of the samples' extent, is off the maze's where the
+mouse skipped neighbouring arms. Neighbouring arms that do not come out about
+45 degrees apart have a watch-out, and so does a centre that does not settle.
+The track's width is a placement tolerance measured from the
 samples, at least the stated 10 cm arm width.
 
 Analysis choices (``params``):
@@ -186,6 +191,14 @@ PLATFORM_MARGIN = 5.0
 #: Half-width of the angular sector (as a share of the angle between arms)
 #: whose samples fit an arm.
 SECTOR = 0.5
+#: The placement repeats until the centre moves less than ``SETTLED`` cm, for
+#: at most ``MAX_PASSES`` passes, after which a watch-out says it did not
+#: settle. The offered days settle within 7.
+SETTLED = 0.05
+MAX_PASSES = 25
+#: Neighbouring arms whose angle apart differs from the octagon's 45 degrees by
+#: more than this, degrees, get a watch-out. On the offered days they are 38 to 50 apart.
+SPACING_TOLERANCE = 10.0
 #: The share of samples the placement tolerance leaves outside the track.
 TOLERANCE_QUANTILE = 0.99
 _PAPER = "Shipley et al. 2026, Methods, PMC7619514"
@@ -333,7 +346,7 @@ def load_session(
     in_maze = np.zeros(len(times), dtype=bool)
     for start, stop in zip(starts[~rest], ends[~rest], strict=True):
         in_maze[start:stop] = True
-    graph, placement_evidence = star_graph(positions[in_maze])
+    graph, placement_evidence, doubts = star_graph(positions[in_maze])
     env, placement = _declared_star(graph, positions, placement_evidence, entry.session)
     table = unit_table(rows, good)
     mouse = entry.session.split("_")[0]
@@ -429,6 +442,7 @@ def load_session(
             *WATCH_OUTS.get(entry.session, ()),
             fit.watch_out,
             *fit.slow_watch_outs,
+            *doubts,
             *_genotype_watch_out(mouse),
             _direction_watch_out(dirs, displacement),
             _PROCESSED,
@@ -638,15 +652,20 @@ def unit_table(rows: list[dict[str, str]], good: NDArray[np.int64]) -> pd.DataFr
     )
 
 
-def star_graph(maze_positions: NDArray[np.float64]) -> tuple[nx.Graph, str]:
+def star_graph(
+    maze_positions: NDArray[np.float64],
+) -> tuple[nx.Graph, str, tuple[str, ...]]:
     """The stated radial maze placed on the maze trials' samples.
 
     Eight directions 45 degrees apart (the arms of a regular octagon) are
     turned to fit the samples' angular histogram around the middle of their
     extent. Each arm with at least ``MIN_ARM_SAMPLES`` samples in its sector
     beyond the platform then takes the principal axis of those samples, and
-    the centre is the point nearest those axes in least squares; the sectors
-    are taken again around that centre and the arms refitted once. An arm
+    the centre is the point nearest those axes in least squares. The octagon
+    is turned and the arms fitted again around each new centre until the
+    centre moves less than ``SETTLED`` cm: where the mouse skipped
+    neighbouring arms, the middle of the samples' extent is far from the
+    maze's centre, and directions taken around it point at no arm. An arm
     with fewer samples keeps its direction from the octagon. From the centre
     each arm has a node at the platform's edge (half the stated platform
     diameter) and one at the arm's end (the stated arm length past it).
@@ -665,6 +684,11 @@ def star_graph(maze_positions: NDArray[np.float64]) -> tuple[nx.Graph, str]:
         The placement's evidence: the arms' directions, how far the fitted
         axes pass from the centre and how far the samples reach along each
         arm.
+    doubts : tuple of str
+        A watch-out where the centre still moved ``SETTLED`` cm or more in
+        the last pass, and one where two neighbouring arms lie more than
+        ``SPACING_TOLERANCE`` degrees off the octagon's 45 degrees apart;
+        else empty.
 
     Raises
     ------
@@ -677,9 +701,8 @@ def star_graph(maze_positions: NDArray[np.float64]) -> tuple[nx.Graph, str]:
     samples = maze_positions[tracked_mask(maze_positions)]
     low, high = np.percentile(samples, [0.5, 99.5], axis=0)
     centre = (low + high) / 2
-    directions = _octagon(samples, centre)
-    for _ in range(2):
-        units, fitted = _arm_axes(samples, centre, directions)
+    for _ in range(MAX_PASSES):
+        units, fitted = _arm_axes(samples, centre, _octagon(samples, centre))
         lines = [(mean, units[k]) for k, mean in fitted.items()]
         if len(lines) < 2:
             msg = (
@@ -689,8 +712,10 @@ def star_graph(maze_positions: NDArray[np.float64]) -> tuple[nx.Graph, str]:
             raise ValueError(msg)
         projector = sum(np.eye(2) - np.outer(u, u) for _, u in lines)
         target = sum((np.eye(2) - np.outer(u, u)) @ m for m, u in lines)
-        centre = np.linalg.solve(projector, target)
-        directions = [float(np.arctan2(u[1], u[0])) for u in units]
+        previous, centre = centre, np.linalg.solve(projector, target)
+        moved = float(np.linalg.norm(centre - previous))
+        if moved < SETTLED:
+            break
     radius = PLATFORM / 2
     graph = nx.Graph()
     graph.add_node("centre", pos=(float(centre[0]), float(centre[1])))
@@ -732,7 +757,42 @@ def star_graph(maze_positions: NDArray[np.float64]) -> tuple[nx.Graph, str]:
         f"stated {radius + ARM_LENGTH:.2f} cm ({ARM_LENGTH:g} cm arms from a "
         f"{PLATFORM:g} cm platform)"
     )
-    return graph, evidence
+    return graph, evidence, (*_unsettled(moved), *_uneven_arms(units))
+
+
+def _unsettled(moved: float) -> tuple[str, ...]:
+    """A watch-out where the last pass still moved the centre, by ``moved`` cm."""
+    if moved < SETTLED:
+        return ()
+    return (
+        f"The maze's placement did not settle: its centre still moved {moved:.3g} cm "
+        f"in the last of {MAX_PASSES} fits to the samples (under {SETTLED:g} cm is "
+        f"settled; rec.env's bins are {BIN_SIZE:g} cm). The maze may lie off by "
+        "that much or more: plot rec.positions over rec.env before using rate "
+        "maps, linear positions or arm labels.",
+    )
+
+
+def _uneven_arms(units: list[NDArray[np.float64]]) -> tuple[str, ...]:
+    """A watch-out where neighbouring arms are not about 45 degrees apart."""
+    angles = np.degrees([np.arctan2(u[1], u[0]) for u in units])
+    order = np.argsort(angles)
+    gaps = np.diff(np.r_[angles[order], angles[order[0]] + 360.0])
+    step = 360.0 / N_ARMS
+    off = np.flatnonzero(np.abs(gaps - step) > SPACING_TOLERANCE)
+    if not off.size:
+        return ()
+    pairs = ", ".join(
+        f"arm_{order[k]} and arm_{order[(k + 1) % N_ARMS]} {gaps[k]:.0f} degrees"
+        for k in off
+    )
+    return (
+        f"The maze may be placed wrongly: its arms are {step:g} degrees apart "
+        f"(an octagon), but the placed ones are not: {pairs}. The arms' "
+        "directions are fitted to the samples, so an arm there may be missing "
+        "from rec.env or lie where the maze has none. Plot rec.positions over "
+        "rec.env before using rate maps, linear positions or arm labels.",
+    )
 
 
 def _octagon(samples: NDArray[np.float64], centre: NDArray[np.float64]) -> list[float]:

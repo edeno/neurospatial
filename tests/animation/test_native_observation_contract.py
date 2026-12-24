@@ -116,7 +116,7 @@ def test_object_vector_consumers_share_full_recording_finite_peak(env, monkeypat
     # separate napari tests and must not require optional packages in this test.
     monkeypatch.setattr(_napari_scene, "set_spatial_units", lambda *args: None)
     monkeypatch.setattr(
-        _napari_scene, "screen_point_options", lambda size: {"size": size}
+        _napari_scene, "screen_point_options", lambda pixels, size: {"size": size}
     )
 
     calls = []
@@ -148,6 +148,8 @@ def test_object_vector_consumers_share_full_recording_finite_peak(env, monkeypat
         native_napari._helper = PreparedScene(scene)
         native_napari._updates, native_napari._layers = [], []
         native_napari._panel_stacks = {None: []}
+        native_napari._bin_size = native_napari._pixels_per_unit = 1.0
+        native_napari._line_layers = []
         native_napari.viewer = SimpleNamespace(
             add_vectors=lambda points, **kwargs: SimpleNamespace(data=points, **kwargs),
             add_points=lambda points, **kwargs: SimpleNamespace(data=points, **kwargs),

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
+import re
 import shutil
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -46,6 +49,9 @@ def _write_set(path, start: str, duration: int, gains: dict[int, int]) -> None:
     lines = [*_common(path.stem, start, duration), "ADC_fullscale_mv 1500"]
     lines += [f"gain_ch_{ch} {gains.get(ch, 10000)}" for ch in range(64)]
     lines += ["lightBearing_1 0", "EEG_ch_1 33", "saveEEG_ch_1 1", "EEG_ch_2 0"]
+    # EEG slot 1 is stored on channel 33 (T9.1), whose input is the negated
+    # reference: the wire of channel 36 counted from 0, T10.1.
+    lines += ["modeanalog32 1", "mode_ch_32 3", "b_in_ch_32 36"]
     path.write_text("\r\n".join(lines) + "\r\n", encoding="latin-1")
 
 
@@ -147,12 +153,15 @@ def day(tmp_path_factory):
     rest = np.full((1500, 4), 1023)
     rest[:, :2] = [40, 50]
     _write_pos(folder / f"{REST}.pos", "10:02:00", 30, rest)
+    # A cluster has one mean waveform on the track and in the rest, so the
+    # rest's ids are the track's.
+    shapes = rng.integers(-60, 100, size=(3, 4, 50))
     spikes = {}
     for stem, duration in ((TRACK, 60), (REST, 30)):
         for tetrode in (1, 9):
             stamps = np.sort(rng.integers(0, duration * 96000, size=40))
-            waves = rng.integers(-60, 100, size=(40, 4, 50))
             clusters = rng.integers(0, 3, size=40)
+            waves = shapes[clusters] + rng.integers(-5, 6, size=(40, 4, 50))
             _write_tetrode(folder / f"{stem}.{tetrode}", "", duration, stamps, waves)
             if not (stem == REST and tetrode == 1):
                 _write_cut(folder / f"{stem}_{tetrode}.cut", stem, clusters)
@@ -227,6 +236,171 @@ def test_spike_times_are_on_the_days_clock_and_units_join_the_trials(day):
     assert not any(name.endswith("_c0") for name in rec.units.index)
     # Tetrode 1 is unsorted in the rest: none of its units fire there.
     assert (rec.units.loc[["T1_c1", "T1_c2"], "n_spikes_rest"] == 0).all()
+
+
+def _renumbered_rest(day, tmp_path):
+    """The day with the rest's tetrode 9 cut again: its clusters 1 and 2 swapped."""
+    _, entry, folder, spikes, *_ = day
+    copy = tmp_path / folder.name
+    shutil.copytree(folder, copy)
+    swapped = np.array([0, 2, 1])[spikes[REST, 9][2]]
+    _write_cut(copy / f"{REST}_9.cut", REST, swapped)
+    return entry, copy, swapped
+
+
+def test_clusters_renumbered_in_the_rest_are_units_of_their_own(day, tmp_path):
+    """The rest's id 2 is the track's cell 1: one id is not one cell, so no join."""
+    _, _, _, spikes, *_ = day
+    entry, copy, swapped = _renumbered_rest(day, tmp_path)
+    with pytest.warns(
+        UserWarning, match="No CA1 unit is followed from the track to the rest"
+    ) as caught:
+        rec = olafsdottir_2016.load_session(entry, copy)
+    assert len(caught) == 1
+    assert str(caught[0].message) in rec.watch_outs
+    assert list(rec.units.index) == [
+        "T1_c1", "T1_c2", "T9_c1", "T9_c2", "T9_c1_rest", "T9_c2_rest",
+    ]  # fmt: skip
+    trains = dict(zip(rec.units.index, rec.spike_times, strict=True))
+    track_times, _, track_ids = spikes[TRACK, 9]
+    np.testing.assert_allclose(trains["T9_c2"], track_times[track_ids == 2] / 96000)
+    np.testing.assert_allclose(
+        trains["T9_c2_rest"], 120.0 + spikes[REST, 9][0][swapped == 2] / 96000
+    )
+    assert (rec.units.loc[["T9_c1", "T9_c2"], "n_spikes_rest"] == 0).all()
+    assert (rec.units.loc[["T9_c1_rest", "T9_c2_rest"], "n_spikes_track"] == 0).all()
+    assert rec.units.loc["T9_c1_rest", "brain_region"] == "CA1"
+
+
+def test_each_units_electrode_and_cluster_select_its_marks(day, tmp_path):
+    """The marks' contract holds where the rest is not joined: one id, one unit."""
+    entry, copy, _ = _renumbered_rest(day, tmp_path)
+    with pytest.warns(UserWarning, match="No CA1 unit is followed"):
+        rec = olafsdottir_2016.load_session(entry, copy)
+    for train, electrode, cluster in zip(
+        rec.spike_times, rec.units["electrode"], rec.units["cluster"], strict=True
+    ):
+        k = rec.marks.electrodes.index(electrode)
+        mine = rec.marks.clusters[k] == cluster
+        np.testing.assert_array_equal(rec.marks.times[k][mine], train)
+
+
+@pytest.mark.parametrize(
+    ("same", "chances", "joined"),
+    [
+        # Counts of the deposit's days, their expected matches as equal chances.
+        (46, [6.9 / 53] * 53, True),  # R2336-2015-11-01, rest, CA1
+        (1, [1.5 / 29] * 29, False),  # R2217-2014-12-13, rest, CA1
+        (4, [3.1 / 8] * 8, False),  # R2335-2015-10-26, open field, MEC
+        (0, [], False),  # nothing to compare is no evidence that the ids hold
+    ],
+)
+def test_ids_join_by_their_agreement_beyond_chance(same, chances, joined):
+    assert olafsdottir_2016.joins_the_track(same, chances) is joined
+
+
+def test_a_join_a_renumbering_would_often_give_is_called_weak(day):
+    """Two of two on one tetrode of two clusters: a renumbering is a swap or none."""
+    (text,) = [t for t in day[0].watch_outs if t.startswith("Each trial was cut")]
+    assert "rest, CA1: 2 of 2 nearest their own id, 1.0 expected by chance" in text
+    assert "joined on weak evidence (renumbered at random" in text
+    assert "probability 0.5)" in text
+
+
+@pytest.mark.parametrize(
+    "tetrodes", [((2, 2),), ((3, 5),), ((4, 4), (1, 3)), ((2, 4), (3, 3), (2, 2))]
+)
+def test_the_chance_of_a_join_counts_the_renumberings_of_each_tetrode(tetrodes):
+    """Against every way of giving each tetrode's clusters distinct track ids."""
+    kept = [
+        sum(sum(i == given for i, given in enumerate(ids)) for ids in renumbering)
+        for renumbering in itertools.product(
+            *(itertools.permutations(range(track), n) for n, track in tetrodes)
+        )
+    ]
+    for same in range(sum(n for n, _ in tetrodes) + 1):
+        assert olafsdottir_2016._chance_of_as_many(same, tetrodes) == pytest.approx(
+            np.mean(np.array(kept) >= same), abs=1e-12
+        )
+
+
+def _with_more_tetrodes(day, tmp_path, rest_shapes):
+    """The day with CA1 tetrodes 10 to 12, four clusters of 20 spikes in each trial.
+
+    ``rest_shapes`` takes the clusters' track waveforms, (3, 4, 4, 50) by
+    tetrode and cluster, and gives those of the same ids in the rest.
+    """
+    _, entry, folder, *_ = day
+    copy = tmp_path / folder.name
+    shutil.copytree(folder, copy)
+    rng = np.random.default_rng(3)
+    shapes = rng.integers(-60, 100, size=(3, 4, 4, 50)).astype(float)
+    clusters = np.tile(np.arange(1, 5), 20)
+    members = list(entry.members)
+    trials = ((TRACK, 60, shapes), (REST, 30, rest_shapes(shapes.copy())))
+    for stem, duration, means in trials:
+        for k, tetrode in enumerate((10, 11, 12)):
+            stamps = np.sort(rng.integers(0, duration * 96000, size=80))
+            noise = rng.integers(-5, 6, size=(80, 4, 50))
+            waves = np.round(means[k, clusters - 1]).astype(int) + noise
+            files = (copy / f"{stem}.{tetrode}", copy / f"{stem}_{tetrode}.cut")
+            _write_tetrode(files[0], "", duration, stamps, waves)
+            _write_cut(files[1], stem, clusters)
+            members += [
+                Member(f"r2336/2015-11-01/{f.name}", sha256="0" * 64, size_bytes=1)
+                for f in files
+            ]
+    return dataclasses.replace(entry, members=tuple(members)), copy
+
+
+def test_one_renumbered_tetrode_is_kept_apart_among_good_ones(day, tmp_path):
+    """Three ids of T10 are other cells in the rest; the region's other ids hold."""
+
+    def renumbered(shapes):
+        shapes[0, :3] = shapes[0, [1, 2, 0]]
+        return shapes
+
+    entry, copy = _with_more_tetrodes(day, tmp_path, renumbered)
+    with pytest.warns(
+        UserWarning, match="The rest's CA1 clusters are .* but for"
+    ) as caught:
+        rec = olafsdottir_2016.load_session(entry, copy)
+    assert len(caught) == 1
+    note = str(caught[0].message)
+    assert note in rec.watch_outs
+    apart = [name for name in rec.units.index if name.endswith("_rest")]
+    assert apart == ["T10_c1_rest", "T10_c2_rest", "T10_c3_rest"]
+    assert all(name in note for name in apart)
+    assert "No spikes of the rest go to the track's T10_c1, T10_c2, T10_c3, " in note
+    # The track's units of the freed ids keep their track spikes only, and no
+    # cluster takes the name of the cell it resembles.
+    counts = rec.units[["n_spikes_track", "n_spikes_rest"]]
+    assert (counts.loc[["T10_c1", "T10_c2", "T10_c3"]] == [20, 0]).all(axis=None)
+    assert (counts.loc[apart] == [0, 20]).all(axis=None)
+    assert list(rec.units.loc[apart, "cluster"]) == [1001, 1002, 1003]
+    # T10's fourth id and the other tetrodes' ids are joined.
+    joined = ["T10_c4", *(f"T{t}_c{c}" for t in (11, 12) for c in (1, 2, 3, 4))]
+    assert (counts.loc[joined] == [20, 20]).all(axis=None)
+    k = rec.marks.electrodes.index("T10")
+    for name in apart:
+        train = rec.spike_times[list(rec.units.index).index(name)]
+        mine = rec.marks.clusters[k] == rec.units.loc[name, "cluster"]
+        np.testing.assert_array_equal(rec.marks.times[k][mine], train)
+
+
+def test_a_cluster_about_as_near_another_id_stays_joined(day, tmp_path):
+    """T11's cluster 3 lies between two track clusters, a little nearer the other."""
+
+    def between(shapes):
+        shapes[1, 2] = 0.45 * shapes[1, 2] + 0.55 * shapes[1, 3]
+        return shapes
+
+    entry, copy = _with_more_tetrodes(day, tmp_path, between)
+    rec = olafsdottir_2016.load_session(entry, copy)
+    assert not any(name.endswith("_rest") for name in rec.units.index)
+    assert rec.units.loc["T11_c3", "n_spikes_rest"] == 20
+    (text,) = [t for t in rec.watch_outs if t.startswith("Each trial was cut")]
+    assert "joined though somewhat nearer another id: T11_c3 (" in text
 
 
 def test_a_zero_filled_rest_file_keeps_its_spikes_before_and_warns(day, tmp_path):
@@ -364,6 +538,22 @@ def test_runs_go_end_to_end_with_their_direction(day):
     assert len(rec.epochs["outbound"]) == len(rec.epochs["inbound"]) == 5
 
 
+def test_train_and_test_runs_each_hold_both_directions(day):
+    """CA1 cells fire by direction: a split by direction tests no held-out decoding."""
+    rec = day[0]
+    train, test = rec.params["train_epochs"], rec.params["test_epochs"]
+    # 10 runs of 6 s, alternately outbound and inbound.
+    outbound = {start for start, _ in rec.epochs["outbound"]}
+    n_outbound = [sum(start in outbound for start, _ in e) for e in (train, test)]
+    assert ([len(train), len(test)], n_outbound) == ([6, 4], [3, 2])
+    # Every run is in one of the two, and each is in time order.
+    np.testing.assert_array_equal(
+        np.unique(np.concatenate([train, test]), axis=0), rec.params["analysis_epochs"]
+    )
+    assert np.all(np.diff(train[:, 0]) > 0)
+    assert np.all(np.diff(test[:, 0]) > 0)
+
+
 def test_checks_pass_on_the_synthetic_day(day):
     rec, entry, *_ = day
     checked = run_checks(rec, stated=entry.info.stated)
@@ -371,13 +561,16 @@ def test_checks_pass_on_the_synthetic_day(day):
 
 
 def test_lfp_reader_gives_microvolts_on_the_days_clock(day):
+    """Slot 1 is stored negated on T9.1, with T9.1's gain, and recorded T10.1."""
     rec, _, folder, _, gains, _, egf = day
-    assert set(rec.lfp.channels) == {"T9.1"}
+    assert dict(rec.lfp.channels) == {
+        "T10.1": "tetrode 10 wire 1 (CA1), stored negated on recording channel 33 (T9.1)"
+    }
     sources = tuple(folder / f"{stem}.egf" for stem in (TRACK, REST))
-    samples, times = rec.lfp.reader(sources, ("T9.1",))
+    samples, times = rec.lfp.reader(sources, ("T10.1",))
     scale = 1000 * 1500 / (gains[32] * 32768)
-    np.testing.assert_allclose(samples[: 4800 * 60, 0], egf[TRACK] * scale)
-    np.testing.assert_allclose(samples[4800 * 60 :, 0], 7 * scale)
+    np.testing.assert_allclose(samples[: 4800 * 60, 0], egf[TRACK] * -scale)
+    np.testing.assert_allclose(samples[4800 * 60 :, 0], 7 * -scale)
     assert times[0] == pytest.approx(1 / 4800)
     assert times[4800 * 60] == pytest.approx(120.0 + 1 / 4800)
     assert (
@@ -386,11 +579,75 @@ def test_lfp_reader_gives_microvolts_on_the_days_clock(day):
     )
 
 
+def _with_a_second_egf(day, tmp_path, mode: int, b_in: int):
+    """The day with EEG slot 2 saved on channel 1 (T1.1, MEC) in both trials.
+
+    Its input is ``mode`` with reference ``b_in``, its gain 12000, and its
+    files hold the voltage of slot 1's, stored for a mode 1 (unnegated) input.
+    """
+    _, entry, folder, _, gains, _, egf = day
+    copy = tmp_path / folder.name
+    shutil.copytree(folder, copy)
+    second = []
+    for stem in (TRACK, REST):
+        path = copy / f"{stem}.set"
+        text = path.read_text(encoding="latin-1")
+        text = text.replace("EEG_ch_2 0", "EEG_ch_2 1\nsaveEEG_ch_2 1")
+        text += f"mode_ch_0 {mode}\nb_in_ch_0 {b_in}\n"
+        path.write_text(text, encoding="latin-1")
+        stored = np.round(-egf[stem] * gains[0] / gains[32]).astype(np.int64)
+        _write_egf(copy / f"{stem}.egf2", "", stored.size // 4800, stored)
+        first = next(f for f in entry.lfp_files if f.path.endswith(f"{stem}.egf"))
+        second.append(
+            dataclasses.replace(first, path=f"{first.path}2", member=f"{first.member}2")
+        )
+    entry = dataclasses.replace(entry, lfp_files=(*entry.lfp_files, *second))
+    return entry, copy
+
+
+def test_two_channels_that_recorded_one_wire_are_named_so(day, tmp_path):
+    """Slot 2, on an MEC tetrode's channel, recorded the CA1 wire T10.1 as slot 1 did."""
+    entry, copy = _with_a_second_egf(day, tmp_path, mode=1, b_in=36)
+    rec = olafsdottir_2016.load_session(entry, copy)
+    names = ("T10.1_via_T1.1", "T10.1_via_T9.1")
+    assert tuple(rec.lfp.channels) == names
+    assert all("tetrode 10 wire 1 (CA1)" in t for t in rec.lfp.channels.values())
+    assert "MEC" not in " ".join(rec.lfp.channels.values())
+    (note,) = [t for t in rec.watch_outs if "recordings of one wire" in t]
+    assert note.startswith(
+        "T10.1_via_T1.1, T10.1_via_T9.1 are 2 recordings of one wire, T10.1 in CA1"
+    )
+    samples, _ = rec.lfp.reader(
+        tuple(copy / Path(file.path).name for file in rec.lfp.files), names
+    )
+    # One wire, one voltage: opposite stored signs and other gains are undone,
+    # to within the rounding of a stored unit.
+    unit = 1000 * 1500 / (12000 * 32768)
+    np.testing.assert_allclose(samples[:, 0], samples[:, 1], atol=0.51 * unit)
+
+
+def test_a_difference_of_two_wires_is_named_for_both(day, tmp_path):
+    """Mode 5 stores reference - signal: T1.1 minus T10.1, negated."""
+    entry, copy = _with_a_second_egf(day, tmp_path, mode=5, b_in=36)
+    rec = olafsdottir_2016.load_session(entry, copy)
+    assert rec.lfp.channels["T1.1-T10.1"] == (
+        "tetrode 1 wire 1 (MEC) minus tetrode 10 wire 1 (CA1), stored negated on "
+        "recording channel 1 (T1.1)"
+    )
+    assert not any("recordings of one wire" in t for t in rec.watch_outs)
+
+
+def test_an_egf_of_a_grounded_channel_is_refused(day, tmp_path):
+    entry, copy = _with_set_line(day, tmp_path, REST, "mode_ch_32 3", "mode_ch_32 6")
+    with pytest.raises(ValueError, match=rf"{REST}\.egf: mode_ch_32 is 6: .* grounded"):
+        olafsdottir_2016.load_session(entry, copy)
+
+
 def test_lfp_fetched_into_another_cache_needs_no_other_file(day, tmp_path):
     """Only the ``.egf`` files are fetched there, not the trials' ``.set`` files."""
     rec, _, folder, *_ = day
     names = [Path(file.path).name for file in rec.lfp.files]
-    here = rec.lfp.reader(tuple(folder / name for name in names), ("T9.1",))
+    here = rec.lfp.reader(tuple(folder / name for name in names), ("T10.1",))
     held = tmp_path / rec.lfp.dataset / SESSION
     held.mkdir(parents=True)
     for name in names:
@@ -564,14 +821,109 @@ LOST_SPIKES = {
 }
 
 
+#: Trials whose cluster ids are not the track's, by day: (epoch, region, its
+#: clusters nearest their own id, clusters compared, sorted clusters). Every other
+#: sorted trial and region of the deposit is joined, but for KEPT_APART's clusters.
+NOT_JOINED = {
+    "R2142-2014-08-06": ("open_field", "MEC", 3, 11, 19),
+    "R2217-2014-12-13": ("rest", "CA1", 1, 29, 30),
+    "R2217-2014-12-18": ("open_field", "MEC", 7, 34, 95),
+    "R2335-2015-10-26": ("open_field", "MEC", 4, 8, 44),
+    "R2337-2015-11-27": ("open_field", "CA1", 5, 42, 44),
+}
+
+
+#: Clusters of a joined trial and region whose waveform is much nearer another
+#: track id of their tetrode, by day: units of their own.
+KEPT_APART = {
+    "R2192-2014-09-17": ("T3_c1_rest", "T3_c4_rest", "T9_c5_rest", "T15_c4_rest"),
+    "R2192-2014-10-01": (
+        "T2_c2_rest", "T2_c3_rest", "T2_c6_rest", "T6_c1_rest",
+        "T10_c6_rest", "T11_c14_rest", "T15_c5_rest",
+    ),
+    "R2217-2014-12-13": ("T6_c1_rest", "T4_c1_open_field"),
+    "R2217-2014-12-18": ("T5_c7_rest",),
+    "R2335-2015-10-26": ("T11_c1_rest", "T12_c3_rest"),
+    "R2336-2015-11-01": ("T15_c15_rest",),
+    "R2337-2015-11-27": ("T12_c7_rest",),
+}  # fmt: skip
+
+
 def _load_day(day):
-    """``load`` of a deposit day, expecting its lost-spikes warning if it has one."""
+    """``load`` of a deposit day, expecting its warnings and no other."""
     from neurospatial.datasets import load
 
-    if day not in LOST_SPIKES:
-        return load("olafsdottir_2016", day)
-    with pytest.warns(UserWarning, match=LOST_SPIKES[day]):
-        return load("olafsdottir_2016", day)
+    expected = []
+    if day in NOT_JOINED:
+        epoch, region, *_ = NOT_JOINED[day]
+        expected.append(f"No {region} unit is followed from the track to the {epoch}")
+    if day in LOST_SPIKES:
+        expected.append(LOST_SPIKES[day])
+    groups = {
+        ("MEC" if int(tetrode) <= 8 else "CA1", epoch)
+        for tetrode, epoch in (
+            re.fullmatch(r"T(\d+)_c\d+_(\w+)", name).groups()
+            for name in KEPT_APART.get(day, ())
+        )
+    }
+    expected += [
+        f"The {epoch}'s {region} clusters are the track's units of the same id, but"
+        for region, epoch in groups
+    ]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rec = load("olafsdottir_2016", day)
+    found = [str(one.message) for one in caught]
+    assert len(found) == len(expected), found
+    for pattern in expected:
+        assert any(re.search(pattern, text) for text in found), pattern
+    return rec
+
+
+@pytest.mark.realdata
+def test_only_the_clusters_that_keep_the_tracks_ids_are_joined():
+    """Every day: the units, and which of them are not followed from the track."""
+    for entry in sessions("olafsdottir_2016"):
+        rec = _load_day(entry.session)
+        assert rec.n_units == entry.n_units, entry.session
+        assert rec.failed_checks == ()
+        apart = rec.units[rec.units.index.str.count("_") > 1]
+        single = KEPT_APART.get(entry.session, ())
+        assert set(single) <= set(apart.index), entry.session
+        whole = apart.drop(index=list(single))
+        if entry.session not in NOT_JOINED:
+            assert whole.empty, entry.session
+            continue
+        epoch, region, same, compared, clusters = NOT_JOINED[entry.session]
+        assert len(whole) == clusters
+        assert set(whole["brain_region"]) == {region}
+        assert whole.index.str.endswith(f"_{epoch}").all()
+        (note,) = [t for t in rec.watch_outs if t.startswith("No ")
+                   and "is followed" in t]  # fmt: skip
+        assert f"({same} of {compared} nearest their own id" in note
+
+
+@pytest.mark.realdata
+def test_every_lfp_channel_is_named_by_the_wire_its_set_file_gives():
+    """The deposit's channels by day; R2142's MEC slot on T10.1 recorded CA1."""
+    wires = {
+        "R2142-2014-08-06": {"T16.2": "MEC", "T5.2_via_T1.2": "CA1",
+                             "T5.2_via_T10.1": "CA1", "T5.2_via_T8.3": "CA1"},
+        "R2217-2014-12-18": {"T15.1_via_T16.3": "CA1", "T15.1_via_T16.4": "CA1",
+                             "T16.1_via_T14.1": "CA1", "T16.1_via_T16.1": "CA1",
+                             "T16.2": "CA1", "T8.1": "MEC", "T9.2": "CA1"},
+        "R2336-2015-11-01": {"T1.1": "MEC", "T10.1": "CA1", "T16.1": "CA1"},
+    }  # fmt: skip
+    for day, expected in wires.items():
+        rec = _load_day(day)
+        found = {
+            name: next(r for r in ("CA1", "MEC") if f"({r})" in text)
+            for name, text in rec.lfp.channels.items()
+        }
+        assert found == expected, day
+        shared = {n.partition("_via_")[0] for n in expected if "_via_" in n}
+        notes = [t for t in rec.watch_outs if "recordings of one wire" in t]
+        assert len(notes) == len(shared), day
 
 
 @pytest.mark.realdata

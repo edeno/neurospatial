@@ -28,12 +28,10 @@ import animation/backends/fastplotlib_backend.py neurospatial.environment._fastp
 import animation/backends/fastplotlib_backend.py neurospatial.environment._fastplotlib_compat
 import animation/backends/fastplotlib_backend.py neurospatial.environment._fastplotlib_volume
 import annotation/converters.py neurospatial.geometry._arena_fit
-import behavior/navigation.py neurospatial.encoding._validation
 import behavior/navigation.py neurospatial.ops._types
 import behavior/segmentation.py neurospatial.geometry._polygon
 import behavior/segmentation.py neurospatial.ops._types
 import behavior/trajectory.py neurospatial.ops._types
-import behavior/vte.py neurospatial.encoding._validation
 import decoding/_result.py neurospatial.ops._types
 import decoding/metrics.py neurospatial.environment._cache
 import decoding/metrics.py neurospatial.geometry._arena

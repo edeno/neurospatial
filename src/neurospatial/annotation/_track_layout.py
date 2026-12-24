@@ -8,7 +8,9 @@ import networkx as nx
 import numpy as np
 from numpy.typing import NDArray
 
-from neurospatial.geometry import DEFAULT_TRACK_GAP, disjoint_boundaries
+from neurospatial._exceptions import _format_error
+from neurospatial.geometry import zero_gap_problem
+from neurospatial.layout.validation import resolve_edge_spacing, validate_edge_spacing
 
 
 def validate_edge_coverage(
@@ -29,30 +31,29 @@ def validate_edge_coverage(
         raise ValueError(msg)
 
 
-def validate_edge_spacing(spacing: object, n_edges: int) -> None:
-    """Validate scalar or per-transition gaps in output coordinate units."""
-    values = np.asarray(spacing, dtype=np.float64)
-    if values.ndim > 1 or (values.ndim == 1 and len(values) != max(0, n_edges - 1)):
-        msg = f"edge_spacing must have {max(0, n_edges - 1)} values or be a scalar."
-        raise ValueError(msg)
-    if not np.all(np.isfinite(values)) or np.any(values < 0):
-        msg = "edge_spacing must contain finite, non-negative values."
-        raise ValueError(msg)
-
-
 def resolve_track_layout(
     graph: nx.Graph,
     *,
     start_node: int | None = None,
     edge_order: Sequence[tuple[int, int]] | None = None,
-    edge_spacing: float | Sequence[float] | NDArray[np.float64] | None = None,
+    edge_spacing: float | Sequence[float] | None = None,
 ) -> tuple[list[tuple[int, int]], NDArray[np.float64]]:
     """Resolve complete oriented edges and their gaps in graph coordinate units.
 
     Automatic traversal visits the start component first, then every remaining
-    component. Automatic gaps are 15 output units wherever the preceding edge's
+    component. It is depth first: it follows an arm or loop to its end before
+    taking the next, so their pieces are not interleaved on the linear axis.
+    Automatic gaps are 15 output units wherever the preceding edge's
     endpoint differs from the following edge's start. Manual gaps already use
     output units and are never scaled by calibration.
+
+    Raises
+    ------
+    ValueError
+        If ``start_node`` is not in the graph, ``edge_order`` does not hold every
+        edge once, or ``edge_spacing`` is not one valid gap per pair of
+        consecutive edges, greater than 0 where they do not meet: the gaps
+        ``Environment.from_graph`` accepts.
     """
     if start_node is not None and start_node not in graph:
         msg = "start_node must identify a node in the track graph."
@@ -64,20 +65,21 @@ def resolve_track_layout(
         for root in roots:
             if root in visited:
                 continue
-            order.extend(nx.edge_bfs(graph, source=root))
+            order.extend(nx.edge_dfs(graph, source=root))
             visited.update(nx.node_connected_component(graph, root))
     else:
         order = list(edge_order)
     validate_edge_coverage(order, list(graph.edges), name="edge_order")
-    if edge_spacing is None:
-        spacing = np.zeros(max(0, len(order) - 1), dtype=np.float64)
-        spacing[disjoint_boundaries(order)] = DEFAULT_TRACK_GAP
-    else:
-        validate_edge_spacing(edge_spacing, len(order))
-        values = np.asarray(edge_spacing, dtype=np.float64)
-        spacing = (
-            np.full(max(0, len(order) - 1), float(values), dtype=np.float64)
-            if values.ndim == 0
-            else values.copy()
-        )
-    return order, spacing
+    gaps: list[float] | None = None
+    if edge_spacing is not None:
+        gaps = validate_edge_spacing(edge_spacing, len(order)).tolist()
+        problem = zero_gap_problem(order, gaps)
+        if problem is not None:
+            raise ValueError(
+                _format_error(
+                    f"{problem}.",
+                    fix="set a gap greater than 0 there under Edge Order, or click "
+                    "Auto for automatic gaps.",
+                )
+            )
+    return order, np.asarray(resolve_edge_spacing(gaps, order), dtype=np.float64)

@@ -1,8 +1,52 @@
 """Tests for boundary inference algorithms."""
 
+import re
+
 import numpy as np
 import pytest
-from shapely.geometry import Polygon
+from shapely import contains_xy, prepare
+from shapely.geometry import Point, Polygon, box
+from shapely.ops import unary_union
+
+_ARM = 8.0
+# Arenas in centimeters; the mazes have arms 8 cm wide.
+_ARENAS = {
+    "open field": box(0, 0, 100, 100),
+    "U": unary_union([box(0, 0, _ARM, 100), box(38, 0, 46, 100), box(0, 0, 46, _ARM)]),
+    "W": unary_union([box(x, 0, x + _ARM, 80) for x in (0, 35, 70)])
+    | box(0, 0, 78, _ARM),
+    "plus": box(46, 0, 54, 100) | box(0, 46, 100, 54),
+}
+
+
+def _walk(arena, *, n_minutes, rng):
+    """Smooth 30 Hz random walk at about 15 cm/s with 3 mm tracking noise."""
+    rng = np.random.default_rng(rng)
+    dt, mean_speed = 1 / 30, 15.0
+    n_samples = round(n_minutes * 60 / dt)
+    prepare(arena)
+    position = np.array(arena.representative_point().coords[0])
+    heading, speed = rng.uniform(-np.pi, np.pi), mean_speed
+    turns = rng.normal(0, 1.5 * np.sqrt(dt), n_samples)
+    speed_steps = rng.normal(0, 8 * np.sqrt(2 * dt), n_samples)
+    positions = np.empty((n_samples, 2))
+    for i in range(n_samples):
+        speed = max(speed + (mean_speed - speed) * dt + speed_steps[i], 0.0)
+        heading += turns[i]
+        # At a wall, turn until the next step stays inside.
+        for attempt in range(50):
+            step = speed * dt * np.array([np.cos(heading), np.sin(heading)])
+            if contains_xy(arena, *(position + step)):
+                position = position + step
+                break
+            heading += rng.normal(0, 0.6 + 0.1 * attempt)
+        positions[i] = position
+    return positions + rng.normal(0, 0.3, positions.shape)
+
+
+def _iou(a, b):
+    """Shared area over combined area of two polygons."""
+    return a.intersection(b).area / a.union(b).area
 
 
 class TestBoundaryConfig:
@@ -16,7 +60,7 @@ class TestBoundaryConfig:
         assert config.method == "alpha_shape"
         assert config.buffer_fraction == 0.02
         assert config.simplify_fraction == 0.01
-        assert config.alpha == 0.05
+        assert config.alpha is None
 
     def test_frozen(self):
         """Config is immutable."""
@@ -251,32 +295,136 @@ class TestAlphaShape:
         assert isinstance(boundary, Polygon)
 
     def test_alpha_parameter_affects_boundary(self):
-        """Smaller alpha = tighter fit = smaller area."""
+        """A larger alpha gives a tighter fit with a smaller area."""
         from neurospatial.annotation import boundary_from_positions
 
         rng = np.random.default_rng(42)
         positions = rng.uniform(0, 100, (500, 2))
 
-        # Larger alpha = more convex (larger area)
         loose = boundary_from_positions(
             positions,
             method="alpha_shape",
-            alpha=0.01,  # Very loose
+            alpha=0.01,
             buffer_fraction=0,
             simplify_fraction=0,
         )
-        # Smaller alpha = tighter fit (but may be more complex)
         tight = boundary_from_positions(
             positions,
             method="alpha_shape",
-            alpha=0.1,  # Tighter
+            alpha=0.1,
             buffer_fraction=0,
             simplify_fraction=0,
         )
 
-        # Both should be valid
         assert loose.is_valid
         assert tight.is_valid
+        assert loose.area > tight.area
+
+    def test_disconnected_warning_names_an_alpha_that_connects(self):
+        """Following the warning's advice joins the clusters it reports."""
+        from neurospatial.annotation import boundary_from_positions
+
+        rng = np.random.default_rng(0)
+        positions = np.vstack(
+            [rng.uniform(0, 15, (300, 2)), rng.uniform([45, 0], [60, 15], (300, 2))]
+        )
+        with pytest.warns(UserWarning, match="disconnected regions") as record:
+            split = boundary_from_positions(positions, alpha=0.1)
+        advised = re.search(
+            r"alpha from [\d.]+ to ~([\d.]+) for a looser", str(record[0].message)
+        )
+        assert advised is not None
+        # Any remaining warning would fail the test: warnings are errors here.
+        joined = boundary_from_positions(positions, alpha=float(advised[1]))
+        assert joined.area > split.area
+
+    @pytest.mark.parametrize("buffer_fraction", [0.0, 0.02])
+    def test_disconnected_warning_states_what_the_boundary_leaves_out(
+        self, buffer_fraction
+    ):
+        """The share, checked against membership point by point."""
+        from neurospatial.annotation import boundary_from_positions
+
+        rng = np.random.default_rng(0)
+        wide = rng.uniform(0, 30, (300, 2))
+        dense = rng.uniform([100, 0], [115, 15], (900, 2))
+        lost = np.full((50, 2), np.nan)  # Lost tracking is not a sample.
+        with pytest.warns(UserWarning, match="2 disconnected regions") as record:
+            boundary = boundary_from_positions(
+                np.vstack([wide, lost, dense]), buffer_fraction=buffer_fraction
+            )
+        message = str(record[0].message)
+        # The larger square is returned, although it holds fewer samples.
+        assert boundary.bounds[2] < 50
+        stated = re.search(
+            r"([\d.]+)% of the position samples \((\d+) of 1,200", message
+        )
+        assert stated is not None
+        n_outside = 900 + sum(not boundary.intersects(Point(xy)) for xy in wide)
+        assert int(stated[2]) == n_outside
+        assert float(stated[1]) == pytest.approx(100 * n_outside / 1200, abs=0.05)
+        # 3% of the bounding box diagonal of about (115, 30).
+        radius = re.search(r"radius was ([\d.]+)", message)
+        assert radius is not None
+        assert float(radius[1]) == pytest.approx(0.03 * np.hypot(115, 30), rel=0.02)
+
+    @pytest.mark.parametrize("unit", [0.01, 10.0, 5.3], ids=["m", "mm", "px"])
+    @pytest.mark.parametrize("shape", ["open field", "U", "W", "plus"])
+    def test_default_outline_does_not_depend_on_the_unit(self, shape, unit):
+        """The same path in other units gives the same outline, scaled."""
+        import shapely.affinity
+
+        from neurospatial.annotation import boundary_from_positions
+
+        positions = _walk(_ARENAS[shape], n_minutes=4, rng=0)
+        in_cm = boundary_from_positions(positions)
+        in_unit = shapely.affinity.scale(
+            boundary_from_positions(positions * unit),
+            1 / unit,
+            1 / unit,
+            origin=(0, 0),
+        )
+        assert in_unit.symmetric_difference(in_cm).area < 1e-3 * in_cm.area
+
+    @pytest.mark.parametrize("shape", ["U", "W", "plus"])
+    def test_default_outline_keeps_the_gaps_of_a_maze_open(self, shape):
+        """The space between arms stays outside, as the hull's does not."""
+        from neurospatial.annotation import boundary_from_positions
+
+        maze = _ARENAS[shape]
+        boundary = boundary_from_positions(
+            _walk(maze, n_minutes=15, rng=1), buffer_fraction=0, simplify_fraction=0
+        )
+        # The hulls of these mazes are 2.5 to 3.1 times their area.
+        assert 0.8 < boundary.area / maze.area < 1.2
+        assert _iou(boundary, maze) > 0.8
+
+    @pytest.mark.parametrize(
+        ("n_minutes", "sample_every"),
+        [(5, 1), (20, 15)],
+        ids=["5 min at 30 Hz", "20 min at 2 Hz"],
+    )
+    def test_default_outline_of_an_open_field_is_whole(self, n_minutes, sample_every):
+        """An open field gives one outline of its size, without a warning."""
+        from neurospatial.annotation import boundary_from_positions
+
+        field = _ARENAS["open field"]
+        positions = _walk(field, n_minutes=n_minutes, rng=2)[::sample_every]
+        boundary = boundary_from_positions(
+            positions, buffer_fraction=0, simplify_fraction=0
+        )
+        assert not boundary.interiors
+        assert _iou(boundary, field) > 0.85
+
+    def test_default_outline_covers_few_scattered_samples(self):
+        """Sparse samples widen the radius instead of shattering the outline."""
+        from neurospatial.annotation import boundary_from_positions
+
+        positions = np.random.default_rng(3).uniform(0, 100, (100, 2))
+        boundary = boundary_from_positions(
+            positions, buffer_fraction=0, simplify_fraction=0
+        )
+        assert boundary.area > 0.7 * 100**2
 
     def test_multipolygon_warning(self):
         """Warning emitted when alpha shape produces multiple polygons."""
@@ -333,7 +481,7 @@ class TestAlphaShape:
         rng = np.random.default_rng(0)
         positions = rng.uniform(20.0, 80.0, (500, 2)).astype(np.float64)
 
-        boundary = _alpha_shape_boundary(positions, alpha=0.05)
+        boundary, _n_pieces = _alpha_shape_boundary(positions, alpha=0.05)
 
         assert isinstance(boundary, Polygon)
         assert not boundary.is_empty

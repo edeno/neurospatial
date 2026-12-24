@@ -51,7 +51,7 @@
       "size_bytes": 9911500454,
       "verified": false,
       "default": false,
-      "n_units": 65,
+      "n_units": 77,
       "verification": "",
       "members": [
         {
@@ -609,7 +609,7 @@
       "size_bytes": 9911500454,
       "verified": false,
       "default": false,
-      "n_units": 97,
+      "n_units": 101,
       "verification": "",
       "members": [
         {
@@ -991,7 +991,7 @@
       "size_bytes": 9911500454,
       "verified": false,
       "default": false,
-      "n_units": 141,
+      "n_units": 148,
       "verification": "",
       "members": [
         {
@@ -1383,7 +1383,7 @@
       "size_bytes": 9911500454,
       "verified": false,
       "default": false,
-      "n_units": 108,
+      "n_units": 140,
       "verification": "",
       "members": [
         {
@@ -2009,7 +2009,7 @@
       "size_bytes": 9911500454,
       "verified": false,
       "default": false,
-      "n_units": 139,
+      "n_units": 181,
       "verification": "",
       "members": [
         {
@@ -2581,7 +2581,7 @@
       "size_bytes": 9911500454,
       "verified": false,
       "default": false,
-      "n_units": 84,
+      "n_units": 99,
       "verification": "",
       "members": [
         {
@@ -3228,7 +3228,7 @@
       "size_bytes": 9911500454,
       "verified": true,
       "default": true,
-      "n_units": 59,
+      "n_units": 60,
       "verification": "Checked by hand on 2026-11-11 against the zip (its MD5 matches Zenodo's), the README and the paper: every tetrode file holds num_spikes x 216 bytes between data_start and data_end with equal timestamps on its four channels; every .cut is 'Exact_cut_for' its own trial with that trial's spike count; the .pos, .eeg and .egf sample counts are duration x 50, 250 and 4800; the track samples, drawn, are a Z with two parallel runways, which the fitted environment follows; the rest starts 159 s after the track ends by the .set times; CA1 ripple power (150-250 Hz) is 10.6 times higher inside the rest's candidate events than outside them, so spikes and LFP share a clock; each unit's spikes are its cluster's marks",
       "members": [
         {
@@ -3907,7 +3907,7 @@
       "size_bytes": 9911500454,
       "verified": false,
       "default": false,
-      "n_units": 109,
+      "n_units": 153,
       "verification": "",
       "members": [
         {

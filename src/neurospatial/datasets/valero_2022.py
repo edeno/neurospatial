@@ -36,6 +36,11 @@ What the loader converts:
   positions, before its first and after its last sample, as
   ``track_before_tracking`` and ``track_after_tracking``; ``SleepStates`` by
   label as ``wake``, ``nrem`` and ``rem``.
+- ``recorded_span``: the span of the file's epochs table, which covers the
+  whole recording. In 27 of the 28 files the spikes and sleep states end with
+  it, or before. In ``sub-fCamk2_ses-fCamk2-201015-sess4`` they run 3,955.5 s
+  past it, on another clock, so the clock check refuses the session; the
+  offset is not corrected, since only the files' numbers suggest what it is.
 - events: ``ripples``, the ``RippleTimeIntervals`` rows, [start, stop) in s.
 - ``units["brain_region"]``: CA1, the location of every electrode in the
   file; the units table names none.
@@ -72,10 +77,10 @@ graph ``rec.env``: a posterior over the track's bins lies along the track
 and cannot be drawn over the video's 2-D frames (draw it with
 ``rec.animation()`` instead, without the video):
 
->>> from neurospatial.animation import Animation, AnimationField
+>>> from neurospatial.animation import Animation
 >>> mine = Animation(  # doctest: +SKIP
 ...     scene.env,
-...     {"posterior": AnimationField(result.posterior, result.times)},
+...     Animation.from_decoding(result).fields,
 ...     frame_times=scene.frame_times,
 ...     overlays=scene.overlays,
 ...     track=scene.track,
@@ -173,6 +178,22 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
         "The file's SleepStates score NREM during parts of the track epoch "
         "(for example 9,723 to 9,939 s, while the mouse runs along the track "
         "at 9,914 s): select running by speed, not by epochs['wake'].",
+    ),
+}
+
+#: What was measured in a session whose spikes are on another clock.
+_SPIKES_ON_ANOTHER_CLOCK: dict[str, tuple[str, ...]] = {
+    "sub-fCamk2_ses-fCamk2-201015-sess4": (
+        "The spikes and SleepStates are not on the clock of the positions and "
+        "epochs: do not use the arrays together as they are. They end 3,955.5 s "
+        "after the file's epochs table, the length of its first epoch; in the "
+        "other 27 files they end with it or before. Rate maps of alternate 60 s "
+        "blocks of running, by direction, do not agree as stored (median "
+        "correlation -0.05 over 46 maps); with the spikes 3,955.5 s earlier "
+        "they do (0.76; 0.06 at 3,900 s earlier, 0.19 at 3,970 s; checked on "
+        "2026-12-24). The offset is inferred from these numbers, no source "
+        "states it, and it leaves the first 3,955.5 s of spikes before time 0, "
+        "so the times are kept as stored.",
     ),
 }
 
@@ -296,6 +317,10 @@ def load_session(
             "of the head or headstage)"
         ),
         epochs=epochs,
+        recorded_span=(
+            float(epochs_table["start_time"].min()),
+            float(epochs_table["stop_time"].max()),
+        ),
         events={} if ripples is None else {"ripples": interval_rows(ripples)},
         params={
             "bin_size": BIN_SIZE,
@@ -336,6 +361,7 @@ def load_session(
         ),
         watch_outs=(
             *WATCH_OUTS.get(entry.session, ()),
+            *_SPIKES_ON_ANOTHER_CLOCK.get(entry.session, ()),
             *video_lines[1],
             _stimulation_watch_out(stimulus_names),
             _beyond_track(distance),

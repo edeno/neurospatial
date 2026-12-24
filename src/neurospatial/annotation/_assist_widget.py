@@ -221,6 +221,10 @@ class AnnotationAssistWidget(QWidget):  # type: ignore[misc, unused-ignore]
             self.bin_size.setToolTip(
                 "Only environments are binned; this session has none."
             )
+        # A typed value counts once it is complete: at Enter, when the box loses
+        # focus, or when commit_bin_size asks for it.
+        self.bin_size.setKeyboardTracking(False)
+        self._accepted_bin_size = self.bin_size.value()
         self.bin_size.valueChanged.connect(self._bin_changed)
         form.addRow("Output bin size", self.bin_size)
         self.units_status = QLabel()
@@ -478,19 +482,27 @@ class AnnotationAssistWidget(QWidget):  # type: ignore[misc, unused-ignore]
         self._update_units_summary()
 
     def sync_bin_size(self, value: float) -> None:
-        """Refresh an externally restored grid size without issuing a callback."""
-        self.bin_size.blockSignals(True)
-        try:
-            self.bin_size.setValue(value)
-        finally:
-            self.bin_size.blockSignals(False)
+        """Show the grid size in use without issuing a callback."""
+        self._accepted_bin_size = value
+        # Setting a value rewrites the box's text, even one being typed.
+        if self.bin_size.value() != value:
+            self.bin_size.blockSignals(True)
+            try:
+                self.bin_size.setValue(value)
+            finally:
+                self.bin_size.blockSignals(False)
         self._update_units_summary()
+
+    def commit_bin_size(self) -> None:
+        """Take in a bin size that has been typed but not yet entered."""
+        self.bin_size.interpretText()
 
     def _bin_changed(self, value: float) -> None:
         self._update_units_summary()
         try:
             self._on_bin_size(value)
         except Exception as exc:
+            self.sync_bin_size(self._accepted_bin_size)
             self._error("Could not change output bin size", exc)
 
     def _apply_calibration(self) -> None:

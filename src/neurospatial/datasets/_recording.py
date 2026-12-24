@@ -221,8 +221,12 @@ class Recording(ReadOnlyArraysMixin):
         quantile of the tracked samples' distance from the track that its
         half-width is (0.99 when half the width is their 99th percentile), so
         about ``1 - track_width_quantile`` of them lie outside the
-        environment by construction. None when the width is stated, floored
+        environment by construction. Samples counted in
+        ``track_width_left_out`` are not among them. None when the width is stated, floored
         by a stated width, or the environment is not a track.
+    track_width_left_out : float, default 0.0
+        The share of the tracked samples left out of that quantile because
+        the animal was off the track (0.04 for 4%).
     positions : ndarray, shape (n_time, n_dims), or None
         Tracked positions in ``position_units``, ``n_dims`` from 1 to 3, NaN
         where tracking was lost (never infinite); kept as the file stores
@@ -240,6 +244,12 @@ class Recording(ReadOnlyArraysMixin):
     epochs : Mapping[str, ndarray]
         Named epochs, each shape (n, 2): [start, stop) rows in seconds with
         start < stop.
+    recorded_span : tuple of float or None
+        ``(start, stop)`` in seconds: the first start and last stop of the
+        file's own table of recording epochs, where the loader reads one that
+        covers the whole recording, sleep included. Spikes, events or sleep
+        scoring past it are on another clock than the table, so the clock
+        check refuses the session. None where the file has no such table.
     events : Mapping[str, ndarray]
         Named event times, shape (n,), or intervals, shape (n, 2), in
         seconds.
@@ -326,12 +336,14 @@ class Recording(ReadOnlyArraysMixin):
     env_kind: Literal["declared", "inferred"] | None = None
     env_source: str = ""
     track_width_quantile: float | None = None
+    track_width_left_out: float = 0.0
     positions: NDArray[np.float64] | None = None
     position_units: Literal["cm", "m", "pixel", "arbitrary"] | None = None
     tracking: str = ""
     headings: NDArray[np.float64] | None = None
     heading_source: str = ""
     epochs: Mapping[str, NDArray[np.float64]] = field(default_factory=dict)
+    recorded_span: tuple[float, float] | None = None
     events: Mapping[str, NDArray[np.float64]] = field(default_factory=dict)
     trials: Intervals[Any] | None = None
     linearized: NDArray[np.float64] | None = None
@@ -495,6 +507,13 @@ class Recording(ReadOnlyArraysMixin):
             problems.append(
                 f"track_width_quantile: {self.track_width_quantile!r}; give a "
                 "quantile between 0 and 1, and only with a track environment"
+            )
+        if not 0.0 <= self.track_width_left_out < 1.0 or (
+            self.track_width_left_out and self.track_width_quantile is None
+        ):
+            problems.append(
+                f"track_width_left_out: {self.track_width_left_out!r}; give a "
+                "share from 0 up to 1, and only with track_width_quantile"
             )
         if self.env is not None and not self.env_source.strip():
             problems.append(

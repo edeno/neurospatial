@@ -9,6 +9,7 @@ from dataset_helpers import axona_file, axona_spike
 from neurospatial.datasets._axona import (
     DATA_END,
     UNTRACKED,
+    channel_input,
     microvolts_per_unit,
     read_continuous,
     read_cut,
@@ -387,3 +388,44 @@ def test_microvolts_per_unit_is_full_scale_over_gain_and_steps(gain, width, expe
 def test_microvolts_per_unit_without_the_gain_is_refused():
     with pytest.raises(ValueError, match="gain_ch_7"):
         microvolts_per_unit({"ADC_fullscale_mv": "1500"}, 7, 1)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        # (wire, wire subtracted, sign) with own channel 32 and reference 36.
+        (0, (32, None, 1)),  # signal
+        (1, (36, None, 1)),  # reference
+        (2, (32, None, -1)),  # -signal
+        (3, (36, None, -1)),  # -reference
+        (4, (32, 36, 1)),  # signal - reference
+        (5, (32, 36, -1)),  # reference - signal
+    ],
+)
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"modeanalog32": "1", "b_in_ch_32": "36"},
+        # Without free referencing, b_in is an entry of the reference list.
+        {"b_in_ch_32": "2", "ref_2": "36"},
+        {"modeanalog32": "0", "b_in_ch_32": "2", "ref_2": "36"},
+    ],
+    ids=["channel", "reference list", "free referencing off"],
+)
+def test_channel_input_gives_the_wire_and_sign_of_each_mode(mode, expected, reference):
+    assert channel_input({"mode_ch_32": str(mode), **reference}, 32) == expected
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({}, "gives no mode_ch_32"),
+        ({"mode_ch_32": "6"}, "was grounded and records no wire"),
+        ({"mode_ch_32": "7"}, "not one of the known modes"),
+        ({"mode_ch_32": "3"}, "gives no b_in_ch_32"),
+        ({"mode_ch_32": "3", "b_in_ch_32": "36"}, "gives no ref_36"),
+    ],
+)
+def test_channel_input_refuses_what_it_cannot_place(settings, message):
+    with pytest.raises(ValueError, match=message):
+        channel_input(settings, 32)

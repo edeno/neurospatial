@@ -19,9 +19,12 @@ from neurospatial.animation.overlays import (
     BodypartOverlay,
     EventOverlay,
     HeadDirectionOverlay,
+    ObjectVectorOverlay,
     PositionOverlay,
+    VideoOverlay,
 )
 from neurospatial.animation.skeleton import Skeleton
+from neurospatial.ops import VideoCalibration, calibrate_from_scale_bar
 
 DPI = 60
 TIMES = np.arange(4) * 0.1  # seconds
@@ -82,6 +85,36 @@ def test_field_values_take_their_colormap_color_at_their_bin(
         assert not shows(at(85, 85), colormaps[cmap](hot_level), atol=20)
         # A missing bin is drawn as missing, not as zero activity.
         assert not shows(at(15, 85), colormaps[cmap](0.0), atol=20)
+
+
+@pytest.mark.parametrize("layout", ["RegularGrid", "Hexagonal"])
+def test_bins_keep_their_own_color_where_missing_bins_show_a_video(layout):
+    """Every bin is checked, so a rate drawn on its neighbor shows up."""
+    positions = np.random.default_rng(0).uniform(0, 100, (6000, 2))
+    env = Environment.from_samples(positions, bin_size=15.0, layout=layout)
+    missing = np.arange(env.n_bins) % 5 == 1
+    values = np.full((len(TIMES), env.n_bins), 0.5)
+    # Values above a typical frame's peak are drawn opaque over a video.
+    values[1] = np.random.default_rng(1).permutation(np.linspace(0.5, 1, env.n_bins))
+    values[:, missing] = np.nan
+    video = VideoOverlay(
+        np.full((len(TIMES), 30, 30, 3), [0, 0, 255], dtype=np.uint8),
+        times=TIMES,
+        z_order="below",
+        alpha=1.0,
+        calibration=VideoCalibration(
+            calibrate_from_scale_bar((0, 0), (30, 0), 100.0, (30, 30)),
+            frame_size_px=(30, 30),
+        ),
+    )
+    field = AnimationField(values, TIMES, cmap="Reds", vmin=0, vmax=1)
+    with Animation(env, field, overlays=[video]) as scene:
+        _, at = render(scene, TIMES[1])
+        inside = np.flatnonzero(((env.bin_centers > 2) & (env.bin_centers < 98)).all(1))
+        drawn = np.array([at(*env.bin_centers[i])[0] for i in inside])
+    expected = colormaps["Reds"](np.nan_to_num(values[1, inside]))[:, :3] * 255
+    expected[missing[inside]] = rgb("blue")
+    np.testing.assert_allclose(drawn, expected, atol=4)
 
 
 @pytest.fixture
@@ -179,6 +212,67 @@ def test_heading_arrow_points_along_the_heading_in_its_color(env, color, angle):
         _, at = render(scene, 0.0)
         assert shows(at(*(center + 12 * direction)), expected, atol=3)
         assert not shows(at(*(center - 12 * direction), radius=2), expected, atol=40)
+
+
+def spatial_overlays(size):
+    """Overlays and a point region in an arena ``size`` units wide."""
+    path = np.array([[0.3, 0.3], [0.35, 0.4], [0.4, 0.5], [0.45, 0.6]]) * size
+    return {
+        "position": [PositionOverlay(path, TIMES, color="red", trail_length=4)],
+        "body": [
+            BodypartOverlay(
+                {"nose": path, "tail": path - 0.1 * size},
+                TIMES,
+                skeleton=Skeleton(
+                    name="rat",
+                    nodes=("nose", "tail"),
+                    edges=(("nose", "tail"),),
+                    edge_width=4.0,
+                ),
+            )
+        ],
+        "heading": [
+            HeadDirectionOverlay(
+                np.full(4, 0.7), TIMES, color="yellow", length=0.15 * size
+            )
+        ],
+        "objects": [ObjectVectorOverlay(np.array([[0.8, 0.8]]) * size, path, TIMES)],
+        "events": [
+            EventOverlay.from_fixed_positions(
+                np.array([0.1]), np.array([[0.2, 0.8]]) * size
+            )
+        ],
+        "region": [],
+    }
+
+
+@pytest.mark.parametrize("name", list(spatial_overlays(1.0)))
+def test_scene_looks_the_same_in_centimeters_and_meters(name):
+    """Marker and line widths are screen sizes, whatever the units."""
+    images, plain = [], []
+    for size in (100.0, 1.0):
+        edges = np.linspace(0.0, size, 11)
+        env = Environment.from_grid_mask(np.ones((10, 10), dtype=bool), (edges, edges))
+        regions = Regions()
+        regions.add("goal", point=np.array([0.7, 0.2]) * size)
+        env = env.with_regions(regions)
+        for overlays, show, into in (
+            (spatial_overlays(size)[name], name == "region", images),
+            ([], False, plain),
+        ):
+            with Animation(
+                env, dark(env), overlays=overlays, show_regions=show
+            ) as scene:
+                image, _ = render(scene, 0.1)
+                box = scene._renderer.figure.axes[0].bbox
+                rows = slice(int(image.shape[0] - box.y1), int(image.shape[0] - box.y0))
+                into.append(image[rows, int(box.x0) : int(box.x1)].astype(int))
+    changed = np.abs(images[1] - plain[1]).max(axis=-1) > 0
+    # Something is drawn, and it covers a small part of the arena.
+    assert 0 < changed.mean() < 0.05
+    # The axes differ in width by their tick labels alone; compare by area.
+    in_cm = np.abs(images[0] - plain[0]).max(axis=-1) > 0
+    np.testing.assert_allclose(changed.sum(), in_cm.sum(), rtol=0.05)
 
 
 def test_events_draw_at_their_location_in_their_type_color(env):

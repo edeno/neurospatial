@@ -97,6 +97,8 @@ def create_annotation_widget(
     viewer: napari.Viewer,
     shapes_layer_name: str = "Annotations",
     initial_mode: RegionType = "environment",
+    *,
+    n_point_regions: int = 0,
 ) -> _AnnotationWidget:
     """Create annotation control widget using magicgui.
 
@@ -110,6 +112,8 @@ def create_annotation_widget(
         Starting annotation mode: "environment" or "region".
         Use "region" when user only needs to annotate regions
         without an environment boundary.
+    n_point_regions : int, default=0
+        Number of point regions the result holds even if nothing is drawn.
 
     Returns
     -------
@@ -178,9 +182,9 @@ def create_annotation_widget(
             "• M = cycle modes (environment → hole → region → wall → landmark)\n"
             "• E = environment mode\n"
             "• R = region mode\n"
-            "• 3 = move shape\n"
+            "• 5 = select and move shapes\n"
             "• 4 = edit vertices\n"
-            "• Delete = remove shape\n"
+            "• 3 or Delete = remove selected shape\n"
             "\n"
             "Note: Holes are subtracted from the environment boundary;\n"
             "walls are clipped to it."
@@ -489,11 +493,15 @@ def create_annotation_widget(
             from qtpy.QtWidgets import QMessageBox
 
             parent = viewer.window._qt_window
+            received = (
+                f"only the {n_point_regions} point region(s) you started with"
+                if n_point_regions
+                else "an empty result"
+            )
             reply = QMessageBox.question(
                 parent,
                 "No Annotations",
-                "Close without saving any annotations?\n\n"
-                "Python will receive an empty result.",
+                f"Close without any annotations?\n\nPython will receive {received}.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -509,16 +517,23 @@ def create_annotation_widget(
         viewer.status = _MODE_STATUS[role_selector.value]
 
     @viewer.bind_key("e")  # type: ignore[misc, unused-ignore]
-    def set_environment_mode(viewer: napari.Viewer) -> None:
+    def set_environment_mode(_source: Any) -> None:
         """Switch directly to environment (boundary) mode."""
         role_selector.value = "environment"
         viewer.status = _MODE_STATUS["environment"]
 
     @viewer.bind_key("r")  # type: ignore[misc, unused-ignore]
-    def set_region_mode(viewer: napari.Viewer) -> None:
+    def set_region_mode(_source: Any) -> None:
         """Switch directly to region mode."""
         role_selector.value = "region"
         viewer.status = _MODE_STATUS["region"]
+
+    shapes_layer = get_shapes()
+    if shapes_layer is not None:
+        # napari's Shapes layer has E and R for its ellipse and rectangle tools,
+        # and the active layer's keys win over the viewer's.
+        shapes_layer.bind_key("e", set_environment_mode, overwrite=True)
+        shapes_layer.bind_key("r", set_region_mode, overwrite=True)
 
     # --- Data Change Callback ---
     # Use events.data instead of mouse_drag_callbacks for reliable detection
@@ -710,6 +725,11 @@ def create_annotation_widget(
             return
         if action in {"adding", "changing"}:
             return
+        if len(shapes.features) > len(shapes.data):
+            # napari drops a drawing with too few points but keeps its features.
+            # That row is the last: only a tool that ends the drawing adds more.
+            with shapes.events.features.blocker():
+                shapes.features = shapes.features.iloc[: len(shapes.data)]
         if action == "removed":
             # Process only bookkeeping here; structural boundary decisions and
             # rejected drawings remain deferred until napari finishes removal.

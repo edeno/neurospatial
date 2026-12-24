@@ -120,7 +120,9 @@ session 3.
 - **Positions** are the camera's pixels on the regular 25 Hz grid
   `position.t`, times the file's `position.cm_per_pixel`, which the README calls
   the "average cm/pixel value across tracks". The axes are the camera's: `y`
-  runs down the image, so a plot with `y` up is mirrored.
+  runs down the image, so a plot with `y` up is mirrored. Left and right are
+  swapped: a turn or an egocentric angle computed from `rec.positions` has the
+  opposite sign.
 - **Linearized position** is the authors' own, 0 to 200 cm along each track, NaN
   off the tracks. The authors gave each track its own scale, 200 cm over the
   line they drew along it, so it differs from the positions' average scale by

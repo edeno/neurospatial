@@ -78,8 +78,8 @@ def test_heading_only_recording_marks_missing_panels(heading_recording):
     heading = _titled(fig, "Head direction")
     assert not any("not in this dataset" in t for t in _texts(heading))
     assert heading.patches  # the polar bars
-    units = _titled(fig, "Units per region")
-    assert [p.get_height() for p in units.patches][:1] == [heading_recording.n_units]
+    counts, _per_unit = _titled(fig, "Units per region").child_axes
+    assert _bar_heights(counts).tolist() == [heading_recording.n_units]
 
 
 def test_square_recording_without_headings_says_so(square_recording):
@@ -340,7 +340,9 @@ def test_animation_export_frames(square_recording, tmp_path):
     scene.export(
         tmp_path / "scene.html", fps=10, dpi=30, embed=False, frames_dir=frames
     )
-    assert len(list(frames.glob("frame_*.png"))) == 20
+    # Every 0.1 s from 0 to 1.9 s, and the scene's last time just before 2 s.
+    assert 1.9 < scene.frame_times[-1] < 2.0
+    assert len(list(frames.glob("frame_*.png"))) == 21
 
 
 @pytest.fixture
@@ -588,11 +590,38 @@ def test_all_nan_headings_are_missing(square_recording):
 
 def test_unit_bars_count_the_regions(two_region_recording):
     ax = _titled(two_region_recording.plot_overview(), "Units per region")
-    labels = [t.get_text() for t in ax.get_xticklabels()]
+    counts, per_unit = ax.child_axes
+    labels = [t.get_text() for t in counts.get_xticklabels()]
     assert labels == ["CA1", "DG"]
-    np.testing.assert_array_equal(_bar_heights(ax), [4, 2])
-    (inset,) = ax.child_axes
-    assert _bar_heights(inset).sum() == two_region_recording.n_units
+    np.testing.assert_array_equal(_bar_heights(counts), [4, 2])
+    assert _bar_heights(per_unit).sum() == two_region_recording.n_units
+
+
+@pytest.mark.parametrize("n_second", [1, 2, 3, 4, 5])
+def test_nothing_covers_a_region_bar(two_region_recording, n_second):
+    """Each region's whole bar shows, whatever share of the units it holds."""
+    regions = ["CA1"] * (6 - n_second) + ["DG"] * n_second
+    rec = dataclasses.replace(
+        two_region_recording,
+        units=two_region_recording.units.assign(brain_region=regions),
+    )
+    fig = rec.plot_overview()
+    fig.canvas.draw()
+    panel = _titled(fig, "Units per region")
+    axes = [panel, *panel.child_axes]
+    bars = [
+        (ax, patch)
+        for ax in axes
+        for patch in ax.patches
+        if patch.get_width() == 0.5  # a region's bar, not the histogram's
+    ]
+    assert sorted(bar.get_height() for _, bar in bars) == sorted(
+        [6 - n_second, n_second]
+    )
+    for ax, bar in bars:
+        for other in axes:
+            if other is not ax and (other is not panel or other.axison):
+                assert not other.get_window_extent().overlaps(bar.get_window_extent())
 
 
 def test_time_panel_skips_leading_nan_positions(square_recording):
@@ -607,6 +636,53 @@ def test_time_panel_skips_leading_nan_positions(square_recording):
     (x_line, _y_line) = top.lines
     np.testing.assert_array_equal(x_line.get_xdata(), rec.times[inside])
     assert rec.animation().frame_times[0] == pytest.approx(start)
+
+
+def _drawn_steps(line):
+    """The start and stop time of each segment a line draws, shape (n, 2)."""
+    x, y = (np.asarray(data, dtype=float) for data in line.get_data())
+    drawn = np.isfinite(x) & np.isfinite(y)
+    both = drawn[:-1] & drawn[1:]
+    return np.column_stack([x[:-1][both], x[1:][both]])
+
+
+@pytest.mark.parametrize("missing_as", ["removed samples", "NaN positions"])
+@pytest.mark.parametrize(("max_gap", "breaks"), [(1.0, 1), (0.25, 2), (None, 0)])
+def test_time_panel_breaks_its_line_where_tracking_is_missing(
+    square_recording, missing_as, max_gap, breaks
+):
+    """No line crosses a gap longer than max_gap, however the file marks it.
+
+    Samples are missing for 20 s and for 0.5 s; ``max_gap=None`` bridges
+    every gap between the samples there are.
+    """
+    times = square_recording.times
+    lost = ((times > 10.0) & (times < 30.0)) | ((times > 40.0) & (times < 40.5))
+    if missing_as == "removed samples":
+        fields = {"times": times[~lost], "positions": square_recording.positions[~lost]}
+        gaps = np.array([[10.0, 30.0], [40.0, 40.5]])[:breaks]
+    else:
+        positions = np.array(square_recording.positions)
+        positions[lost] = np.nan
+        fields = {"positions": positions}
+        gaps = np.array([[10.0, 30.0], [40.0, 40.5]])
+    rec = dataclasses.replace(
+        square_recording,
+        **fields,
+        headings=None,
+        heading_source="",
+        params={"max_gap": max_gap},
+    )
+    top = _titled(rec.plot_overview(), "First 60 s").child_axes[0]
+    tracked = np.isfinite(rec.positions[:, 0])
+    start = min(train[0] for train in rec.spike_times if train.size)
+    n_shown = int(np.sum(tracked & (rec.times >= start)))
+    for line in top.lines:
+        steps = _drawn_steps(line)
+        for a, b in gaps:
+            assert not np.any((steps[:, 0] < b) & (steps[:, 1] > a))
+        # Every other pair of neighbouring samples is still joined.
+        assert len(steps) == n_shown - 1 - len(gaps)
 
 
 def test_animation_shows_regions_when_the_environment_has_them(square_recording):

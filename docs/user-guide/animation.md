@@ -39,8 +39,10 @@ row per unit, so animating it would play units, not time.
 
 The example builds a stand-in for a decoded posterior in 50 ms bins, centered
 on the animal. `env`, `positions` and `times` are a 30 Hz tracking recording
-in centimeters; with your own data, use `result.posterior` and `result.times`
-from `decode_session` instead. The animal's position is a
+in centimeters. With the result of `decode_session`, use
+`Animation.from_decoding(result)` instead: `result.times` are the centers of
+the decoding bins, and it shows each posterior over its whole bin (see
+[below](#inspect-replay-events-and-export-a-selected-window)). The animal's position is a
 `PositionOverlay` on its own 30 Hz clock, drawn in magenta with a short trail.
 
 <!-- docs-test: run -->
@@ -49,7 +51,7 @@ import numpy as np
 
 from neurospatial.animation import PositionOverlay
 
-# Stand-in for decode_session(...).posterior and .times: 50 ms bins.
+# Stand-in for a decoded posterior; each row holds for the 50 ms from its time.
 decode_times = np.arange(10.0, 12.0, 0.05)
 decoded_xy = np.column_stack(
     [np.interp(decode_times, times, positions[:, dim]) for dim in (0, 1)]
@@ -143,19 +145,40 @@ every row should stay up until the next one, for example one rate map per lap
 or per trial. Position, pose and
 heading overlays have their own `max_gap` (default 1.0 s): a missing sample
 inside a shorter gap is drawn interpolated between the samples around it, as
-the analyses bridge it, and nothing is drawn across a longer gap.
+the analyses bridge it, and nothing is drawn across a longer gap. Videos and
+time series set the rate they were sampled at, so their default counts it: a
+gap is longer than 1 s and than three median sample intervals. Across one, no
+video frame is shown and the line breaks.
 
 **`speed` sets recording seconds per playback second.** `speed=1` plays in
 real time; `speed=0.1` plays a 150 ms replay event over 1.5 s. The frame rate
-of a file is the sampling rate of `frame_times` times `speed`, so every row is
-shown once: 2 ms replay bins at `speed=0.1` give a 50 frame/s file. When that
+of a file is the sampling rate of `frame_times`, gaps aside, times `speed`, so
+evenly sampled rows are each shown once: 2 ms replay bins at `speed=0.1` give a
+50 frame/s file. Times rounded to milliseconds and a camera's small jitter do
+not lose rows either (see below). When that
 rate would exceed `max_playback_fps` (default 60), the file is written at
 `max_playback_fps` with the same `speed`, skipping rows between output frames.
-Raise `max_playback_fps` or lower `speed` to keep every row.
+Raise `max_playback_fps` or lower `speed` to keep every row. A warning also says
+how many rows a file skips for other reasons: rows much closer together than the
+usual spacing, or the last row before a gap longer than `max_gap`, which shows
+at its own time only.
 
-Output frame *k* is at `start + k * speed / fps`. An export of the whole
-recording runs from the first to the last time in `frame_times`, so the last
-row is shown. A selected window, `time_range=(start, stop)` or
+A gap in `frame_times` keeps its duration in the file. When rows exist only
+inside ripples or a few run bouts, most of the file would be empty frames, and a
+warning says so. Write the recorded parts instead, one file each, with
+`Animation.export(path, time_range=(start, stop))`, or
+[inspect the events](#inspect-replay-events-and-export-a-selected-window).
+
+A GIF stores the time between frames in hundredths of a second, so at 30
+frames/s its frames last 30 or 40 ms and the clip as a whole keeps the rate. A
+GIF above 50 frames/s warns, because many viewers slow it down: write an `.mp4`,
+or lower `fps` (`max_playback_fps` in `animate_fields`).
+
+Output frame *k* is at `start + k * speed / fps`. When a row of `frame_times`
+would fall between two frames, the frame before it moves later, by at most a
+quarter of the time between frames, to that row's own time; the frame is drawn
+and labeled at the time it moved to. An export of the whole recording ends with
+a frame at the last time in `frame_times`, so the last row is shown. A selected window, `time_range=(start, stop)` or
 `view.select_time(start, stop)`, is half-open, `[start, stop)`: clips of
 adjacent windows never repeat a frame.
 
@@ -289,8 +312,10 @@ session, so clips from different times share one scale.
 ```python
 from neurospatial.animation import Animation, AnimationField
 
-# Save once, e.g. np.save("posterior.npy", result.posterior), then reopen
-# without reading it into memory.
+# Save once, then reopen without reading it into memory. For a decoding
+# result, save result.posterior and give its bins of width dt too, if they do
+# not overlap (no step= shorter than dt):
+# time_bins=np.column_stack([result.times - dt / 2, result.times + dt / 2])
 np.save("posterior.npy", posterior)
 on_disk = np.load("posterior.npy", mmap_mode="r")
 
@@ -313,7 +338,9 @@ way.
 ## Inspect replay events and export a selected window
 
 Keep the posterior's environment and clock with
-`Animation.from_decoding(result)`. A scene can combine named spatial streams,
+`Animation.from_decoding(result)`. It shows each posterior over the whole time
+bin it was decoded from, so the field on screen at any time comes from the
+spikes around that time. A scene can combine named spatial streams,
 tracking, spikes, LFP, epochs and calibrated video. Its notebook view and
 file exports use the same renderer, panel arrangement and color limits.
 
@@ -419,7 +446,9 @@ view.close()  # scene remains available
 playback and waits for pending frame reads before releasing owned readers.
 Use `with Animation(...) as scene:` to give these resources a shared lifetime.
 Closing one view leaves the scene available for another view or export. A
-caller-supplied napari viewer keeps its unrelated layers and controls.
+caller-supplied napari viewer keeps its unrelated layers and controls. It draws
+them with y pointing up while a scene is open in it, and closing the last one
+restores the direction they had.
 Closing a native window also closes and unregisters its `AnimationView`.
 `env.animate_fields` builds a scene for each call: it closes the scene after
 writing a file, and closes it with the view it returns.
@@ -428,14 +457,35 @@ Position and event `size`, and object-vector `object_size`, specify marker
 diameters in logical screen pixels. They stay independent of environment units
 and camera zoom. Export renderers convert this diameter to their native sizing
 units; HiDPI screens may use several physical pixels per logical pixel.
+In napari, trails, skeletons, headings, object vectors and region outlines also
+keep their width in logical screen pixels: the view sets the layers' edge widths
+at every zoom. A width you set in one of these layers is held on the screen too,
+but trails and skeletons go back to the overlay's own width at the next time
+step.
 
 ## Napari view
 
 `backend="napari"` (or `scene.show(backend="napari")`) opens a napari viewer
 for 2-D and 3-D environments. Each field is an image layer with its own
-colormap and limits, drawn in environment coordinates and units, and each
-overlay is a points, shapes, vectors or image layer that can be styled or
-hidden from the layer list. Two docks sit below the canvas:
+colormap and limits, drawn in environment coordinates and units with y pointing
+up, as in the other views, and each overlay is a points, shapes, vectors or
+image layer that can be styled or hidden from the layer list.
+
+In 2-D, missing bins are light gray, as in the other views; cells outside the
+environment show the black background. A grid field keeps its missing bins in a
+second layer, named `<field> (missing)`, which follows the field's visibility
+and opacity. While a video is drawn below the field, missing bins are clear and
+show the video; fastplotlib keeps them gray over a video. In 3-D, missing bins
+are not drawn.
+
+With some graphics drivers, such as Mesa 26 on Linux, napari does not detect missing
+values. There, cells outside the environment show the color of the lowest rate
+instead of the background. Missing bins are still gray.
+
+The value under the cursor is exact in 2-D. In a rotated 3-D view it is exact
+from napari 0.9.2; older versions can report the value of a different point.
+
+Two docks sit below the canvas:
 
 - **Recording time**: a Play/Pause button and the current time in seconds.
   Type a time or use the arrows to step by `speed / fps` seconds, where `fps`
@@ -472,7 +522,9 @@ readers; closing the scene waits for pending reads. Held field rows and
 overlapping track windows use bounded caches.
 
 Uniform 3-D grids become native napari volumes, including grids with affine
-coordinate transforms; other 3-D layouts show values at bin centers.
+coordinate transforms. Hexagonal, triangular and track layouts, and other 3-D
+layouts, are drawn as one marker per bin center, nearly as wide as the bin
+spacing.
 
 ## Fastplotlib backend (GPU, local or remote)
 
@@ -529,12 +581,9 @@ result = decode_session(env, spike_times, times, positions, dt=0.025)
 # A nearly flat posterior has no decoded position worth drawing: its peak
 # lands anywhere. Keep the bins whose entropy is below 90% of a flat one's.
 confident = result.posterior_entropy < 0.9 * np.log2(env.n_bins)
-view = env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    backend="fastplotlib",
+view = Animation.from_decoding(
+    result,
     window_seconds=4.0,
-    colorbar_label="probability",
     overlays=[
         PositionOverlay(positions=positions, times=times, color="magenta"),
         PositionOverlay(
@@ -544,7 +593,7 @@ view = env.animate_fields(
             interp="nearest",
         ),
     ],
-)
+).show(backend="fastplotlib")
 ```
 
 True position is magenta and decoded position green, as in the lab's decoding
@@ -558,9 +607,9 @@ bins); drawn with the others, those bins look like confident jumps. The 90%
 threshold is a display choice; tighten or loosen it for your data. Each overlay
 keeps its own samples, so nothing is drawn between the confident ones.
 
-Each position overlay is drawn as a line along the track. A column starts at
-its frame's time and lasts until the next frame, as the field panel holds it,
-so the cursor always sits in the column the field panel shows; across a
+Each position overlay is drawn as a line along the track. A column covers its
+row's time bin (or, for a field without bins, lasts from its frame's time until
+the next frame), as the field panel shows it, so the cursor always sits in the column the field panel shows; across a
 recording gap the column ends and the gap stays empty. On a track built from
 several segments, the spacing between them (`edge_spacing`) stays empty too,
 lines mark where segments meet, and each segment is named by its nodes
@@ -581,13 +630,11 @@ works in every backend.
 <!-- docs-test: skip Requires a GPU viewer, a maze graph and a video -->
 ```python
 maze = Environment.from_graph(graph, edge_order=edge_order, bin_size=4.0)
-view = env_2d.animate_fields(
-    result.posterior,  # decoded on env_2d, 4 cm bins
-    frame_times=result.times,
-    backend="fastplotlib",
+view = Animation.from_decoding(
+    result,  # decoded on env_2d, 4 cm bins
     track=maze,
     overlays=[VideoOverlay(video, calibration=calibration, times=video_times, z_order="below")],
-)
+).show(backend="fastplotlib")
 ```
 
 A `SpikeRasterOverlay` draws each unit's spikes as a row of ticks beside the
@@ -719,11 +766,18 @@ including video calibration.
 For streams on different clocks, use
 `Animation(env, {"posterior": AnimationField(posterior, decode_times),
 "likelihood": AnimationField(likelihood, likelihood_times)})`.
+Each row is held from its time until the next. When a row stands for a window
+of time instead, as a decoded posterior does, pass the windows as
+`time_bins=`, `(n_rows, 2)` starts and stops in seconds;
+`Animation.from_decoding` does this, since a decoding result's times are bin
+centers. Its scene clock still runs from the first bin center to the last.
 Field sources remain lazy and caller-owned. Do not modify a source while a
 scene is using it; close any caller-opened file after the scene.
 Field metadata is immutable. To change a field's clock, support or color
-settings, create a new `AnimationField`; scenes snapshot this metadata without
-copying the spatial values. Track panels use each field's own observed
+settings, make a changed copy, for example
+`dataclasses.replace(field, vmax=0.2)`, which keeps everything else, its
+`time_bins` included; scenes snapshot this metadata without copying the spatial
+values. Track panels use each field's own observed
 intervals even when `frame_times` selects a coarser scene clock.
 Both scene and native-view exports correct floating-point timing roundoff
 against field and overlay clocks. An export frame landing within four float64
@@ -731,7 +785,8 @@ steps of an observation can use its exact timestamp, preserving isolated
 samples beside recording gaps. Selected export windows remain half-open.
 Use `AnimationField(..., epochs=recording_windows)` to declare half-open
 recording windows. Exact samples outside those windows are missing, and a
-held interval must lie entirely within one window. `Animation.from_decoding`
+held interval must lie entirely within one window; a time bin is cut at the
+window's edge. `Animation.from_decoding`
 shows the posterior only inside the result's `time_support`, the windows its
 time bins cover; optional `epochs` further restrict that support. Neither a
 wider requested window nor `max_gap=None` fills time that was not decoded.
@@ -746,6 +801,13 @@ Set `max_gap=None` deliberately for sparsely sampled continuous observations.
 Trajectory-based `EventOverlay` locations use the same rules. An event inside
 a tracking gap keeps its time but has an unknown position, so no spatial marker
 is drawn for it. Explicit fixed event locations are unaffected.
+Every event with a location is drawn on at least one frame. By default it stays
+once it has occurred; with `decay_frames=0` it shows on the first scene frame at
+or after it, and with `decay_frames=N` it fades over `N` more. When a file or
+playback steps over several scene frames at once, as a 500 Hz clock at 30 frames
+per second does, each frame also shows the events since the one before, and the
+last frame of a file those up to the end of its time range. A frame shown by
+itself, from a seek or `render_frame`, shows its own events only.
 `PositionOverlay(units=..., frame=...)` and `BodypartOverlay(units=..., frame=...)`
 validate supplied coordinate metadata against the environment and ask for an
 explicit transform when it differs. NWB position and pose adapters retain
@@ -758,6 +820,11 @@ observations, have no defined direction and draw no arrow in any backend.
 `SpikeRasterOverlay(rates=rate_result)`
 validates the environment and aligns maps by `unit_ids`.
 Mixed unit identifiers, such as integer `1` and string `"1"`, remain distinct.
+`VideoOverlay` and `TimeSeriesOverlay` take the same two options. Their default
+`max_gap="auto"` is 1 s or three median sample intervals, whichever is longer, so
+a camera or a signal slower than that keeps its frames or its line. Between two
+video frames farther apart, only their exact times show a frame. The line of a
+time series also breaks at NaN samples.
 Normalizing a constant `TimeSeriesOverlay` maps finite samples to zero while
 preserving NaNs. Object-vector rate opacity uses the finite peak over the
 prepared recording, keeping its scale stable when a view selects a window.

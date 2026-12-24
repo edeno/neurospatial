@@ -861,15 +861,13 @@ class DecodingResult(_DecodeRecordMixin, ReadOnlyArraysMixin, ResultMixin):
         see the joint posterior in space, plot one time bin with
         ``env.plot_field(result.posterior[t])`` or animate it::
 
-            env.animate_fields(
-                result.posterior,
-                frame_times=result.times,
-                backend="napari",
-            )
+            from neurospatial.animation import Animation
 
-        ``neurospatial.animation.Animation.from_decoding(result)`` builds the
-        same scene and also keeps the result's recording windows, so known
-        gaps stay empty; use it to review replay events or export windows.
+            Animation.from_decoding(result).show(backend="napari")
+
+        The scene shows each row over its whole time bin and leaves time that
+        was not decoded empty; use it to review replay events or export
+        windows.
 
         When ``times`` is provided, the x-axis shows time in seconds with
         proper extent for contiguous bins. Recording breaks use bin indices

@@ -25,11 +25,11 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import secrets
 import shutil
 import struct
 import sys
 import tarfile
-import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,12 +63,13 @@ def cache_root(cache: Path | None = None) -> Path:
 
     The first of ``cache``, ``$NEUROSPATIAL_DATA_DIR`` and the per-user
     default: ``%LOCALAPPDATA%\\neurospatial\\datasets`` on Windows,
-    ``~/.cache/neurospatial/datasets`` elsewhere.
+    ``~/.cache/neurospatial/datasets`` elsewhere. A leading ``~`` in the
+    first two is the user's home directory.
     """
     if cache is not None:
-        root = Path(cache)
+        root = Path(cache).expanduser()
     elif env := os.environ.get("NEUROSPATIAL_DATA_DIR"):
-        root = Path(env)
+        root = Path(env).expanduser()
     else:
         root = _default_cache()
     root.mkdir(parents=True, exist_ok=True)
@@ -199,12 +200,16 @@ def _download_to_temp(
 ) -> tuple[Path, str]:
     """Write a download to a temporary file beside ``dest``, hashing it as it goes.
 
+    Unlike ``tempfile``'s files, which only their owner can read, it gets the
+    permissions the user's umask gives any new file; the installed file keeps
+    them, so others can read a cache on a shared disk.
+
     Returns the temporary file and its hex SHA-256; on any error the
     temporary file is removed.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
-        tmp_path = Path(tmp.name)
+    tmp_path = dest.parent / f".download-{secrets.token_hex(8)}"
+    with tmp_path.open("xb") as tmp:
         hashing = _HashingWriter(tmp)
         try:
             write(hashing)

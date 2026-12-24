@@ -17,8 +17,12 @@ maps original video pixel centers into centimeters. It includes the fitted
 translation, rotation, scaling and any reflection. Scale-bar calibration
 composes `scale_2d(cm_per_px) @ flip_y_transform(frame_height)`: the pixel-space
 reflection acts before scaling its translation into centimeters. Landmark
-calibration fits the supplied correspondence; do not assume every calibration
-has a particular reflection or an origin at an environment corner.
+calibration fits a similarity after the same reflection. `flip_y=False` leaves
+the reflection out of all three methods, for environments whose y increases down
+the image. Landmarks that fit only the direction opposite to `flip_y` are
+refused, since a wrong `flip_y` and arrays listed in different orders look the
+same. Do not assume every calibration has a particular reflection or an origin
+at an environment corner.
 
 Environment coordinates use the environment's declared units and coordinate
 frame. They are not necessarily centimeters or anchored at the bottom-left
@@ -93,6 +97,17 @@ The video layer's affine is `S @ T @ S`: the input swap converts napari
 `(row, column)` to calibration `(column, row)`, and the output swap converts
 environment `(x, y)` to native `(y, x)`. This path does not apply a fixed
 vertical reflection.
+
+Napari draws its first displayed axis down the canvas by default. The scene sets
+the camera's `orientation` to `("towards", "up", "right")`, so y points up, x
+points right and, in 3-D, z points toward the viewer at the default angles
+(right-handed axes). Only the camera changes: layer data and affines stay in
+environment coordinates, so the cursor position napari reports is an
+environment `(y, x)`. A viewer passed as `viewer=` shows its other layers in the
+same orientation while any scene is open in it; closing the last one, in
+whatever order they close, restores the orientation from before the first. The
+annotation editor is a separate viewer in video pixels and keeps rows running
+down.
 
 ## Uncalibrated fallback
 

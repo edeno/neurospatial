@@ -294,7 +294,7 @@ def test_widget_failed_initial_render_closes_and_unregisters_view(env, monkeypat
     pytest.importorskip("ipywidgets")
     scene = animation(env)
     monkeypatch.setattr(
-        scene, "render_frame", Mock(side_effect=RuntimeError("render failed"))
+        scene, "_render", Mock(side_effect=RuntimeError("render failed"))
     )
     with pytest.raises(RuntimeError, match="render failed"):
         scene.show()

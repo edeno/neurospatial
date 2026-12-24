@@ -196,6 +196,72 @@ class TestCalibrateVideoLandmarks:
             calibration.transform_px_to_cm(landmarks_px), landmarks_env, atol=1e-10
         )
 
+    def test_landmarks_with_y_down_match_the_scale_factor_without_a_flip(
+        self, tiny_video_path: Path, simple_env_16cm: Environment
+    ):
+        """Tracked pixels times a scale are not mirrored by their landmarks."""
+        from neurospatial.animation import calibrate_video
+
+        landmarks_px = np.array([[0.0, 0.0], [16.0, 0.0], [16.0, 9.0], [0.0, 9.0]])
+        fitted = calibrate_video(
+            simple_env_16cm,
+            tiny_video_path,
+            landmarks_px=landmarks_px,
+            landmarks_env=landmarks_px * 1.0,
+            flip_y=False,
+        )
+        scaled = calibrate_video(
+            simple_env_16cm, tiny_video_path, cm_per_px=1.0, flip_y=False
+        )
+        assert_allclose(
+            fitted.transform_px_to_cm.A, scaled.transform_px_to_cm.A, atol=1e-10
+        )
+
+    @pytest.mark.parametrize("flip_y", [True, False])
+    @pytest.mark.parametrize(
+        ("corners_px", "order"),
+        [
+            pytest.param(
+                [[2, 2], [14, 2], [14, 14], [2, 14]], [3, 2, 1, 0], id="square"
+            ),
+            pytest.param([[0, 4], [16, 4], [16, 12], [0, 12]], [3, 2, 1, 0], id="rect"),
+            pytest.param([[0, 7], [16, 7], [16, 8], [0, 8]], [3, 2, 1, 0], id="track"),
+            pytest.param([[2, 14], [14, 14], [8, 2]], [1, 0, 2], id="triangle"),
+        ],
+    )
+    def test_corners_listed_in_a_mirroring_order_are_refused(
+        self,
+        tiny_video_path: Path,
+        simple_env_16cm: Environment,
+        corners_px: list[list[int]],
+        order: list[int],
+        flip_y: bool,
+    ):
+        """Corners that only a mirrored video explains do not calibrate it."""
+        from neurospatial.animation import calibrate_video
+
+        landmarks_px = np.array(corners_px, dtype=float)
+        x, y = landmarks_px.T
+        landmarks_env = np.column_stack([x, 16.0 - y if flip_y else y])
+        calibration = calibrate_video(
+            simple_env_16cm,
+            tiny_video_path,
+            landmarks_px=landmarks_px,
+            landmarks_env=landmarks_env,
+            flip_y=flip_y,
+        )
+        assert_allclose(
+            calibration.transform_px_to_cm(landmarks_px), landmarks_env, atol=1e-10
+        )
+        with pytest.raises(ValueError, match=f"pass flip_y={not flip_y}"):
+            calibrate_video(
+                simple_env_16cm,
+                tiny_video_path,
+                landmarks_px=landmarks_px,
+                landmarks_env=landmarks_env[order],
+                flip_y=flip_y,
+            )
+
 
 class TestCalibrateVideoCmPerPx:
     """Tests for calibrate_video() with direct cm_per_px method."""

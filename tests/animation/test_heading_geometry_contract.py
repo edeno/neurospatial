@@ -29,6 +29,7 @@ def napari_heading(scene):
     handle = NapariScene.__new__(NapariScene)
     handle.scene, handle._helper, handle._updates = scene, PreparedScene(scene), []
     handle._panel_stacks = {None: []}
+    handle._bin_size, handle._pixels_per_unit, handle._line_layers = 1.0, 1.0, []
     layers = []
 
     def add(kind, values, **options):
@@ -68,14 +69,15 @@ def gpu_heading(env, overlay):
 
 
 def heading_artists(scene):
-    from matplotlib.patches import FancyArrow
+    from matplotlib.patches import FancyArrowPatch
     from mpl_toolkits.mplot3d.art3d import Line3DCollection
 
     ax = scene._renderer.figure.axes[0]
     return [
         artist
         for artist in [*ax.patches, *ax.collections]
-        if isinstance(artist, (FancyArrow, Line3DCollection)) and artist.get_visible()
+        if isinstance(artist, (FancyArrowPatch, Line3DCollection))
+        and artist.get_visible()
     ]
 
 
@@ -111,7 +113,7 @@ def test_opposite_vectors_midpoint_has_no_arrow_in_scene_or_export(
         for update in handle._updates:
             update.apply(update.prepare(0.1))
         assert layer.data.shape == (0, 2, env.n_dims)
-        scene.export(tmp_path / "heading.gif", time_range=(0.1, 0.2), fps=10, dpi=25)
+        scene.export(tmp_path / "heading.mp4", time_range=(0.1, 0.2), fps=10, dpi=25)
         assert arrows == [0]
         np.testing.assert_array_equal(frames[0], expected)
         scene.render_frame(0.0, dpi=25)
@@ -161,17 +163,19 @@ def test_native_napari_and_scene_normalize_interpolated_vector(env):
         env, np.ones((2, env.n_bins)), frame_times=[0.0, 0.2], overlays=[overlay]
     ) as scene:
         # Capture precisely the geometry sent to Matplotlib in either dimension.
-        from matplotlib.patches import FancyArrow
+        from matplotlib.patches import FancyArrowPatch
         from mpl_toolkits.mplot3d import Axes3D
 
         if env.n_dims == 2:
             with patch.object(
-                FancyArrow, "set_data", autospec=True, side_effect=FancyArrow.set_data
+                FancyArrowPatch,
+                "set_positions",
+                autospec=True,
+                side_effect=FancyArrowPatch.set_positions,
             ) as sent:
                 scene.render_frame(0.1, dpi=25)
-            sent_geometry = sent.call_args.kwargs
-            origin = [sent_geometry["x"], sent_geometry["y"]]
-            direction = [sent_geometry["dx"], sent_geometry["dy"]]
+            _, origin, tip = sent.call_args.args
+            direction = tip - origin
         else:
             with patch.object(
                 Axes3D, "quiver", autospec=True, side_effect=Axes3D.quiver

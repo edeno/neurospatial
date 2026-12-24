@@ -23,6 +23,7 @@ from neurospatial import Environment  # noqa: E402
 from neurospatial.animation import (  # noqa: E402
     Animation,
     AnimationField,
+    EventOverlay,
     SpikeRasterOverlay,
     TimeSeriesOverlay,
 )
@@ -367,3 +368,48 @@ def test_native_constructor_failure_drains_allocated_workers(env, monkeypatch):
     with pytest.raises(RuntimeError, match="shutdown"):
         native._frames.slicer._executor.submit(lambda: None)
     scene.close()
+
+
+def test_steps_over_scene_frames_show_the_events_they_pass(env, tmp_path):
+    """Exported and played frames show the events since the frame before."""
+    times = 100.0 + np.arange(51) * 0.02
+    event = EventOverlay.from_fixed_positions(
+        np.array([100.31]), np.array([[5.0, 5.0]]), decay_frames=0
+    )
+    with (
+        Animation(
+            env,
+            np.zeros((len(times), env.n_bins)),
+            frame_times=times,
+            overlays=[event],
+        ) as scene,
+        scene.show(backend="fastplotlib") as view,
+    ):
+        animation = view.native
+        shown = []
+        for layer in animation._layers:
+            if hasattr(layer, "kinds"):
+                draw = layer.apply
+
+                def record(time, prepared, draw=draw):
+                    shown.append((round(time, 6), len(prepared["event"].positions)))
+                    draw(time, prepared)
+
+                layer.apply = record
+        view.export(tmp_path / "steps.gif", fps=4, time_range=(100.0, 101.0))
+        assert [n for time, n in shown if time in (100.0, 100.25, 100.5, 100.75)][
+            :4
+        ] == [0, 0, 1, 0]
+        # A frame on its own shows only its own events; a played step of
+        # 0.2 s also those it passed over.
+        animation._step = 0.2
+        events = animation._layers[-1].prepare
+        assert len(events(100.5)["event"].positions) == 0
+        animation.widget.ui_sliders._playing["time"] = True
+        frame = animation._read(0.5)
+        animation.widget.ui_sliders._playing["time"] = False
+        assert [
+            len(prepared["event"].positions)
+            for prepared in frame.layers
+            if isinstance(prepared, dict) and "event" in prepared
+        ] == [1]

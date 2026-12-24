@@ -336,6 +336,28 @@ def test_an_unknown_session_type_is_refused(tmp_path, session_entry):
         vollan_2025.load_session(session_entry("vollan_2025"), path)
 
 
+@pytest.mark.parametrize(
+    ("session", "other"), [("of_28063_4", "of_28063_5"), ("of_28063_5", "of_28063_4")]
+)
+def test_a_recording_sorted_twice_names_its_other_file(
+    tmp_path, session_entry, session, other
+):
+    times = _speed_filtered(30_000, seed=22)
+    path = tmp_path / "of.mat"
+    _write_session(path, times, _walk_m(times.size, seed=23))
+    notes = [
+        text
+        for name in (session, "of_28063_1")
+        for text in vollan_2025.load_session(
+            session_entry("vollan_2025", name), path
+        ).watch_outs
+        if "same recording" in text
+    ]
+    assert len(notes) == 1  # not of_28063_1, the rat's other recording
+    assert notes[0].startswith(f"This is the same recording as {other}")
+    assert "Use only one of the two when pooling" in notes[0]
+
+
 @pytest.fixture(scope="module")
 def default_session():
     return load("vollan_2025")
@@ -393,3 +415,18 @@ def test_speed_filtered_times_warn_unless_max_gap_excludes_them(default_session)
         compute_spatial_rates(
             rec.env, trains, rec.times, rec.positions, max_gap=rec.params["max_gap"]
         )
+
+
+@pytest.mark.realdata
+def test_the_two_sortings_hold_one_recordings_samples(session_entry):
+    """of_28063_4 and of_28063_5: equal times and paths, other units."""
+    from neurospatial.datasets._load import fetch_session
+
+    first, second = (
+        vollan_2025.read_session(fetch_session(session_entry("vollan_2025", name)))
+        for name in ("of_28063_4", "of_28063_5")
+    )
+    np.testing.assert_array_equal(first["t"], second["t"])
+    for axis in ("x", "y"):
+        assert np.ptp(first[axis] - second[axis]) < 1e-5  # m
+    assert (len(first["spike_times"]), len(second["spike_times"])) == (752, 744)

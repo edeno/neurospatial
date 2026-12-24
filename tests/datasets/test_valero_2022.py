@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from neurospatial._exceptions import InputError
-from neurospatial.datasets import load
+from neurospatial.datasets import DatasetCheckError, load
 from neurospatial.datasets._catalog import VideoAsset
 from neurospatial.datasets._checks import run_checks
 from neurospatial.datasets._video import CALIBRATION_SOURCES
@@ -32,11 +32,13 @@ def _write_session(
     video_files=("cam/uuid_external_file_0.avi",),
     second_run=False,
     stimulus=(),
+    late_clock=0.0,
 ):
     """An NWB file laid out as DANDI 000568's: a 1-D run along y in cm, 30 Hz.
 
     Five epochs, the track third; position starts ``LATE`` s into it, and the
-    video's timestamps run ``LEAD`` s ahead of the positions'.
+    video's timestamps run ``LEAD`` s ahead of the positions'. The spikes
+    and sleep states run on for ``late_clock`` s past the last epoch.
     """
     pynwb = pytest.importorskip("pynwb")
     from pynwb.behavior import Position, SpatialSeries
@@ -82,7 +84,9 @@ def _write_session(
         (100, 199, "WAKEstate"),
         (800, 999, "NREMstate"),
     ):
-        states.add_interval(float(start), float(stop), label=label)
+        states.add_interval(
+            float(start) + late_clock, float(stop) + late_clock, label=label
+        )
     behavior.add(states)
     ripples = TimeIntervals(name="RippleTimeIntervals", description="ripples")
     ripples.add_interval(50.0, 50.1)
@@ -94,7 +98,7 @@ def _write_session(
         nwb.add_electrode(group=group, location="CA1")
     rng = np.random.default_rng(0)
     for _ in range(3):
-        nwb.add_unit(spike_times=np.sort(rng.uniform(1.0, 999.0, 400)))
+        nwb.add_unit(spike_times=np.sort(rng.uniform(1.0, 999.0 + late_clock, 400)))
     nwb.add_acquisition(
         ImageSeries(
             name="ImageSeriesTrackingVideo1",
@@ -185,6 +189,37 @@ def test_every_session_warns_that_baseline_and_stimulation_runs_mix(
         (line,) = [w for w in rec.watch_outs if "baseline runs" in w]
         assert "stimulus group is empty" in line
         assert "mix baseline and stimulation runs" in line
+
+
+def test_spikes_and_sleep_states_past_the_files_epochs_are_refused(synthetic, tmp_path):
+    """Spikes 100.5 s late, with the sleep states scored from them: a second clock.
+
+    That is about the length of the first epoch, as in the real file. The sleep
+    states hold the late spikes, so only the file's epochs table shows it.
+    """
+    from neurospatial.datasets import valero_2022
+
+    entry, _, _ = synthetic
+    path = tmp_path / "late.nwb"
+    _write_session(path, late_clock=100.5)
+    rec = valero_2022.load_session(entry, path)
+    assert rec.recorded_span == (0.0, 1000.0 - 1e-3)
+    with pytest.raises(DatasetCheckError, match="'clock' check") as raised:
+        run_checks(rec, stated=entry.info.stated)
+    message = str(raised.value)
+    late = np.concatenate(rec.spike_times) > 1010.0
+    assert f"{late.sum()} of {late.size} spikes ({late.mean():.1%})" in message
+    assert "1 of 2 epochs['nrem'] (50.0%) lie outside the recording" in message
+    assert "(0 to 999.999 s), up to 99.5 s after it" in message
+    assert "the length of epochs['epoch_1'] to within 1 s" in message
+    # Loaded anyway, the times are as stored and the reason comes first.
+    accepted = run_checks(
+        rec, stated=entry.info.stated, accept_failed_checks=("clock",)
+    )
+    assert accepted.failed_checks == ("clock",)
+    assert "up to 99.5 s after it" in accepted.watch_outs[0]
+    for mine, stored in zip(accepted.spike_times, rec.spike_times, strict=True):
+        np.testing.assert_array_equal(mine, stored)
 
 
 def test_stored_optogenetic_series_are_named_in_the_stimulation_watch_out(
@@ -280,10 +315,32 @@ def test_video_scene(tmp_path):
         tmp_path / "scene.html", fps=10, dpi=100, embed=False, frames_dir=frames
     )
     exported = sorted(frames.glob("frame_*.png"))
-    assert len(exported) == 20
+    assert len(exported) == 21  # both ends of the 2 s
     sheet = np.hstack([cv2.imread(str(p)) for p in exported[::5]])
     path = tmp_path / "frame_sheet.png"
     assert cv2.imwrite(str(path), sheet)  # for the person who verifies the video
+
+
+@pytest.mark.realdata
+@OLD_DEVICE
+def test_only_one_sessions_spikes_outrun_its_epochs_table():
+    """27 files' spikes end with the epochs table or before; one's run 3,955.5 s on."""
+    from neurospatial.datasets._catalog import sessions
+
+    refused = {}
+    entries = sessions("valero_2022")
+    assert len(entries) == 28
+    for entry in entries:
+        rec = load(
+            "valero_2022", entry.session, accept_failed_checks=("clock", "units")
+        )
+        if rec.failed_checks:
+            assert rec.failed_checks == ("clock",)
+            refused[entry.session] = rec.watch_outs[0]
+    late = "sub-fCamk2_ses-fCamk2-201015-sess4"
+    assert set(refused) == {late, "sub-fCamk2_ses-fCamk2-201013-sess2"}
+    assert "up to 3955.5 s after it, the length of epochs['epoch_1']" in refused[late]
+    assert "epochs table" not in refused["sub-fCamk2_ses-fCamk2-201013-sess2"]
 
 
 def test_session_running_the_track_twice(synthetic, tmp_path):

@@ -63,6 +63,9 @@ When the napari viewer opens:
    - Click points to define vertices
    - Press `Enter` to complete the polygon
    - This defines the spatial extent of your environment
+   - For a round arena, choose napari's **ellipse** tool instead. A boundary,
+     hole or region drawn as an ellipse is exported as a 128-sided polygon on
+     that ellipse
 
 2. **Press `M` to cycle to hole mode** (red polygon):
    - Draw any obstacles or excluded areas inside the boundary
@@ -78,6 +81,8 @@ When the napari viewer opens:
      connections name the wall that closes them
    - A wall is clipped to the boundary, so it may start on or just past the
      boundary's edge
+   - By default a wall is moved onto the nearest bin edges; see
+     [Fitting Walls to the Bins](#fitting-walls-to-the-bins)
 
 5. **Press `M` again for landmark mode** (orange):
    - Name the landmark, then choose the napari tool by what it is: an
@@ -90,12 +95,17 @@ When the napari viewer opens:
 
 Done validates the complete result before closing the viewer. If a boundary,
 region, wall or landmark is invalid, the viewer stays open and explains what
-to correct. Incomplete shapes are kept for correction as well. Edit the affected
-vertices, then click Done again. `Escape` keeps napari's normal finish/cancel
-behavior while drawing; it does not finish the annotation session.
+to correct. Edit the affected vertices, then click Done again. `Escape` keeps
+napari's normal finish/cancel behavior while drawing; it does not finish the
+annotation session.
+
+Clicking Done, saving, calibrating or changing the bin size while a polygon is
+being drawn finishes the polygon first, as `Enter` does: the points you clicked
+are kept and the point under the cursor is not. A polygon with fewer than three
+clicked points is dropped.
 
 **Save Project** saves work in progress without requiring a valid final
-boundary. Use it before taking a break, even if a polygon is unfinished.
+boundary. Use it before taking a break.
 
 ### Step 3: Use the Results
 
@@ -122,9 +132,10 @@ bin_indices = env.bin_sequence(times, positions)
 | `M` | Cycle annotation mode (environment → hole → region → wall → landmark) |
 | `E` | Environment mode |
 | `R` | Region mode |
-| `3` | Move shape mode |
-| `4` | Edit vertices mode |
-| `Delete` | Remove selected shape |
+| `5` | Select and move shapes |
+| `4` | Edit vertices |
+| `3` or `Delete` | Remove the selected shape |
+| `Enter` | Finish the polygon or path being drawn |
 | `Escape` | Finish/cancel the current napari drawing operation |
 | `Ctrl`/`Cmd` + `S` | Save Project |
 | `Ctrl`/`Cmd` + `Z` | Undo (a brush stroke while painting an outline) |
@@ -503,10 +514,27 @@ an edge's geometry, move its endpoint nodes.
 
 Preview 1D uses the same node coordinates, edge order and gaps as the returned
 `TrackGraphResult`. Gaps are in centimeters with calibration and pixels without
-it; the spacing control displays the unit. Automatic gaps follow the selected
-edge order, and disconnected components are included in the result. Adding a
-node keeps a manual edge order and gaps; adding or deleting edges, or deleting
-nodes, returns to the automatic layout.
+it; the spacing control displays the unit. The automatic edge order begins at
+the start node and follows each arm or loop to its end before taking the next,
+so an animal running steadily along an arm moves steadily in linear position.
+Automatic gaps follow the selected edge order: 15 units wherever an edge does
+not begin where the previous one ends. A track in separate pieces can be
+returned, for example two mazes in one image, but a missed connection looks the
+same: the panel and the **Check Annotations** dialog name the pieces and any
+nodes without an edge, so you can join them.
+
+To set a gap by hand, open **Edge Order (Advanced)**, select an edge and enter
+the gap after it; the list shows every gap. A gap may be 0 only where an edge
+begins at the node where the previous one ends. Elsewhere two places on the track
+would share one linear position, so the panel reports an error and the track
+cannot be saved until the gap is positive.
+
+Adding or moving a node, or confirming the start node already in use, keeps an
+edge order and gaps you set by hand. Adding or deleting edges, deleting nodes, or
+choosing another start node returns to the automatic layout. Moving an edge in
+the order returns to automatic gaps, so set the order first and the gaps after
+it. The editor says when it discards a manual order or gaps, and undo restores
+them.
 
 Saving or closing either editor validates the draft before the editor closes.
 If it cannot be saved, a dialog says why: choose "Keep Editing" to fix it, or
@@ -592,9 +620,9 @@ landmarks_px = np.array([
 ])
 # Environment y points up, so the top of the image has the largest y
 landmarks_cm = np.array([
-    [0, 80],     # Top-left in cm
-    [100, 80],   # Top-right in cm
-    [100, 0],    # Bottom-right in cm
+    [0, 76],     # Top-left in cm
+    [108, 76],   # Top-right in cm
+    [108, 0],    # Bottom-right in cm
     [0, 0],      # Bottom-left in cm
 ])
 
@@ -609,6 +637,14 @@ result = annotate_video(
     bin_size=2.0,
 )
 ```
+
+If your coordinates increase down the image, such as tracked pixels multiplied by
+a scale, pass `flip_y=False`. An error says so when the landmarks fit only the
+other direction of y: either `flip_y` does not match your coordinates, or the two
+arrays list the corners in different orders, such as clockwise in one and
+counter-clockwise in the other. A warning reports a residual larger than 5% of
+the landmarks' spread. Some wrong orders still fit exactly, such as the corners of
+a square shifted by one place, so check a point you did not use.
 
 ## Simplifying Hand-Drawn Polygons
 
@@ -626,6 +662,31 @@ Higher values produce smoother polygons but may lose detail.
 
 Simplification does not repair self-intersections. Correct intersecting edges
 in the viewer before saving so that the intended area is unambiguous.
+
+## Fitting Walls to the Bins
+
+`wall_fit` says what to do with a bin that a drawn wall divides, as in
+`Environment.from_polygon`. The default, `"snap"`, keeps every bin and moves the
+wall onto the nearest bin edges. `"split"` keeps the wall where you drew it and
+cuts each bin it crosses.
+
+```python
+result = annotate_video("experiment.mp4", bin_size=2.0, wall_fit="split")
+```
+
+`"snap"` cannot place a wall that separates no two bin centers, such as the
+outline of a pillar smaller than a bin, or a wall traced just inside the
+boundary. Done then says so and keeps the editor open. Lower **Output bin
+size**, delete the wall, or save the project and reopen it with
+`"split"`; the project keeps that setting:
+
+<!-- docs-test: skip interactive viewer -->
+```python
+result = annotate_project("arena.annotation.npz", wall_fit="split")
+```
+
+[Environments](environments.md) describes both choices and which analyses
+accept split bins.
 
 ## Annotation Modes
 
@@ -700,6 +761,14 @@ result = annotate_video(
     bin_size=2.0,
 )
 ```
+
+A region keeps its own metadata entries: a zone with
+`metadata={"role": "reward"}` opens as a region and keeps that role. Only the
+roles `"environment"` and `"hole"` say that a polygon is part of the boundary.
+
+Point regions, such as goal locations, cannot be edited or seen in the viewer.
+They are returned next to the drawn regions, and a saved project keeps them. If
+you draw a region with the name of a point region, Done asks you to rename it.
 
 ## Importing from External Tools
 
@@ -786,7 +855,8 @@ pip install napari[all]
 
 ### Shapes don't appear
 
-Ensure you're in polygon drawing mode (default). Press `3` to move shapes or `4` to edit vertices.
+Ensure you're in polygon drawing mode (default). Press `P` to
+return to it after moving shapes (`5`) or editing vertices (`4`).
 
 ### Calibration appears wrong
 
@@ -798,7 +868,9 @@ Check that:
 
 ### Viewer closes unexpectedly
 
-The viewer blocks until closed, including in IPython with `%gui qt`. If it
+The viewer blocks until closed, including in IPython with `%gui qt`. In a
+script, the call also waits until every other Qt window, such as a second napari
+viewer, is closed. If it
 closes without saving, check for Python errors in the console.
 
 ## See Also

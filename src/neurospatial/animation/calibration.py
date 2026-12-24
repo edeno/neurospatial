@@ -73,8 +73,10 @@ def calibrate_video(
         - ``False``: Tracking coordinates increase downward, matching the image
           convention. Coordinate values still use metric environment units.
 
-        This parameter only applies to ``cm_per_px`` and ``scale_bar`` methods.
-        For ``landmarks``, the Y-flip is implicit in the correspondences.
+        It applies to all three methods. Landmarks that fit only the other
+        direction are refused: either ``flip_y`` is wrong, or the two landmark
+        arrays list the points in different orders
+        (see :func:`~neurospatial.ops.calibrate_from_landmarks`).
 
         Calibrated overlays require metric environment units (or unspecified
         units, interpreted as centimeters). Pixel and custom units cannot be
@@ -90,15 +92,16 @@ def calibrate_video(
     ------
     ValueError
         If no calibration method is specified, multiple methods are specified,
-        landmark arrays have mismatched lengths, or environment units cannot
-        be converted from centimeters.
+        landmark arrays have mismatched lengths, the landmarks contradict
+        ``flip_y``, or environment units cannot be converted from centimeters.
     FileNotFoundError
         If video_path does not exist.
 
     Warns
     -----
     UserWarning
-        If environment bounds extend beyond calibrated video coverage.
+        If environment bounds extend beyond calibrated video coverage, or if
+        the landmarks miss their positions by more than 5% of their spread.
 
     Notes
     -----
@@ -114,7 +117,12 @@ def calibrate_video(
     - ``flip_y=False``: No Y-flip (both use same convention)
 
     The video overlay itself serves as visual validation - if the overlay
-    appears inverted, toggle ``flip_y``.
+    appears inverted, toggle ``flip_y``, or check that the two landmark arrays
+    list the same points in the same order.
+
+    Landmarks are fitted with a similarity transform: one scale, a rotation and
+    a translation. It does not represent the perspective of a camera at an
+    angle to the floor, or pixels that are not square.
 
     Examples
     --------
@@ -130,11 +138,12 @@ def calibrate_video(
     ...     scale_bar=((100, 200), (300, 200), 50.0),  # 200px = 50cm
     ... )
     >>>
-    >>> # Using landmark correspondences (Y-flip implicit in correspondences)
+    >>> # Using landmark correspondences. Here y points up in the environment,
+    >>> # so the corners at the top of the image have the largest y.
     >>> corners_px = np.array(
     ...     [[50, 50], [590, 50], [590, 430], [50, 430]]
     ... )  # doctest: +SKIP
-    >>> corners_env = np.array([[0, 0], [100, 0], [100, 80], [0, 80]])  # doctest: +SKIP
+    >>> corners_env = np.array([[0, 76], [108, 76], [108, 0], [0, 0]])  # doctest: +SKIP
     >>> calibration = calibrate_video(  # doctest: +SKIP
     ...     env,
     ...     "session.mp4",
@@ -283,6 +292,7 @@ def calibrate_video(
             landmarks_cm=landmarks_env / env_scale,
             frame_size_px=frame_size_px,
             kind="similarity",  # Default to similarity transform
+            flip_y=flip_y,
         )
 
     else:  # cm_per_px is not None

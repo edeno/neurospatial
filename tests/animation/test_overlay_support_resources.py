@@ -116,8 +116,8 @@ def readers(monkeypatch):
 
     class Reader:
         n_frames = 3
-        original_size_px = (4, 4)
-        frame_size_px = (4, 4)
+        original_size_px = (16, 16)
+        frame_size_px = (16, 16)
 
         def __init__(self, *args, **kwargs):
             self.close_count = 0

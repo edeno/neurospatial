@@ -18,7 +18,15 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from neurospatial._intervals import gap_endpoints, validate_max_gap
+from neurospatial._angles import wrap_angle
+from neurospatial._intervals import (
+    DEFAULT_MAX_GAP,
+    IntervalGates,
+    gap_endpoints,
+    interval_valid_mask,
+    validate_max_gap,
+    warn_excluded_intervals,
+)
 from neurospatial._observation import (
     resolve_sample_support,
     validate_break_before,
@@ -77,6 +85,51 @@ def observed_support(
     return valid, np.array(support.interval_mask, copy=True)
 
 
+def clock_support(
+    times: NDArray[np.float64],
+    *,
+    max_gap: float | Literal["auto"] | None,
+    break_before: NDArray[np.bool_] | None = None,
+) -> NDArray[np.bool_]:
+    """Which intervals of a sampled stream's clock are not recording gaps.
+
+    For streams whose own rate sets what a gap is: a camera or a signal may
+    be sampled far slower than an animal is tracked, and its ordinary sample
+    interval is then no gap.
+
+    Parameters
+    ----------
+    times : ndarray, shape (n_samples,)
+        Strictly increasing sample times, in seconds.
+    max_gap : float, "auto" or None
+        Longest interval that is not a gap, in seconds. ``"auto"`` is the
+        longer of ``DEFAULT_MAX_GAP`` and three median sample intervals. None
+        accepts every interval.
+    break_before : ndarray of bool, shape (n_samples,), or None
+        Declared recording breaks.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_samples - 1,)
+    """
+    if isinstance(max_gap, str) and max_gap == "auto":
+        intervals = np.diff(times)
+        typical = float(np.median(intervals)) if len(intervals) else 0.0
+        max_gap = max(DEFAULT_MAX_GAP, 3 * typical)
+        del intervals  # a signal has millions
+    max_gap = validate_max_gap(max_gap)
+    breaks = validate_break_before(break_before, len(times), call="overlay")
+    mask = interval_valid_mask(times, max_gap=max_gap, break_before=breaks)
+    if not mask.all():
+        warn_excluded_intervals(
+            IntervalGates(times, mask, max_gap, break_before=breaks),
+            samples="values",
+            result="the overlay has gaps between all its samples",
+            raise_if_empty=False,
+        )
+    return mask
+
+
 def resolve_support(
     values: Any,
     sample_valid: NDArray[np.bool_] | None = None,
@@ -123,6 +176,37 @@ def resolve_support(
     return owned, valid, supported
 
 
+def in_angle_range(
+    rows: NDArray[np.float64], angle_center: float | None
+) -> NDArray[np.float64]:
+    """``(distance, angle)`` rows with each angle within π of ``angle_center``.
+
+    An angle and the same one a full turn away name one direction but are drawn
+    at different places, so rows are moved into the environment's own range
+    before they are drawn or interpolated. None, for Cartesian rows, returns
+    ``rows``, and so do rows already in range.
+
+    Parameters
+    ----------
+    rows : ndarray of float64, shape (n_samples, 2)
+        Distances, and angles in radians; NaN marks a missing sample.
+    angle_center : float or None
+        Middle of the environment's angle range, in radians.
+
+    Returns
+    -------
+    ndarray of float64, shape (n_samples, 2)
+    """
+    if angle_center is None:
+        return rows
+    offset = rows[:, 1] - angle_center
+    beyond = np.abs(offset) > np.pi
+    if beyond.any():
+        rows = np.array(rows, dtype=np.float64)
+        rows[beyond, 1] = angle_center + wrap_angle(offset[beyond])
+    return rows
+
+
 def _between(
     times: NDArray[np.float64],
     values: NDArray[np.float64],
@@ -132,6 +216,7 @@ def _between(
     *,
     interp: Literal["linear", "nearest"],
     circular: bool,
+    angle_center: float | None,
 ) -> NDArray[np.float64]:
     """Sample between the valid rows ``left`` and ``right`` around each query."""
     fraction = (query_times - times[left]) / (times[right] - times[left])
@@ -146,8 +231,28 @@ def _between(
         sampled = np.arctan2(sine, cosine)
     else:
         weight = fraction.reshape((-1,) + (1,) * (values.ndim - 1))
-        sampled = (1 - weight) * values[left] + weight * values[right]
+        before, after = values[left], values[right]
+        if angle_center is not None:
+            # Turn the short way: past the edge of the angle range if need be.
+            after[:, 1] = before[:, 1] + wrap_angle(after[:, 1] - before[:, 1])
+        sampled = in_angle_range((1 - weight) * before + weight * after, angle_center)
     return sampled
+
+
+def spans_supported(
+    times: NDArray[np.float64],
+    interval_valid: NDArray[np.bool_],
+    clock: NDArray[np.float64],
+) -> NDArray[np.bool_]:
+    """Which intervals of ``clock`` span only valid intervals of ``times``.
+
+    A coarse clock that steps over a gap or a break still splits there.
+    """
+    last = len(times) - 1
+    left = np.clip(np.searchsorted(times, clock[:-1], side="right") - 1, 0, last)
+    right = np.clip(np.searchsorted(times, clock[1:], side="left"), 0, last)
+    excluded = np.r_[0, np.cumsum(~interval_valid)]
+    return np.asarray(excluded[left] == excluded[right])
 
 
 def sample_at_times(
@@ -159,6 +264,7 @@ def sample_at_times(
     sample_valid: NDArray[np.bool_],
     interval_valid: NDArray[np.bool_],
     circular: bool = False,
+    angle_center: float | None = None,
     gap_ends: GapEnds | None = None,
 ) -> NDArray[np.float64]:
     """Sample observed values; exact samples survive even beside a break.
@@ -166,7 +272,9 @@ def sample_at_times(
     Between samples both interpolation methods require a valid interval and
     sample between the valid rows that bound its gap, so missing rows behave
     as deleted ones. Nearest ties select the earlier observation. Circular
-    interpolation takes the short path on the unit circle. Queries outside
+    interpolation takes the short path on the unit circle, and
+    ``angle_center`` does the same for the angle column of ``(distance,
+    angle)`` rows, which :func:`in_angle_range` brought within π of it. Queries outside
     the observed clock return NaN. The masks describe the rows, as
     :func:`resolve_support` returns them; values are not checked again.
     ``gap_ends`` is ``gap_endpoints(sample_valid)[:2]``, for callers that
@@ -200,6 +308,7 @@ def sample_at_times(
         end[interval],
         interp=interp,
         circular=circular,
+        angle_center=angle_center,
     )
     return result
 
@@ -276,6 +385,7 @@ def resample(
     *,
     interp: Literal["linear", "nearest"],
     circular: bool = False,
+    angle_center: float | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
     """Move observed rows and their support onto another clock.
 
@@ -294,6 +404,9 @@ def resample(
         How rows are sampled between observations.
     circular : bool, default=False
         Interpolate angles in radians on the unit circle.
+    angle_center : float, optional
+        Middle of the angle range, in radians, of ``(distance, angle)`` rows,
+        whose angle turns the short way between samples.
 
     Returns
     -------
@@ -314,14 +427,10 @@ def resample(
         sample_valid=sample_valid,
         interval_valid=interval_valid,
         circular=circular,
+        angle_center=angle_center,
     )
     valid = np.asarray(np.isfinite(samples.reshape(len(clock), -1)).all(axis=1))
-    left = np.clip(
-        np.searchsorted(times, clock[:-1], side="right") - 1, 0, len(times) - 1
-    )
-    right = np.clip(np.searchsorted(times, clock[1:], side="left"), 0, len(times) - 1)
-    excluded = np.r_[0, np.cumsum(~interval_valid)]
-    intervals = valid[:-1] & valid[1:] & (excluded[left] == excluded[right])
+    intervals = valid[:-1] & valid[1:] & spans_supported(times, interval_valid, clock)
     return samples, valid, intervals
 
 
@@ -349,6 +458,7 @@ def sample_observation(
         sample_valid=sample_valid,
         interval_valid=interval_valid,
         circular=circular,
+        angle_center=getattr(item, "angle_center", None),
         gap_ends=gap_ends,
     )
     return np.asarray(sampled[0], dtype=np.float64)

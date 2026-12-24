@@ -16,11 +16,14 @@ import numpy as np
 from matplotlib.colors import to_rgba
 
 from neurospatial._stacklevel import _external_stacklevel
-from neurospatial.animation._prepared import PreparedScene, TrackWindow
+from neurospatial.animation._prepared import EventWindow, PreparedScene, TrackWindow
 from neurospatial.animation._style import (
+    _POINT_REGION_SIZE,
     _head_direction_color,
     _marker_area,
+    _points,
     _rate_opacity,
+    _video_below,
 )
 from neurospatial.animation._tracks import track_position
 from neurospatial.environment import _track_extents
@@ -200,12 +203,20 @@ class SceneRenderer:
         self.figure.clear()
         self._updates = []
 
-    def render(self, time: float) -> np.ndarray:
+    def render(
+        self, time: float, event_window: EventWindow | None = None
+    ) -> np.ndarray:
+        """The scene at ``time``, as RGB pixels.
+
+        ``event_window`` is the recording time a frame of a sequence stands
+        for (:attr:`PreparedScene.event_window`).
+        """
         if not np.isfinite(time):
             msg = "time must be finite seconds."
             raise ValueError(msg)
         if not self._updates:
             self._build()
+        self.prepared.event_window = event_window
         for update in self._updates:
             update(time)
         self.canvas.draw()  # type: ignore[no-untyped-call]
@@ -267,12 +278,6 @@ class SceneRenderer:
             update(start)
         self.figure.tight_layout(rect=(0, 0, 1, 0.95))
         self._updates = updates
-
-    def _below_video(self, time: float) -> bool:
-        return any(
-            video.z_order == "below" and video.times[0] <= time <= video.times[-1]
-            for video in self.scene._overlay_data.videos
-        )
 
     def _field(self, ax: Any, name: str, field: Any, time: float) -> Update:
         """Draw a field once; later frames update its values in place."""
@@ -344,7 +349,6 @@ class SceneRenderer:
             state.update(
                 artists=added,
                 below=below,
-                drawn=np.isfinite(values) if below else np.ones(len(values), bool),
                 field=next(
                     (a for a in added if isinstance(a, (ScalarMappable, Line2D))), None
                 ),
@@ -386,27 +390,24 @@ class SceneRenderer:
                         grid.shape, grid.active_mask, values, fill_value=np.nan
                     ).T
                 )
-            elif shape == "polygons":
+            elif shape in ("polygons", "hexagons"):
                 artist.set_array(np.ma.masked_invalid(values))  # type: ignore[no-untyped-call]
             elif shape == "triangles":
                 artist.set_array(values)
-            elif shape in ("hexagons", "points"):
+            elif shape == "points":
                 # Without a missing-value color only finite bins are drawn.
-                drawn = np.isfinite(values) if below else state["drawn"]
-                if shape == "points":
-                    artist.set_offsets(env.bin_centers[drawn, :2])
-                elif not np.array_equal(drawn, state["drawn"]):
-                    return False
+                drawn = np.isfinite(values) | (not below)
+                artist.set_offsets(env.bin_centers[drawn, :2])
                 artist.set_array(values[drawn])
             else:
                 return False
             return True
 
-        draw(self.prepared.field_sample(field, time), self._below_video(time))
+        draw(self.prepared.field_sample(field, time), _video_below(self.scene, time))
 
         def update(time: float) -> None:
             values = self.prepared.field_sample(field, time)
-            below = self._below_video(time)
+            below = _video_below(self.scene, time)
             if not set_values(values, below):
                 draw(values, below)
 
@@ -640,20 +641,27 @@ class SceneRenderer:
                         *point,
                         *direction,
                         color=_head_direction_color(heading.color, direction),
-                        linewidth=heading.width,
+                        linewidth=_points(heading.width, dpi=self.figure.dpi),
                         zorder=103,
                     )
 
             return update3d
-        arrow = ax.arrow(
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            width=heading.width,
-            length_includes_head=True,
-            zorder=103,
-            visible=False,
+        from matplotlib.patches import FancyArrowPatch
+
+        # Its length is in environment units, but its line width is in screen
+        # pixels: an arrow of the "simple" style is measured in points.
+        arrow = ax.add_artist(
+            FancyArrowPatch(
+                (0.0, 0.0),
+                (1.0, 0.0),
+                arrowstyle="simple,tail_width=1,head_width=3,head_length=4.5",
+                mutation_scale=_points(heading.width, dpi=self.figure.dpi),
+                linewidth=0,
+                shrinkA=0,
+                shrinkB=0,
+                zorder=103,
+                visible=False,
+            )
         )
 
         def update(time: float) -> None:
@@ -661,7 +669,7 @@ class SceneRenderer:
             arrow.set_visible(geometry is not None)
             if geometry is not None:
                 point, direction = geometry
-                arrow.set_data(x=point[0], y=point[1], dx=direction[0], dy=direction[1])
+                arrow.set_positions(point, point + direction)
                 arrow.set_color(_head_direction_color(heading.color, direction))
 
         return update
@@ -784,24 +792,22 @@ def _render_regions_matplotlib(
     Notes
     -----
     Uses PathPatch for polygon regions, leaving their holes unfilled, and
-    circles for point regions.
+    round markers for point regions, ``_POINT_REGION_SIZE`` screen pixels wide
+    whatever the environment's units.
     """
-    from matplotlib.patches import Circle, PathPatch
+    from matplotlib.patches import PathPatch
 
     from neurospatial.regions.plot import _polygon_path
 
     for region_name in region_names:
         region = env.regions[region_name]
         if region.kind == "point":
-            ax.add_patch(
-                Circle(
-                    region.data,
-                    radius=5.0,  # Visual marker size
-                    facecolor="white",
-                    edgecolor="white",
-                    alpha=region_alpha,
-                    zorder=99,
-                )
+            ax.scatter(
+                *region.data,
+                s=_marker_area(_POINT_REGION_SIZE, dpi=ax.figure.dpi),
+                color="white",
+                alpha=region_alpha,
+                zorder=99,
             )
         elif region.kind == "polygon":
             ax.add_patch(
@@ -934,13 +940,14 @@ def epoch_panel(ax: Any, prepared: PreparedScene) -> Panel:
     """Every epoch overlay as shaded intervals, one row each."""
     epochs = prepared.scene._overlay_data.epochs
     for number, epoch in enumerate(epochs):
-        for start, stop in epoch.intervals:
-            ax.broken_barh(
-                [(start, stop - start)],
-                (number - 0.35, 0.7),
-                facecolors=epoch.color,
-                alpha=epoch.alpha,
-            )
+        # One collection per overlay: a recording can hold thousands of epochs.
+        starts, stops = epoch.intervals.T
+        ax.broken_barh(
+            np.column_stack([starts, stops - starts]),
+            (number - 0.35, 0.7),
+            facecolors=epoch.color,
+            alpha=epoch.alpha,
+        )
     ax.set_yticks(range(len(epochs)), [e.label for e in epochs])
     time_axis = _time_axis(ax, prepared)
     return Panel(
@@ -1042,7 +1049,7 @@ def export_scene(
 
         return plan.write_frames(
             render_in_workers(
-                scene, plan.times, dpi=dpi, figsize=figsize, n_workers=plan.n_workers
+                scene, plan.steps(), dpi=dpi, figsize=figsize, n_workers=plan.n_workers
             )
         )
     renderer = SceneRenderer(scene, dpi=dpi, figsize=figsize)

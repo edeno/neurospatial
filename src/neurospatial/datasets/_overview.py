@@ -318,19 +318,26 @@ def _panel_heading(rec: Recording, ax: Axes) -> None:
 
 
 def _panel_units(rec: Recording, ax: Axes) -> None:
+    """Units per region above, spikes per unit below, neither over the other."""
     if rec.n_units == 0:
         _missing(ax, "Units", "no units")
         return
+    ax.set_title("Units per region; spikes per unit")
+    ax.axis("off")
+    top = ax.inset_axes((0.0, 0.58, 1.0, 0.42))
+    bottom = ax.inset_axes((0.0, 0.0, 1.0, 0.42))
     regions = rec.units["brain_region"].fillna("unlabelled").astype(str)
     per_region = regions.value_counts().sort_index()
-    ax.bar(per_region.index, per_region.to_numpy(), width=0.5, color="0.4")
-    ax.set_xlim(-1, max(len(per_region), 2))
-    ax.set_ylabel("units")
-    ax.set_title("Units per region; spikes per unit (inset)")
-    inset = ax.inset_axes((0.55, 0.5, 0.42, 0.42))
-    inset.hist(rec.units["n_spikes"].to_numpy(), bins=20, color="tab:blue")
-    inset.set_xlabel("spikes per unit", fontsize=7)
-    inset.tick_params(labelsize=7)
+    # Numbered bars: Matplotlib places no category names on an inset's axis.
+    rows = np.arange(len(per_region))
+    top.bar(rows, per_region.to_numpy(), width=0.5, color="0.4")
+    top.set_xticks(rows, per_region.index)
+    top.set_xlim(-1, max(len(per_region), 2))
+    top.set_ylabel("units")
+    bottom.hist(rec.units["n_spikes"].to_numpy(), bins=20, color="tab:blue")
+    bottom.set_xlabel("spikes per unit")
+    bottom.locator_params(axis="x", nbins=5)  # room for six-digit counts
+    bottom.set_ylabel("units")
 
 
 #: Brain regions whose units are sorted by place-field peak on a 1-D track.
@@ -418,8 +425,15 @@ def _panel_time(rec: Recording, ax: Axes) -> None:
     top = ax.inset_axes((0.0, 0.55, 1.0, 0.4))
     bottom = ax.inset_axes((0.0, 0.0, 1.0, 0.5), sharex=top)
     mask = (rec.times >= start) & (rec.times < stop)
-    for dim, name in enumerate("xyz"[: rec.positions.shape[1]]):
-        top.plot(rec.times[mask], rec.positions[mask, dim], lw=0.8, label=name)
+    times, positions = rec.times[mask], rec.positions[mask]
+    if rec._max_gap is not None:
+        # A line joins neighbouring samples. Where the file leaves out the
+        # samples of lost tracking, a NaN row breaks it, as a NaN sample does.
+        gaps = np.flatnonzero(np.diff(times) > rec._max_gap) + 1
+        times = np.insert(times, gaps, np.nan)
+        positions = np.insert(positions, gaps, np.nan, axis=0)
+    for dim, name in enumerate("xyz"[: positions.shape[1]]):
+        top.plot(times, positions[:, dim], lw=0.8, label=name)
     top.set_ylabel(rec.position_units or "", fontsize=8)
     top.legend(frameon=False, fontsize=7, ncols=3, loc="upper right")
     top.tick_params(labelbottom=False)
@@ -766,7 +780,8 @@ def _video_overlay(rec: Recording, overlay: type[Any]) -> Any:
                 fix="call rec.animation() without video=True; to draw the video, "
                 "measure landmarks on a frame (rec.video.fetch() gives the "
                 "file) and pass a VideoOverlay with calibrate_video(env, path, "
-                "landmarks_px=..., landmarks_env=...) to your own Animation.",
+                "landmarks_px=..., landmarks_env=...) to your own Animation; add "
+                "flip_y=False if the positions' y increases down the frame.",
             )
         )
     from neurospatial._optional import require_optional

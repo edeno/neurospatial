@@ -694,3 +694,92 @@ class TestSignalWindows:
         assert at_gap.sum() == 1
         assert np.isnan(values[at_gap]).all()
         assert np.isfinite(values[~at_gap]).all()
+
+
+class TestSignalAcrossRecordingGaps:
+    """A line is drawn only through time that was recorded."""
+
+    @staticmethod
+    def drawn(times, *, seconds=20.0, at=5.0, **options):
+        """The signal's line as every view draws it: (times, values)."""
+        from neurospatial import Environment
+        from neurospatial.animation import Animation
+        from neurospatial.animation._prepared import PreparedScene
+        from neurospatial.animation.overlays import TimeSeriesOverlay
+
+        env = Environment.from_grid_mask(
+            np.ones((2, 2), dtype=bool), (np.arange(3.0), np.arange(3.0))
+        )
+        frame_times = np.linspace(0.0, 10.0, 11)
+        overlay = TimeSeriesOverlay(np.arange(len(times)) + 1.0, times, **options)
+        with Animation(
+            env,
+            np.ones((11, env.n_bins)),
+            frame_times=frame_times,
+            overlays=[overlay],
+            window_seconds=seconds,
+        ) as scene:
+            signal = scene._overlay_data.timeseries[0]
+            return PreparedScene(scene).signal_window(signal, at)
+
+    @staticmethod
+    def segments(times, values):
+        """The (start, stop) times of each line segment."""
+        joined = np.isfinite(values[:-1]) & np.isfinite(values[1:])
+        return list(
+            zip(times[:-1][joined].tolist(), times[1:][joined].tolist(), strict=True)
+        )
+
+    RUNS = np.concatenate([np.arange(4) * 0.5, 6.0 + np.arange(4) * 0.5])
+
+    def test_the_line_breaks_where_the_times_skip(self):
+        assert self.segments(*self.drawn(self.RUNS)) == [
+            (0.0, 0.5),
+            (0.5, 1.0),
+            (1.0, 1.5),
+            (6.0, 6.5),
+            (6.5, 7.0),
+            (7.0, 7.5),
+        ]
+
+    def test_max_gap_none_joins_the_runs(self):
+        segments = self.segments(*self.drawn(self.RUNS, max_gap=None))
+        assert (1.5, 6.0) in segments
+
+    def test_a_slow_signal_keeps_its_line(self):
+        assert self.segments(*self.drawn(np.array([0.0, 5.0, 10.0]))) == [
+            (0.0, 5.0),
+            (5.0, 10.0),
+        ]
+
+    def test_max_gap_and_break_before_are_followed(self):
+        times = np.array([0.0, 0.5, 1.0, 1.75, 2.25])
+        breaks = np.array([False, True, False, False, False])
+        segments = self.segments(*self.drawn(times, max_gap=0.6, break_before=breaks))
+        assert segments == [(0.5, 1.0), (1.75, 2.25)]
+
+    def test_normalized_values_are_unchanged_by_a_gap(self):
+        _, values = self.drawn(self.RUNS, normalize=True)
+        np.testing.assert_allclose(values[np.isfinite(values)], np.linspace(0, 1, 8))
+
+    @pytest.mark.parametrize("gap", [0.0, 5.0])
+    @pytest.mark.parametrize("dtype", [np.int16, np.uint8, bool, np.float32, float])
+    def test_any_number_type_is_drawn_and_broken_at_a_gap(self, dtype, gap):
+        from neurospatial.animation.overlays import TimeSeriesOverlay
+
+        data = np.r_[np.zeros(3), np.ones(3)].astype(dtype)
+        times = np.r_[np.arange(3) * 0.1, 0.3 + gap + np.arange(3) * 0.1]
+        signal = TimeSeriesOverlay(data, times).convert_to_data(times, 6, None)
+        expected = [0, 0, 0, np.nan, 1, 1, 1] if gap else [0, 0, 0, 1, 1, 1]
+        np.testing.assert_array_equal(signal.data, expected)
+        assert signal.data.dtype == (np.float32 if dtype is np.float32 else float)
+        assert (signal.global_vmin, signal.global_vmax) == (0.0, 1.0)
+
+    def test_whole_second_times_keep_the_middle_of_a_gap(self):
+        from neurospatial.animation.overlays import TimeSeriesOverlay
+
+        breaks = np.arange(6) == 3
+        signal = TimeSeriesOverlay(
+            np.arange(6.0), np.arange(6), break_before=breaks
+        ).convert_to_data(np.arange(6.0), 6, None)
+        assert signal.times.tolist() == [0, 1, 2, 2.5, 3, 4, 5]

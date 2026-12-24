@@ -6481,7 +6481,11 @@ class Environment(Generic[_C]):
             by ``layer_names``. Rows are read lazily, so a memory-mapped array
             stays on disk.
         frame_times : ndarray, shape (n_frames,)
-            Strictly increasing time of each row, in seconds.
+            Strictly increasing time of each row, in seconds. The times of a
+            decoding result are bin centers; animate it with
+            :meth:`Animation.from_decoding
+            <neurospatial.animation.Animation.from_decoding>`, which shows each
+            row over its bin.
         backend : {"auto", "napari", "video", "html", "widget", "fastplotlib"}
             ``"video"`` and ``"html"`` write ``save_path``. ``"napari"``
             opens a desktop viewer, ``"widget"`` a notebook player and
@@ -6502,9 +6506,10 @@ class Environment(Generic[_C]):
             of its recorded speed.
         max_playback_fps : int, default=60
             Highest frame rate shown or written. The frame rate is the
-            sampling rate of ``frame_times`` times ``speed``; a file capped
-            here keeps ``speed`` and skips rows between output frames, with a
-            warning.
+            sampling rate of ``frame_times``, gaps aside, times ``speed``; a
+            file capped here keeps ``speed`` and skips rows between output
+            frames, with a warning. Gaps in ``frame_times`` keep their
+            duration in the file; a warning says when they fill much of it.
         max_gap : float or None, default=1.0
             Longest interval, in seconds, over which a field row is held until
             the next one; across longer gaps the field shows as missing. Pass

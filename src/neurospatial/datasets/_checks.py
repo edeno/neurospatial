@@ -3,9 +3,14 @@
 Two checks refuse, because a failure means the arrays would be wrong:
 
 - **clock**: spikes (the units' and every detected spike in ``rec.marks``),
-  events and epochs are on the tracking clock;
+  events and epochs are on the tracking clock, and within the file's own
+  table of recording epochs where the loader gives its span
+  (``rec.recorded_span``);
 - **units**: the position span and sampling rate match what the dataset
-  states. A value no source states, inferred from the dataset's files, is
+  states. The span leaves out the farthest 0.1% of samples at either end of
+  each axis, so a few stray samples neither refuse a session nor hide a
+  wrong scale; where only they reach past the stated range, a watch-out
+  says so. A value no source states, inferred from the dataset's files, is
   compared too, but a mismatch with it warns instead of refusing: only a
   stated fact shows the arrays are wrong.
 
@@ -60,6 +65,13 @@ CLOCK_SLACK = 0.01
 CLOCK_SLACK_CAP = 10.0
 #: Largest relative difference between the measured and stated sampling rate.
 RATE_TOLERANCE = 0.01
+#: The share of samples left out at either end of each axis when the position
+#: span is measured. A unit or scale error moves every sample; a tracking
+#: glitch moves a few, which would set the span from end to end. Of 438 real
+#: sessions of 20 datasets, three reach past the stated range from end to
+#: end; without these samples all 438 lie within it, and each still falls
+#: outside when its positions are scaled by 10, 100 or 1000 either way.
+SPAN_TAIL = 0.001
 #: Share of samples exactly at the origin above which a watch-out is given.
 ZERO_SHARE = 0.001
 #: Repeats of the sample before from which a run of samples counts as held:
@@ -92,7 +104,8 @@ class Stated:
     position_span : tuple of float or None, default None
         ``(low, high)``: the range, in ``position_units``, that the largest
         per-axis span of the tracked positions must lie in, from the
-        apparatus. Required for a recording with positions.
+        apparatus. The span compared runs from the 0.1st to the 99.9th
+        percentile of each axis. Required for a recording with positions.
     speed_limit : float or None, default None
         The fastest believable speed, in ``position_units`` per second,
         where a source states one; None counts no fast steps.
@@ -199,7 +212,8 @@ def run_checks(
         ``rec`` with ``failed_checks`` set to the accepted failures and
         ``watch_outs`` extended: accepted failures first, then the dataset's
         own entries, then the warning checks' findings, a disagreement with
-        an inferred value among them. The arrays are unchanged.
+        an inferred value and a span only stray samples stretch among them.
+        The arrays are unchanged.
 
     Raises
     ------
@@ -315,6 +329,8 @@ def _clock_finding(rec: Recording) -> str | None:
     marks = rec.marks.times if rec.marks is not None else ()
     trains = [train for train in (*rec.spike_times, *marks) if train.size]
     spikes = np.concatenate(trains) if trains else np.empty(0)
+    if (past := _past_recorded_span(rec, spikes)) is not None:
+        problems.append(past)
     slack = _slack(last - first)
     near = (spikes >= first - slack) & (spikes <= last + slack)
     outside = ~(near | _within_any(spikes, _widened(untracked)))
@@ -376,6 +392,53 @@ def _clock_finding(rec: Recording) -> str | None:
     return " ".join(found) or None
 
 
+def _past_recorded_span(rec: Recording, spikes: NDArray[np.float64]) -> str | None:
+    """Spikes, epochs and events outside the file's own epochs table, in numbers.
+
+    An untracked epoch vouches for the spikes in it, but sleep states scored
+    from the recording the spikes come from are on their clock whatever that
+    is, so they cannot show it is the tracking's; the file's table can.
+    """
+    if rec.recorded_span is None:
+        return None
+    start, stop = rec.recorded_span
+    slack = _slack(stop - start)
+    found = []
+    reached = []
+    for name, values in (
+        ("spikes", spikes),
+        *((f"epochs[{key!r}]", rows) for key, rows in rec.epochs.items()),
+        *((f"events[{key!r}]", rows) for key, rows in rec.events.items()),
+    ):
+        if not values.size:
+            continue
+        rows = values.reshape(len(values), -1)
+        outside = np.any((rows < start - slack) | (rows > stop + slack), axis=1)
+        if n_outside := int(outside.sum()):
+            found.append(f"{n_outside} of {len(rows)} {name} ({outside.mean():.1%})")
+            reached += [float(rows.min()), float(rows.max())]
+    if not found:
+        return None
+    before, after = start - min(reached), max(reached) - stop
+    past = " and ".join(
+        f"up to {by:.1f} s {side} it"
+        for by, side in ((before, "before"), (after, "after"))
+        if by > slack
+    )
+    same = [
+        f"epochs[{name!r}]"
+        for name, rows in rec.epochs.items()
+        for row in rows
+        if abs(row[1] - row[0] - max(before, after)) < 1.0
+    ]
+    return (
+        f"{', '.join(found)} lie outside the recording as the file's own epochs "
+        f"table gives it ({start:.6g} to {stop:.6g} s), {past}"
+        + (f", the length of {same[0]} to within 1 s" if same else "")
+        + ", so they cannot be on that table's clock"
+    )
+
+
 def _slack(length: float) -> float:
     """``CLOCK_SLACK`` of a span's ``length``, at most ``CLOCK_SLACK_CAP`` seconds."""
     return min(CLOCK_SLACK * length, CLOCK_SLACK_CAP)
@@ -419,13 +482,19 @@ def _within_any(
 def _units_findings(rec: Recording, stated: Stated) -> tuple[str | None, str | None]:
     """How the span or sampling rate disagrees with the dataset's values.
 
+    The span is measured without the farthest ``SPAN_TAIL`` of samples at
+    either end of each axis: whether the unit and scale are right does not
+    depend on a few stray samples.
+
     Returns
     -------
     refusal, warning : str or None
         The disagreements with stated values, which refuse, and with
-        inferred values, which warn; None where there are none.
+        inferred values, which warn, as does a span outside the range only
+        because of its farthest samples; None where there are none.
     """
     found: dict[str, list[str]] = {"stated": [], "inferred": []}
+    stray = None
     rate = rec.sampling_rate
     if abs(rate / stated.sampling_rate - 1) > RATE_TOLERANCE:
         found[stated.sampling_rate_basis].append(
@@ -442,13 +511,27 @@ def _units_findings(rec: Recording, stated: Stated) -> tuple[str | None, str | N
                 "no position sample is tracked, so the span is unknown"
             )
         else:
-            spans = tracked.max(axis=0) - tracked.min(axis=0)
-            axis = int(np.argmax(spans))
+            tails = np.quantile(tracked, [SPAN_TAIL, 1 - SPAN_TAIL], axis=0)
+            spans = tails[1] - tails[0]
+            ends = np.ptp(tracked, axis=0)
+            axis, reach = int(np.argmax(spans)), int(np.argmax(ends))
+            expected = _against(stated, "position_span", f"{low:g} to {high:g} {units}")
             if not low <= spans[axis] <= high:
                 found[stated.position_span_basis].append(
                     f"the largest position span is {spans[axis]:.4g} {units} (axis "
-                    f"{axis}), outside the "
-                    f"{_against(stated, 'position_span', f'{low:g} to {high:g} {units}')}"
+                    f"{axis}) without the farthest {SPAN_TAIL:.1%} of samples at "
+                    f"either end ({ends[reach]:.4g} {units}, axis {reach}, with "
+                    f"them), outside the {expected}"
+                )
+            elif not low <= ends[reach] <= high:
+                stray = (
+                    f"the largest position span is {ends[reach]:.4g} {units} (axis "
+                    f"{reach}), outside the {expected}; without the farthest "
+                    f"{SPAN_TAIL:.1%} of samples at either end it is "
+                    f"{spans[axis]:.4g} {units} (axis {axis}), within it. So the "
+                    "unit and scale agree with that range, and a few samples lie "
+                    "far from the rest: stray tracking, or the animal beyond the "
+                    "apparatus. They are kept as stored."
                 )
     advice = (
         "Check the position unit and scale (cm, m or pixels, and any "
@@ -464,6 +547,8 @@ def _units_findings(rec: Recording, stated: Stated) -> tuple[str | None, str | N
             + ". That value is inferred, not stated for this session, so the "
             "session is loaded: the inference may not hold for it. " + advice
         )
+    if stray is not None:
+        warning = stray if warning is None else f"{warning} Also, {stray}"
     return refusal, warning
 
 
@@ -695,9 +780,11 @@ def _outside_finding(rec: Recording) -> str | None:
     edge, a raised head projects outward), so there the share is tracking
     spread, unless the track's width was sized from these samples
     (``rec.track_width_quantile``): then the share holds by construction and
-    measures nothing, and the finding says so. Either way the share is split into stopped and moving samples at
-    ``params["min_speed"]`` where it is set, and the samples are kept;
-    analyses count them in no bin.
+    measures nothing, and the finding says so, and gives the share of samples
+    left out of that sizing with the animal off the track
+    (``rec.track_width_left_out``). Either way the share is split into stopped
+    and moving samples at ``params["min_speed"]`` where it is set, and the
+    samples are kept; analyses count them in no bin.
     """
     if rec.env is None or rec.positions is None:
         return None
@@ -726,10 +813,20 @@ def _outside_finding(rec: Recording) -> str | None:
             f"or sized wrong{split}. {kept}"
         )
     if (quantile := rec.track_width_quantile) is not None:
-        return (
-            f"{counted}: about {1 - quantile:.0%} by construction, since the "
+        left_out = rec.track_width_left_out
+        sized = (
+            f"about {1 - quantile:.0%} of the samples taken on the track by "
+            "construction, since the track's width was set from their "
+            f"{quantile:.0%} quantile distance from the track; the other "
+            f"{left_out:.1%} of all the samples were taken with the animal off "
+            "the track and did not set the width. So the share"
+            if left_out
+            else f"about {1 - quantile:.0%} by construction, since the "
             "track's width was set from these samples' "
-            f"{quantile:.0%} quantile distance from the track, so the share "
+            f"{quantile:.0%} quantile distance from the track, so the share"
+        )
+        return (
+            f"{counted}: {sized} "
             f"measures neither the tracking nor the fit; {_by_speed(rec, outside)}. "
             f"{kept}"
         )

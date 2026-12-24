@@ -44,6 +44,7 @@ from neurospatial.annotation._track_widget import (
     edge_paths,
     setup_track_layers,
 )
+from neurospatial.annotation.project import _checked_calibration
 
 if TYPE_CHECKING:
     from napari.utils.events import Event
@@ -139,7 +140,9 @@ def annotate_track_graph(
     frame_index : int, default=0
         Which frame to extract from video (ignored if image provided).
     calibration : VideoCalibration, optional
-        Pixel-to-cm transform. If provided, output coordinates are in cm.
+        Pixel-to-cm transform. If provided, output coordinates are in cm. It
+        must have been measured on frames of this size: its ``frame_size_px``
+        is the (width, height) of the video frame or ``image``.
     initial_nodes : NDArray, optional
         Pre-existing node positions to display for editing.
         Shape: (n_nodes, 2) with (x, y) coordinates.
@@ -159,8 +162,9 @@ def annotate_track_graph(
     Raises
     ------
     ValueError
-        If neither video_path nor image is provided, or if an entry of
-        ``initial_edges`` is invalid.
+        If neither video_path nor image is provided, if ``calibration`` was
+        measured on another frame size, or if an entry of ``initial_edges`` is
+        invalid.
     IndexError
         If frame_index is out of range for the video.
     ImportError
@@ -171,6 +175,12 @@ def annotate_track_graph(
         If the drawn graph cannot be saved, for example a single node, and the
         user discards it. The editor shows the problem first and lets the user
         keep editing.
+
+    Warns
+    -----
+    UserWarning
+        If the returned track is in separate pieces, or a node has no edge. The
+        editor shows this first and lets the user keep editing.
 
     Examples
     --------
@@ -194,6 +204,10 @@ def annotate_track_graph(
     This function blocks until the napari viewer is closed. The viewer runs
     in the same Python process, and the function returns only after the user
     closes it (via the "Save and Close" button or window close).
+
+    In a script, the call also waits for any other Qt window that is still
+    open, such as another napari viewer: Qt's event loop ends with the last one.
+    With ``%gui qt`` in IPython it waits only for its own window.
 
     Keyboard Shortcuts
     ^^^^^^^^^^^^^^^^^^
@@ -262,6 +276,13 @@ def annotate_track_graph(
         # image must be non-None since we validated at function start
         assert image is not None  # Help mypy understand the validation
         frame = image
+
+    if calibration is not None:
+        _checked_calibration(
+            calibration,
+            (frame.shape[1], frame.shape[0]),
+            owner="annotate_track_graph",
+        )
 
     # 4. Create napari viewer with video frame as bottom layer
     viewer = napari.Viewer(title="Track Graph Builder")
@@ -411,17 +432,14 @@ def annotate_track_graph(
         event: Event | None = None,  # noqa: ARG001  # napari callback signature
     ) -> None:  # napari callback signature
         """Sync napari layer mode changes to TrackBuilderState."""
-        layer_mode = nodes_layer.mode
-        # Map napari modes to our state modes
-        mode_map: dict[str, TrackGraphMode] = {
+        # Pan/zoom has no mode of its own: it leaves the current one in place.
+        native_modes: dict[str, TrackGraphMode] = {
             "add": "add_node",
             "select": "delete",  # Select mode is used for delete
-            "pan_zoom": state.mode,  # Keep current mode when pan/zoom
         }
-        new_mode = mode_map.get(layer_mode, state.mode)
+        new_mode = native_modes.get(nodes_layer.mode, state.mode)
         if new_mode != state.mode:
-            state.mode = new_mode
-            widget.sync_from_state()
+            widget.set_mode(new_mode)
 
     nodes_layer.events.mode.connect(_sync_mode_to_state)
 
@@ -466,11 +484,7 @@ def annotate_track_graph(
         layer: Any,  # noqa: ARG001  # napari callback signature
     ) -> None:  # napari callback signature  # napari callback signature
         """Switch to edge mode - click two nodes to connect them."""
-        _handle_key(state, "E")
-        # Switch napari layer to pan_zoom mode so clicking doesn't add points
-        nodes_layer.mode = "pan_zoom"
-        widget.sync_from_state()
-        viewer.status = "Mode: Edge - click a node to start, then another to connect"
+        widget.set_mode("add_edge")
 
     @viewer.bind_key("Control-z")  # type: ignore[misc, unused-ignore]
     def undo_action(viewer: Any) -> None:
@@ -519,10 +533,7 @@ def annotate_track_graph(
             viewer.status = "Edge creation cancelled"
 
     # 10. Start in add mode (need to add nodes before connecting them)
-    state.mode = "add_node"
-    nodes_layer.mode = "add"
-    widget.sync_from_state()
-    viewer.status = "Mode: Add - click to place nodes (press E to connect them)"
+    widget.set_mode("add_node")
 
     # Validate the complete result before the window closes.
     from neurospatial.annotation._session import run_annotation_session

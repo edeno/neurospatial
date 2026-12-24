@@ -119,7 +119,7 @@ def test_snapshot_reads_processed_identities_and_restore_keeps_runtime_guards():
         layer.add(np.array([[1, 2], [1, 10], [10, 10]]), shape_type="polygon")
         # A drawing gets its identity when the controls process it, not when
         # a snapshot happens to read the layer.
-        with pytest.raises(ValueError, match="not been processed"):
+        with pytest.raises(ValueError, match="still being drawn"):
             capture_shapes(layer)
         controls.flush_pending()
         layer.features["_deleted_temporary"] = [True]

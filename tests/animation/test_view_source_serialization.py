@@ -171,6 +171,8 @@ def test_napari_below_video_statistics_share_lock_with_existing_reader(env):
     initial = []
 
     def add(kind, data, **kwargs):
+        if kwargs["name"].endswith("(missing)"):
+            return SimpleNamespace()  # holds no source values
         initial.append(np.array(data, copy=True))
         _read_during_native_work(scene)
         # A different read reuses the source scratch buffer during GUI work.
@@ -180,6 +182,7 @@ def test_napari_below_video_statistics_share_lock_with_existing_reader(env):
         return SimpleNamespace()
 
     handle._add = add
+    handle.viewer = SimpleNamespace(layers=Mock())
     try:
         assert not field._extremes  # Nothing is sampled before the build.
         with _existing_read(scene, rows):

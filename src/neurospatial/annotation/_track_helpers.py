@@ -15,6 +15,7 @@ TrackBuilderState : State management for annotation session
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, NamedTuple
 
 import networkx as nx
@@ -28,7 +29,6 @@ if TYPE_CHECKING:
 from neurospatial.annotation._track_layout import (
     resolve_track_layout,
     validate_edge_coverage,
-    validate_edge_spacing,
 )
 from neurospatial.annotation._track_state import TrackBuilderState
 
@@ -229,7 +229,9 @@ class TrackGraphResult(NamedTuple):
         Raises
         ------
         ValueError
-            If track_graph is None (insufficient nodes/edges).
+            If track_graph is None (insufficient nodes/edges), or the gaps are
+            not valid for edge_order: a gap must be positive where an edge does
+            not start where the previous one ends.
 
         Examples
         --------
@@ -267,8 +269,6 @@ class TrackGraphResult(NamedTuple):
 
         # Use provided edge_spacing or fall back to inferred spacing
         spacing = edge_spacing if edge_spacing is not None else self.edge_spacing
-
-        validate_edge_spacing(spacing, len(self.edge_order))
 
         # Convert numpy array to list for type compatibility with from_graph
         if isinstance(spacing, np.ndarray):
@@ -311,12 +311,20 @@ def prepare_track_graph_result(
     ValueError
         If a nonempty draft is not a complete, valid track graph.
 
+    Warns
+    -----
+    UserWarning
+        If the track is in separate pieces, or a node has no edge.
+
     """
     if state.nodes or state.edges:
         valid, errors, _ = state.is_valid_for_save()
         if not valid:
             raise ValueError("Cannot save track graph: " + "; ".join(errors))
-    return build_track_graph_result(state, calibration)
+    result = build_track_graph_result(state, calibration)
+    for message in state.connection_warnings():
+        warnings.warn(message, UserWarning, stacklevel=2)
+    return result
 
 
 def build_track_graph_result(

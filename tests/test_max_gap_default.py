@@ -11,7 +11,15 @@ import numpy as np
 import neurospatial
 from neurospatial import Environment
 from neurospatial._intervals import DEFAULT_MAX_GAP
+from neurospatial.animation._sampling import clock_support
 from neurospatial.encoding import compute_spatial_rate
+
+# Drawn signals may be sampled slower than the shared default, which would leave
+# nothing to draw. Their "auto" is the shared default, or longer for such signals.
+FOLLOWS_THE_SIGNAL = {
+    "neurospatial.animation.TimeSeriesOverlay",
+    "neurospatial.animation.VideoOverlay",
+}
 
 
 def _public_callables():
@@ -45,10 +53,22 @@ def test_every_public_max_gap_defaults_to_the_shared_constant():
         if parameter is None or parameter.default is inspect.Parameter.empty:
             continue
         checked += 1
-        if parameter.default != DEFAULT_MAX_GAP:
+        expected = "auto" if name in FOLLOWS_THE_SIGNAL else DEFAULT_MAX_GAP
+        if parameter.default != expected:
             wrong.append(f"{name}: {parameter.default!r}")
     assert checked > 50
     assert wrong == []
+
+
+def test_auto_is_the_shared_default_except_for_slower_signals():
+    def bridged(step, gap):
+        before = np.arange(20) * step
+        times = np.concatenate([before, before[-1] + gap + before])
+        return bool(clock_support(times, max_gap="auto", break_before=None)[19])
+
+    assert bridged(1 / 30, DEFAULT_MAX_GAP)
+    assert not bridged(1 / 30, DEFAULT_MAX_GAP + 0.01)
+    assert bridged(5.0, 5.0)
 
 
 def test_the_default_is_recorded_as_the_value_used():

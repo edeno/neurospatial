@@ -18,6 +18,7 @@ from neurospatial.annotation._types import (
     AnnotationConfig,
     MultipleBoundaryStrategy,
     RegionType,
+    WallFit,
 )
 
 # Module logger for debug output
@@ -25,7 +26,7 @@ from neurospatial.annotation._types import (
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     import napari
     from numpy.typing import NDArray
@@ -54,7 +55,8 @@ class AnnotationResult(NamedTuple):
         holds the regions, the walls (clipped to the boundary) and the
         landmarks.
     regions : Regions
-        All annotated regions (excluding environment boundary).
+        All annotated regions (excluding environment boundary), and the point
+        regions the session was started with.
     walls : dict of str to LineString
         Each drawn wall by name, as drawn. Pass them to
         ``OpenArena(polygon, walls=walls)`` to build another environment.
@@ -85,6 +87,7 @@ def annotate_video(
     calibration: VideoCalibration | None = None,
     mode: Literal["environment", "regions", "both"] = "both",
     bin_size: float | None = None,
+    wall_fit: WallFit = "snap",
     initial_boundary: Polygon | NDArray[np.float64] | None = None,
     boundary_config: BoundaryConfig | None = None,
     # Individual params (can be overridden by config)
@@ -103,7 +106,8 @@ def annotate_video(
     polygons to define an environment boundary and/or named regions, paths
     for named walls, and named landmarks: an ellipse marks a point (a reward
     port or a cue), a path a line (a monitor) and a polygon an area (an
-    object). Press M to cycle through these. After closing the viewer,
+    object). Press M to cycle through these. An ellipse drawn as a boundary,
+    hole or region becomes a 128-sided polygon on that ellipse. After closing the viewer,
     annotations are converted to Regions, walls and Landmarks, and optionally
     an Environment that holds all of them.
 
@@ -116,7 +120,14 @@ def annotate_video(
         simplify_tolerance, multiple_boundaries, and show_positions.
         Individual parameters override config values if both provided.
     initial_regions : mapping of str to Region, optional
-        Pre-existing regions to display for editing, such as ``env.regions``.
+        Pre-existing regions to display for editing, such as ``env.regions``,
+        in cm with a calibration and in video pixels (y down) without one. A
+        polygon whose ``metadata["role"]`` is ``"environment"`` or ``"hole"``
+        opens as that part of the boundary; any other polygon opens as a
+        region and keeps its own metadata, including a role such as
+        ``"reward"``. Point regions cannot be edited or seen here; they are
+        returned as given, next to the drawn regions. A region drawn with the
+        name of a point region is refused until it is renamed.
     calibration : VideoCalibration, optional
         Pixel-to-cm transform. If provided, output coordinates are in cm.
         If None, coordinates remain in pixels.
@@ -128,6 +139,16 @@ def annotate_video(
     bin_size : float, optional
         Bin size for environment discretization. Required if mode is
         "environment" or "both".
+    wall_fit : {"snap", "split"}, default="snap"
+        What to do with a bin that a drawn wall divides, as in
+        :meth:`Environment.from_polygon <neurospatial.Environment.from_polygon>`:
+        ``"snap"`` keeps every bin and moves the wall onto the nearest bin
+        edges; ``"split"`` keeps the wall where it was drawn and cuts each bin
+        it crosses. ``"snap"`` refuses a wall that separates no two bin
+        centers, such as the outline of a pillar smaller than a bin or a wall
+        traced just inside the boundary. It is stored with the project:
+        reopen the draft with ``annotate_project(path, wall_fit="split")`` to
+        change it.
     initial_boundary : Polygon or NDArray, optional
         Pre-drawn boundary for editing. Can be:
 
@@ -248,6 +269,10 @@ def annotate_video(
     closes it via the "Done" button or window close. Escape keeps napari's
     normal behavior for canceling the current drawing or selection.
 
+    In a script, the call also waits for any other Qt window that is still
+    open, such as another napari viewer: Qt's event loop ends with the last one.
+    With ``%gui qt`` in IPython it waits only for its own window.
+
     If multiple environment boundaries are drawn, only the last one is used
     and a warning is emitted.
 
@@ -319,6 +344,7 @@ def annotate_video(
         bin_size=bin_size,
         simplify_tolerance=resolved.simplify_tolerance,
         multiple_boundaries=resolved.multiple_boundaries,
+        wall_fit=wall_fit,
     )
 
     # Process initial boundary (from polygon or positions)
@@ -331,6 +357,10 @@ def annotate_video(
     # Handle conflict: initial_boundary takes precedence over env regions in initial_regions
     if boundary_polygon is not None and initial_regions is not None:
         initial_regions = _filter_environment_regions(initial_regions)
+    if initial_regions is not None:
+        project = project._replace(
+            point_regions=_point_regions_px(initial_regions, calibration)
+        )
 
     return _run_annotation_editor(
         project,
@@ -348,6 +378,7 @@ def annotate_video(
 def annotate_project(
     project: AnnotationProject | str | Path,
     *,
+    wall_fit: WallFit | None = None,
     project_path: str | Path | None = None,
     overwrite: bool = False,
     autosave_interval: float | None = 30.0,
@@ -363,6 +394,10 @@ def annotate_project(
     ----------
     project : AnnotationProject or str or Path
         In-memory draft or saved project file. The source video is never opened.
+    wall_fit : {"snap", "split"}, optional
+        How drawn walls are fitted to the bins; see :func:`annotate_video`.
+        By default the project's own setting. A value given here replaces it,
+        also in later saves.
     project_path : str or Path, optional
         Destination for draft saves. When resuming a file, defaults to that file.
         For an in-memory project, choose a destination in the UI or pass one here.
@@ -403,6 +438,13 @@ def annotate_project(
     >>> from neurospatial.annotation import annotate_project
     >>> result = annotate_project("arena.project")  # doctest: +SKIP
 
+    Notes
+    -----
+    This function blocks until the napari viewer is closed.
+    In a script, the call also waits for any other Qt window that is still
+    open, such as another napari viewer: Qt's event loop ends with the last one.
+    With ``%gui qt`` in IPython it waits only for its own window.
+
     See Also
     --------
     annotate_video : Start a new annotation from a video frame.
@@ -426,6 +468,8 @@ def annotate_project(
             owner="annotate_project()",
             hint="pass an AnnotationProject or a project file path",
         )
+    if wall_fit is not None:
+        draft = draft._replace(wall_fit=wall_fit)
     project_saved = (
         source is not None
         and project_path is not None
@@ -514,6 +558,7 @@ def _run_annotation_editor(
         initial_regions,
         project.calibration,
         draft=project if restore_shapes else None,
+        n_point_regions=len(project.point_regions),
     )
     try:
         session = AnnotationProjectSession(
@@ -531,7 +576,7 @@ def _run_annotation_editor(
         raise
 
     def prepare_result() -> AnnotationResult:
-        controls.flush_pending()
+        session.finish_edits()
         _validate_annotate_params(project.mode, session.bin_size)
         result = _process_annotation_results(
             shapes,
@@ -540,6 +585,8 @@ def _run_annotation_editor(
             session.calibration,
             session.simplify_tolerance,
             project.multiple_boundaries,
+            wall_fit=project.wall_fit,
+            point_regions=project.point_regions,
         )
         try:
             session.save_if_path()
@@ -561,6 +608,67 @@ def _run_annotation_editor(
         session.dispose()
 
 
+def _point_regions_px(
+    regions: Mapping[str, Region], calibration: VideoCalibration | None
+) -> list[Region]:
+    """The point regions among ``regions``, moved to video pixels.
+
+    Napari shapes cannot be points, so a project carries these beside its
+    shapes, in pixels like them.
+    """
+    points = {name: r for name, r in regions.items() if r.kind == "point"}
+    for name, region in points.items():
+        if region.n_dims != 2:
+            msg = (
+                f"initial_regions: point region '{name}' has {region.n_dims} "
+                "coordinate(s), but video annotation is 2-D. Pass its (x, y) "
+                "position, or leave it out."
+            )
+            raise ValueError(msg)
+    return [
+        _moved_point(
+            region,
+            name,
+            None if calibration is None else calibration.transform_cm_to_px,
+        )
+        for name, region in points.items()
+    ]
+
+
+def _moved_point(
+    region: Region,
+    name: str,
+    transform: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+    coord_system: str = "pixels",
+) -> Region:
+    """Return a point region in another frame, keeping its own metadata.
+
+    Only a recorded ``coord_system`` is updated, since the numbers change.
+    """
+    from neurospatial.regions import Region
+
+    point = np.asarray(region.data, dtype=np.float64)
+    if transform is not None:
+        point = transform(point[np.newaxis])[0]
+    metadata = dict(region.metadata)
+    if "coord_system" in metadata:
+        metadata["coord_system"] = coord_system
+    return Region(name, "point", point, metadata)
+
+
+def _editor_role(region: Region) -> RegionType:
+    """What an existing polygon region is in the editor.
+
+    Region metadata is the user's own: only the roles "environment" and "hole"
+    name a part of the boundary. A polygon with any other recorded role, such
+    as "reward", is a region, and keeps that role in its metadata.
+    """
+    role = region.metadata.get("role")
+    if role == "environment":
+        return "environment"
+    return "hole" if role == "hole" else "region"
+
+
 def _add_initial_regions(
     shapes_layer: napari.layers.Shapes,
     regions: Mapping[str, Region],
@@ -577,16 +685,15 @@ def _add_initial_regions(
         The shapes layer to add regions to. Must be an initialized napari
         Shapes layer.
     regions : Regions
-        Existing regions to display. Only polygon regions are added; point
-        regions are skipped.
+        Existing regions to display. Only polygon regions are added; the
+        project carries point regions to the result (``_point_regions_px``).
     calibration : VideoCalibration or None
         If provided, transforms cm coordinates back to pixels for display.
         The inverse of the calibration transform is used.
 
     Notes
     -----
-    This function modifies the shapes_layer in place. Non-polygon regions
-    (points) are silently skipped as they cannot be represented as shapes.
+    This function modifies the shapes_layer in place.
 
     """
     from neurospatial.annotation._draft import add_polygons
@@ -594,7 +701,7 @@ def _add_initial_regions(
     add_polygons(
         shapes_layer,
         [
-            (region.data, name, region.metadata.get("role", "region"), region.metadata)
+            (region.data, name, _editor_role(region), region.metadata)
             for name, region in regions.items()
             if region.kind == "polygon"
         ],
@@ -884,6 +991,7 @@ def _setup_annotation_viewer(
     calibration: VideoCalibration | None,
     *,
     draft: AnnotationProject | None = None,
+    n_point_regions: int = 0,
 ) -> tuple[napari.Viewer, napari.layers.Shapes, _AnnotationWidget]:
     """Create and configure napari viewer for annotation.
 
@@ -971,6 +1079,7 @@ def _setup_annotation_viewer(
         viewer,
         "Annotations",
         initial_mode=initial_annotation_mode,
+        n_point_regions=n_point_regions,
     )
     viewer.window.add_dock_widget(
         widget,
@@ -991,6 +1100,9 @@ def _process_annotation_results(
     calibration: VideoCalibration | None,
     simplify_tolerance: float | None,
     multiple_boundaries: MultipleBoundaryStrategy,
+    *,
+    wall_fit: WallFit = "snap",
+    point_regions: Sequence[Region] = (),
 ) -> AnnotationResult:
     """Convert napari shapes to AnnotationResult.
 
@@ -1008,11 +1120,21 @@ def _process_annotation_results(
         Polygon simplification tolerance.
     multiple_boundaries : MultipleBoundaryStrategy
         How to handle multiple environment boundaries.
+    wall_fit : {"snap", "split"}
+        How drawn walls are fitted to the bins.
+    point_regions : sequence of Region
+        Point regions in pixels that the result holds beside the drawn ones.
 
     Returns
     -------
     AnnotationResult
         Result containing environment and regions.
+
+    Raises
+    ------
+    ValueError
+        If a drawn shape is invalid, or a drawn region has the name of a
+        point region.
 
     """
     from neurospatial.annotation._napari_widget import get_annotation_data
@@ -1023,6 +1145,16 @@ def _process_annotation_results(
     )
     from neurospatial.landmarks import Landmarks
     from neurospatial.regions import Regions
+
+    points = [
+        _moved_point(
+            region,
+            region.name,
+            None if calibration is None else calibration.transform_px_to_cm,
+            "pixels" if calibration is None else "cm",
+        )
+        for region in point_regions
+    ]
 
     # Get annotation data from shapes layer
     shapes_data, names, roles, shape_types = get_annotation_data(shapes)
@@ -1035,24 +1167,26 @@ def _process_annotation_results(
 
     # Handle empty annotations
     if not shapes_data:
-        logger.debug("No annotations drawn, returning empty result")
+        returned = (
+            f"only the {len(points)} point region(s) you started with"
+            if points
+            else "empty result"
+        )
+        logger.debug("No annotations drawn, returning %s", returned)
         warnings.warn(
-            "No annotations were drawn. Returning empty result.",
+            f"No annotations were drawn. Returning {returned}.",
             UserWarning,
             stacklevel=3,  # Points to annotate_video() caller
         )
         return AnnotationResult(
             environment=None,
-            regions=Regions([]),
+            regions=Regions(points),
             walls={},
             landmarks=Landmarks(),
             calibration=calibration,
         )
 
     from neurospatial.annotation._draft import polygon_drafts
-
-    drafts = polygon_drafts(shapes, shapes_data, names, roles)
-
     from neurospatial.annotation.converters import _validate_drawn_shapes
 
     _validate_drawn_shapes(shapes_data, names, roles, shape_types, calibration)
@@ -1061,11 +1195,21 @@ def _process_annotation_results(
     )
     # Convert the area shapes to regions
     regions, env_boundary, holes = _drafts_to_regions(
-        [draft for draft in drafts if draft.role not in ("wall", "landmark")],
+        polygon_drafts(shapes, shapes_data, names, roles),
         calibration=calibration,
         simplify_tolerance=simplify_tolerance,
         multiple_boundaries=multiple_boundaries,
     )
+
+    taken = [point.name for point in points if point.name in regions]
+    if taken:
+        msg = (
+            f"Region name(s) {taken} are already used by point regions passed in "
+            "initial_regions, which the result keeps. Rename the drawn regions: "
+            "select one, edit its name and press Enter."
+        )
+        raise ValueError(msg)
+    regions = Regions([*regions.values(), *points])
 
     # Warn about mode mismatch: environment boundary drawn but mode="regions"
     if mode == "regions" and env_boundary is not None:
@@ -1092,7 +1236,7 @@ def _process_annotation_results(
         assert bin_size is not None  # Validated earlier
         logger.debug("Building environment with bin_size=%s", bin_size)
         environment = env_from_boundary_region(
-            env_boundary, bin_size, holes=holes, walls=walls
+            env_boundary, bin_size, holes=holes, walls=walls, wall_fit=wall_fit
         )
         logger.debug(
             "Created environment with %d bins, attaching %d regions",

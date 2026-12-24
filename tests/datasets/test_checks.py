@@ -61,7 +61,7 @@ REFUSALS = {
         "epochs['run'] has 1 row starting before",
     ),
     "epochs off the clock": ("clock", _epochs_off_clock, "no epoch holds a tracking"),
-    "positions in mm": ("units", _positions_in_mm, "largest position span is 999.1 cm"),
+    "positions in mm": ("units", _positions_in_mm, "largest position span is 994.7 cm"),
     "sampling rate": ("units", _wrong_rate, "not the stated 50 Hz"),
 }
 
@@ -540,6 +540,56 @@ def test_checking_twice_refuses(
         run_checks(held, stated=track_stated)
 
 
+@pytest.mark.parametrize("strays", [1, 5, 100])
+@pytest.mark.parametrize("basis", ["stated", "inferred"])
+def test_stray_samples_warn_instead_of_refusing(
+    long_box_recording, square_stated, strays, basis
+):
+    """At most 0.1% of samples far away do not make a 1 m session's scale wrong."""
+    positions = np.array(long_box_recording.positions)
+    assert strays <= 0.001 * len(positions)
+    at = np.linspace(0, len(positions) - 1, strays + 2).astype(int)[1:-1]
+    positions[at, 0] = 400.0
+    rec = dataclasses.replace(long_box_recording, positions=positions)
+    stated = dataclasses.replace(
+        square_stated, position_span_basis=basis, position_span_source="the box"
+    )
+    checked = run_checks(rec, stated=stated)
+    assert checked.failed_checks == ()
+    (finding,) = [w for w in checked.watch_outs if "span" in w]
+    raw = np.ptp(rec.positions[:, 0])
+    assert raw > 390
+    assert f"largest position span is {raw:.4g} cm (axis 0), outside" in finding
+    assert "kept as stored" in finding
+    assert "80 to 120 cm" in finding
+    np.testing.assert_array_equal(checked.positions, rec.positions)
+
+
+def test_a_span_within_the_stated_range_gives_no_watch_out(
+    long_box_recording, square_stated
+):
+    checked = run_checks(long_box_recording, stated=square_stated)
+    assert not [w for w in checked.watch_outs if "span" in w]
+
+
+@pytest.mark.parametrize(
+    ("scale", "stray"), [(0.01, 95.0), (0.1, 110.0)], ids=["m as cm", "dm as cm"]
+)
+def test_stray_samples_do_not_hide_a_scale_error(
+    long_box_recording, square_stated, scale, stray
+):
+    """A stray sample that stretches a too-small span into range still refuses."""
+    positions = np.array(long_box_recording.positions) * scale
+    positions[1000, 0] = stray
+    assert 80 < np.ptp(positions[:, 0]) < 120
+    rec = dataclasses.replace(long_box_recording, positions=positions)
+    with pytest.raises(DatasetCheckError) as caught:
+        run_checks(rec, stated=square_stated)
+    assert caught.value.checks == ("units",)
+    message = caught.value.failures["units"]
+    assert f"({np.ptp(positions[:, 0]):.4g} cm, axis 0, with them)" in message
+
+
 INFERRED = "the files' timestamps (12 sessions)"
 
 
@@ -739,6 +789,20 @@ def test_outside_a_track_sized_from_its_samples_holds_by_construction(
     ) in finding
     assert "tracking spread" not in finding
     assert "stopped (below 4 cm/s)" in finding
+
+
+@pytest.mark.parametrize(
+    ("quantile", "left_out"), [(0.99, -0.1), (0.99, 1.0), (None, 0.04)]
+)
+def test_track_width_left_out_is_a_share_beside_a_quantile(
+    quantile, left_out, track_recording
+):
+    with pytest.raises(InputError, match="track_width_left_out"):
+        dataclasses.replace(
+            track_recording,
+            track_width_quantile=quantile,
+            track_width_left_out=left_out,
+        )
 
 
 @pytest.mark.parametrize("quantile", [0.0, 1.0, 1.5])

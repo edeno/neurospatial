@@ -11,7 +11,8 @@ from numpy.typing import NDArray
 
 from neurospatial.animation._resources import _run_all
 
-FrameCapture = Callable[[float], NDArray[np.uint8]]
+# A recording time, and the time an exported frame stands for.
+FrameCapture = Callable[[float, tuple[float, float]], NDArray[np.uint8]]
 CaptureSession = Callable[[], AbstractContextManager[FrameCapture]]
 
 

@@ -50,12 +50,7 @@ import pytest
             ),
             """
             import numpy as np
-            from neurospatial.animation._style import (
-                _event_visibility, _head_direction_color,
-            )
-            shown, alpha = _event_visibility(np.array([0, 1, 3]), 1, 1)
-            assert shown.tolist() == [True, True, False]
-            assert alpha[:2].tolist() == [0.5, 1.0]
+            from neurospatial.animation._style import _head_direction_color
             assert _head_direction_color("red", np.array([1., 0.])) == (1., 0., 0., 1.)
             """,
         ),

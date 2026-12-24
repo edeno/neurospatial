@@ -83,6 +83,9 @@ class Landmarks:
         The frame they were placed on.
     placed_by : str
         Who placed them, and when.
+    flip_y : bool, default=True
+        True where the environment's y increases up the frame; False where it
+        increases down the frame, as pixel rows do.
     """
 
     px: NDArray[np.float64]
@@ -90,6 +93,7 @@ class Landmarks:
     frame_size_px: tuple[int, int]
     frame: int
     placed_by: str
+    flip_y: bool = True
 
     def __post_init__(self) -> None:
         px = read_only_copy(self.px, dtype=np.float64)
@@ -523,6 +527,7 @@ def video_calibration(
             landmarks.env,
             landmarks.frame_size_px,
             kind="similarity",
+            flip_y=landmarks.flip_y,
         )
         cm, px = _residuals(transform, landmarks.px, landmarks.env)
         evidence = (

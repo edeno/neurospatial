@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import warnings
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -157,8 +158,6 @@ def test_a_record_of_another_digest_is_not_trusted(source, tmp_path, hashes):
 
 
 def test_zip_members_are_recorded_outside_their_directory(tmp_path, hashes):
-    import zipfile
-
     archive = tmp_path / "archive.zip"
     payload = b"member bytes " * 100
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
@@ -241,6 +240,26 @@ def test_cache_root_precedence(tmp_path, monkeypatch):
     assert _fetch.cache_root(tmp_path / "arg") == tmp_path / "arg"
     assert (tmp_path / "arg").is_dir()
     assert not (tmp_path / "env").exists()
+
+
+@pytest.mark.parametrize("given_as", ["argument", "environment"])
+def test_cache_root_expands_the_home_directory(tmp_path, monkeypatch, given_as):
+    """``~`` is the user's home, not a folder of that name where Python runs."""
+    home, cwd = tmp_path / "home", tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
+    monkeypatch.chdir(cwd)
+    if given_as == "argument":
+        monkeypatch.delenv("NEUROSPATIAL_DATA_DIR", raising=False)
+        root = _fetch.cache_root(Path("~/data"))
+    else:
+        monkeypatch.setenv("NEUROSPATIAL_DATA_DIR", "~/data")
+        root = _fetch.cache_root()
+    assert root == home / "data"
+    assert root.is_dir()
+    assert list(cwd.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -895,6 +914,62 @@ def test_crcns_tar_members_stop_reading_once_every_member_is_written(portal, tmp
     assert paths["s/s.res.1"].read_bytes() == b"20\n"
     assert len(body) > 2_000_000
     assert portal.reply.read_to < 100_000
+
+
+def _install_by_url(request, cache):
+    url, digest = request.getfixturevalue("source")
+    return [fetch(url, "data.bin", sha256=digest, subdir="demo", cache=cache)]
+
+
+def _install_zip_member(request, cache):
+    pytest.importorskip("fsspec")
+    archive = cache.parent / "archive.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("s/member.bin", b"member")
+    pins = {"s/member.bin": hashlib.sha256(b"member").hexdigest()}
+    return _fetch.fetch_members(
+        archive.as_uri(), pins, subdir="demo", cache=cache
+    ).values()
+
+
+def _install_crcns_file(request, cache):
+    portal = request.getfixturevalue("portal")
+    portal.reply = _PortalResponse(b"file", "application/octet-stream")
+    digest = hashlib.sha256(b"file").hexdigest()
+    return [
+        _fetch.fetch_crcns("hc-3/f.mat", sha256=digest, subdir="crcns", cache=cache)
+    ]
+
+
+def _install_crcns_members(request, cache):
+    members = {"s/s.whl": b"1 2 3 4\n", "s/s.res.1": b"20\n"}
+    portal = request.getfixturevalue("portal")
+    portal.reply = _PortalResponse(_tar_gz(members), "application/octet-stream")
+    pins = {name: hashlib.sha256(data).hexdigest() for name, data in members.items()}
+    return _fetch.fetch_crcns_tar_members(
+        "hc-3/s.tar.gz", pins, subdir="crcns", cache=cache
+    ).values()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows files have no permission bits")
+@pytest.mark.parametrize(
+    ("umask", "mode"), [(0o022, 0o644), (0o027, 0o640), (0o077, 0o600)]
+)
+@pytest.mark.parametrize(
+    "install",
+    [_install_by_url, _install_zip_member, _install_crcns_file, _install_crcns_members],
+)
+def test_downloads_get_the_permissions_of_any_new_file(
+    request, tmp_path, install, umask, mode
+):
+    """A cache on a lab's shared disk is readable by whom the user's umask allows."""
+    before = os.umask(umask)
+    try:
+        paths = list(install(request, tmp_path / "cache"))
+    finally:
+        os.umask(before)
+    assert paths
+    assert {oct(path.stat().st_mode & 0o777) for path in paths} == {oct(mode)}
 
 
 def test_crcns_url_names_the_portal_file():

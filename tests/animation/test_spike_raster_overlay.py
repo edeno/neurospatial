@@ -91,6 +91,39 @@ def test_scene_frames_draw_each_spike_in_its_units_row(env):
         assert len(epochs.collections) == 1
 
 
+def test_epoch_panel_draws_one_collection_per_overlay(env):
+    """Thousands of ripples must not cost one artist each."""
+    from neurospatial.animation import Animation, EpochOverlay
+
+    starts = np.arange(3000) * 0.1
+    ripples = np.column_stack([starts, starts + 0.04])
+    with Animation(
+        env,
+        np.zeros((2, env.n_bins)),
+        frame_times=[0.0, 0.1],
+        overlays=[
+            EpochOverlay(ripples, label="Ripple", color="gold"),
+            EpochOverlay([[0.05, 9.0]], label="Run", color="cyan"),
+        ],
+    ) as scene:
+        scene.render_frame(0.0, dpi=30)
+        panel = scene._renderer.figure.axes[-1]
+        assert [t.get_text() for t in panel.get_yticklabels()] == [
+            "Ripple",
+            "Run",
+        ]
+        drawn = {
+            round(float(np.mean(collection.get_paths()[0].vertices[:4, 1]))): [
+                (path.vertices[:, 0].min(), path.vertices[:, 0].max())
+                for path in collection.get_paths()
+            ]
+            for collection in panel.collections
+        }
+        np.testing.assert_allclose(drawn[0], ripples)
+        np.testing.assert_allclose(drawn[1], [[0.05, 9.0]])
+        assert len(panel.collections) == 2
+
+
 def test_rate_maps_follow_the_rows_and_must_cover_the_bins(env):
     rates = np.arange(3 * env.n_bins, dtype=float).reshape(3, -1)
     raster = SpikeRasterOverlay(SPIKES, order=[2, 0, 1], rates=rates)

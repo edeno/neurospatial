@@ -14,7 +14,7 @@ work, place maps through learning, and behavior on a free-choice lattice.
 | Apparatus | 1 m square field in a 5 x 5 lattice of 20 cm squares, with a start area, a goal area and an L-shaped return path, on a 1.4 x 1.2 m platform |
 | Archive | Mendeley Data 10.17632/4xk5w69yr5, version 2 (CC-BY-4.0), 8.9 GB |
 | Sessions | 40. The default `180912_detourG01` (rat 1, 114 units) is checked by hand |
-| LFP | 2 kHz, every tetrode and a reference, in the session's own files |
+| LFP | 2 kHz, every tetrode and a reference (none on 180606), in the session's own files |
 
 <!-- docs-test: run -->
 ```python
@@ -75,9 +75,10 @@ The default is the session with the most units on a day the paper analysed.
 | spike times: `spike` / 1000 + the file's first frame time | inferred | The readme says only "spike timestamps (ms)". The values run from 0 to the file's span, are whole ticks of 30 kHz, bin exactly into `spike_hist` from the file's start in every file of the default session, and on that clock the per-frame `cell` counts are the spikes around each frame, at no lag. |
 | stitching: a return run's first frame, identical to its trial's last, is dropped | inferred | All 61 such pairs in the default session are identical rows. |
 | epochs and events: runs of the `log` flags | stated | The readme names the columns. |
-| checkpoint: lattice `S` or `G` from the session's name | inferred | The flag rises in that lattice on every trial of the learning days. |
+| checkpoint: lattice `S` or `G` from the session's name | inferred | The flag rises in that lattice exactly once in every trial file of the 40 sessions but one, where it never rises. |
+| `events["checkpoint"]`: the flag's rises inside that lattice | inferred | In 8 sessions the flag is also on with the rat elsewhere, most often in the start area as a trial begins. A watch-out counts the rises left out. |
 | LFP: stored values, `unit="arbitrary"` | inferred | No source read gives a unit. They step by 0.25. |
-| LFP times: a file's samples spread evenly over its span | inferred | Sample count / 2 kHz equals the frames' span within 1 ms in the learning days' files. |
+| LFP times: 2 kHz from each file's first frame, fitted to the file's span where the LFP covers it | inferred | Sample count / 2 kHz equals the frames' span within 1 ms in every file of the 40 sessions but three, whose LFP is shorter. In one of them the stimulation artifact is at the pulse's time on this clock. |
 
 `spike` is a pickle written by Python 2. It goes through a restricted unpickler
 that lists its imports first and allows only the names a pickled float array
@@ -91,9 +92,11 @@ unevenly enough to lift the median by 1.2%.
 
 ## Watch out
 
-- **Two sessions fail the units check.** `190910_detourG01` and
-  `190920_detourG01` span 182 cm, past the 168 cm the check allows (140 cm + 20%).
-  They have no units. `accept_failed_checks=("units",)` loads them.
+- **Stray samples in two sessions.** The tracked positions of
+  `190910_detourG01` and `190920_detourG01` span 182 cm from end to end, past the
+  168 cm the units check allows (140 cm + 20%). About 30 samples in each make
+  the difference: without the farthest 0.1% at either end the spans are 150 and
+  144 cm. Both load, with a watch-out giving these numbers. They have no units.
 - **No sorted units on most days.** Twenty-five sessions have none; a watch-out
   says so.
 - **Stimulation.** The archive does not say whether a day's pulses followed each
@@ -104,7 +107,9 @@ unevenly enough to lift the median by 1.2%.
   follows its trial at once, and the next trial starts one frame later, so about
   40 ms between each pair has no spikes or LFP.
 - **The frame is flipped.** File y grows towards the paper's bottom edge, so a
-  plot with y up shows the paper's figure upside down.
+  plot with y up shows the paper's figure upside down, as a mirror image. Left
+  and right are swapped: a turn or an egocentric angle computed from
+  `rec.positions` has the opposite sign.
 - **Lattice letters.** The paper's lower-case `u`, `e`, `s`, `g` are the file's
   `U`, `E`, `S`, `G`, and are its S, G, C1 and C2. So the paper's S is the file's
   `U`, and the file's `S` is C1. `rec.env.regions` uses the paper's names.
@@ -113,14 +118,25 @@ unevenly enough to lift the median by 1.2%.
 - **The LED flag.** Column 3 marks 3% to 29% of frames as LED undetected, yet the
   positions keep moving there. No source says what the tracker reports, and the
   positions are kept.
+- **The checkpoint flag.** The rises outside the checkpoint lattice are left
+  out, on two learning days too: two in `180208_detourS01` and one in
+  `180824_detourG01`. Trial 4 of `190719_detourG01` has no arrival, so there the
+  events do not match the trials one to one.
 - **Doors.** The apparatus has automatic doors, and no file says when each was
   open. `rec.env` leaves them open.
 - **Candidates are not replay.** Most candidates here are not separated from
   chance by the detector alone (see [the attempt](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/igata_2021.md)).
 - **No rest.** The rest-box recordings the SI mentions are not in the archive.
+- **LFP that stops early.** Three files hold less LFP than their frames span:
+  trial 14 of `190827_detourS01` (43.6 of 49.2 s), and return 61 (9.6 of 23.6 s)
+  and trial 62 (none of 32.9 s) of `190920_detourG01`. The samples keep their
+  2 kHz times from the file's first frame, the rest is a gap, and a watch-out
+  names the files.
 - **LFP files.** `rec.lfp.fetch()` reads the file's representative tetrode. In
   `190523_detourG01` and `190523_detourS01`, `lfps` has one row for five tetrode
-  names and it is not `lfp`, so only the representative is offered.
+  names and it is not `lfp`, so only the representative is offered. The files of
+  the three `180606` sessions hold no reference LFP, so `rec.lfp.channels` has no
+  `"ref"` there.
 
 ## Analysis choices
 

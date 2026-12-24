@@ -19,6 +19,13 @@ at d51c15a: ``.egf`` little-endian ``int16``, ``.eeg`` signed bytes, the gain of
 EEG slot ``n`` keyed by ``EEG_ch_n`` minus 1, cluster ids after ``spikes:`` in a
 ``.cut`` file) and Neo's ``axonarawio.py`` (BSD-3, 0.14.1: microvolts per stored
 unit ``1000 ADC_fullscale_mv / (gain 2^(8 bytes - 1))``).
+
+What a recording channel's input was, ``mode_ch_n`` and ``b_in_ch_n`` in the
+``.set`` file, is in no Axona document found. :func:`channel_input` follows
+open readers that agree on it, read and not run: CMBHOME's ``dacq_set.m``
+(github.com/hasselmonians/CMBHOME at 01ddb2e) and ephysiopy's ``axonaIO.py``
+list the modes, and the scaNpix toolbox's ``loadSet.m``
+(github.com/LaurenzMuessig/scaNpix at 9a45d55) finds the wire of modes 1 and 3.
 """
 
 from __future__ import annotations
@@ -32,7 +39,9 @@ from numpy.typing import NDArray
 
 __all__ = [
     "AxonaSpikes",
+    "ChannelInput",
     "PositionTrack",
+    "channel_input",
     "microvolts_per_unit",
     "read_continuous",
     "read_cut",
@@ -466,6 +475,105 @@ def tetrode_channels(tetrode: int) -> tuple[int, int, int, int]:
     return (first, first + 1, first + 2, first + 3)
 
 
+class ChannelInput(NamedTuple):
+    """The voltage a recording channel stored: which wire, and with what sign.
+
+    Attributes
+    ----------
+    wire : int
+        The channel, numbered from 0, whose voltage was recorded; it need not
+        be the recording channel's own.
+    minus : int or None
+        The channel subtracted from it; None where a wire was recorded alone.
+    sign : int
+        What the stored values are multiplied by, 1 or -1, to give the voltage
+        of ``wire`` (minus that of ``minus``).
+    """
+
+    wire: int
+    minus: int | None
+    sign: int
+
+
+#: ``mode_ch_n`` by its number, for the channel's own wire A and the reference
+#: input B: whether the wire recorded is B, whether the other is subtracted, and
+#: the sign that gives a wire's voltage. B - A is A - B with the other sign.
+_MODES = {
+    0: (False, False, 1),  # A
+    1: (True, False, 1),  # B
+    2: (False, False, -1),  # -A
+    3: (True, False, -1),  # -B
+    4: (False, True, 1),  # A - B
+    5: (False, True, -1),  # B - A
+}
+_GROUNDED = 6
+
+
+def channel_input(settings: dict[str, str], channel: int) -> ChannelInput:
+    """What one recording channel recorded, from the ``.set`` file.
+
+    dacqUSB can record on a channel its own wire (A), a reference input (B),
+    either of them negated, or their difference: ``mode_ch_<channel>`` 0 to 5
+    is A, B, -A, -B, A - B and B - A, and 6 is grounded. B is
+    ``b_in_ch_<channel>``: a channel, numbered from 0, where the file says
+    ``modeanalog32 1`` ("free referencing"), and otherwise an entry of the
+    trial's reference list, ``ref_<b_in>``, which holds the channel. Inferred
+    from open readers; the module's docstring names them.
+
+    Parameters
+    ----------
+    settings : dict of str to str
+        The trial's ``.set`` file (:func:`read_set`).
+    channel : int
+        The recording channel, numbered from 0.
+
+    Returns
+    -------
+    ChannelInput
+
+    Raises
+    ------
+    ValueError
+        If the ``.set`` file lacks the channel's mode or reference, the mode
+        is not 0 to 6, or the channel is grounded, which records no wire.
+
+    Examples
+    --------
+    Channel 32 records the wire of channel 36, negated:
+
+    >>> settings = {"mode_ch_32": "3", "b_in_ch_32": "36", "modeanalog32": "1"}
+    >>> channel_input(settings, 32)
+    ChannelInput(wire=36, minus=None, sign=-1)
+    """
+
+    def number(key: str) -> int:
+        try:
+            return int(settings[key])
+        except (KeyError, ValueError) as exc:
+            msg = (
+                f"the .set file gives no {key} (it is {settings.get(key)!r}), so "
+                f"what recording channel {channel} (from 0) recorded is unknown"
+            )
+            raise ValueError(msg) from exc
+
+    mode = number(f"mode_ch_{channel}")
+    if mode == _GROUNDED:
+        msg = f"mode_ch_{channel} is 6: the channel was grounded and records no wire"
+        raise ValueError(msg)
+    if mode not in _MODES:
+        msg = f"mode_ch_{channel} is {mode}, not one of the known modes 0 to 6"
+        raise ValueError(msg)
+    from_reference, difference, sign = _MODES[mode]
+    if not (from_reference or difference):
+        return ChannelInput(channel, None, sign)
+    reference = number(f"b_in_ch_{channel}")
+    if settings.get("modeanalog32", "0") != "1":
+        reference = number(f"ref_{reference}")
+    if from_reference:
+        return ChannelInput(reference, None, sign)
+    return ChannelInput(channel, reference, sign)
+
+
 def microvolts_per_unit(
     settings: dict[str, str], channel: int, bytes_per_sample: int
 ) -> float:
@@ -473,7 +581,8 @@ def microvolts_per_unit(
 
     ``1000 * ADC_fullscale_mv / (gain_ch_<channel> * 2 ** (8 * bytes_per_sample
     - 1))``: the stored value's full scale is the converter's full scale over
-    the channel's amplifier gain.
+    the channel's amplifier gain. It has no sign: a channel can store a negated
+    voltage (:func:`channel_input`).
 
     Parameters
     ----------

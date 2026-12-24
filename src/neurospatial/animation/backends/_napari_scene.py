@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from functools import partial
+from itertools import chain
 from time import monotonic
 from typing import Any, NamedTuple, cast
 
@@ -21,15 +22,26 @@ from typing_extensions import override
 
 from neurospatial.animation._backend_view import _CloseNotification
 from neurospatial.animation._prepared import PreparedScene
-from neurospatial.animation._style import _head_direction_color, _rate_opacity
+from neurospatial.animation._style import (
+    _head_direction_color,
+    _rate_opacity,
+    _video_below,
+)
 from neurospatial.animation.backends._napari_compat import (
     canvas_grid,
     canvas_overlay,
+    orient_to_environment,
+    pixels_per_unit,
     qt_window,
+    scene_camera,
     screen_point_options,
+    set_orientation,
     set_spatial_units,
 )
 from neurospatial.geometry import polygon_triangles
+
+#: Bins without a value, as in the other views; an observed zero is not gray.
+_MISSING_COLOR = "lightgray"
 
 
 def _disconnect(owner: Any, name: str, slot: Any) -> None:
@@ -113,6 +125,14 @@ def _rgba(color: Any) -> Any:
     from matplotlib.colors import to_rgba
 
     return np.asarray(to_rgba(color))
+
+
+def _set_line_width(layer: Any, widths: Any) -> None:
+    """Set a layer's line width, or a list of one per shape, and draw it."""
+    layer.edge_width = widths
+    if isinstance(layer.edge_width, list):
+        # Napari redraws vectors, but not shapes, when their width is set.
+        layer.refresh(thumbnail=False, extent=False)
 
 
 class _PanelLayers:
@@ -199,6 +219,10 @@ class _ScientificPanels:
         return cast("np.ndarray", np.asarray(self.canvas.buffer_rgba())[..., :3].copy())  # type: ignore[no-untyped-call, unused-ignore]
 
 
+#: Every scene, to find the ones that share a viewer.
+_SCENES: weakref.WeakSet[NapariScene] = weakref.WeakSet()
+
+
 class NapariScene:
     """One persistent native viewer and absolute recording-time controls.
 
@@ -246,6 +270,9 @@ class NapariScene:
         self._inflight: Future[Any] | None = None
         self._pending: tuple[int, float] | None = None
         self._generation = 0
+        # The generation of the frame on screen: playback that continues from
+        # it shows the events since then.
+        self._shown_generation = -1
         self._capturing = False
         self.last_error: BaseException | None = None
         self.viewer: Any = options.get("viewer")
@@ -256,6 +283,13 @@ class NapariScene:
                 ndisplay=options.get("ndisplay", scene.env.n_dims),
                 show=options.get("show", True),
             )
+        # Before any layer, so the first view already has y pointing up.
+        before = orient_to_environment(self.viewer)
+        others = self._sharing_viewer()
+        self._previous_orientation: Any = (
+            others[0]._previous_orientation if others else before
+        )
+        _SCENES.add(self)
         self._layers: list[Any] = []
         self._updates: list[_LayerUpdate] = []
         # Each (owner, signal name, slot) as connected. A profiler such as
@@ -264,6 +298,13 @@ class NapariScene:
         # again. The signal is looked up on its owner at release: a closed
         # window may already have deleted the owner, which then raises.
         self._connections: list[tuple[Any, str, Any]] = []
+        self._line_layers: list[Any] = []
+        # Logical canvas pixels per environment unit, as the line widths have it.
+        self._pixels_per_unit = pixels_per_unit(self.viewer, scene.env.units)
+        self._connect(scene_camera(self.viewer).events, "zoom", self._scale_lines)
+        if hasattr(self.viewer.dims.events, "units"):
+            # A layer added in a smaller unit changes the unit of the zoom.
+            self._connect(self.viewer.dims.events, "units", self._scale_lines)
         self.field_layers: dict[str, Any] = {}
         try:
             self._executor = ThreadPoolExecutor(
@@ -318,8 +359,7 @@ class NapariScene:
                 (self.play_button, "clicked", self._toggle_play),
                 (self.time_control, "valueChanged", self._request_seek),
             ):
-                getattr(owner, name).connect(slot)
-                self._connections.append((owner, name, slot))
+                self._connect(owner, name, slot)
 
             class PreparedBridge(QObject):  # type: ignore[misc, unused-ignore]
                 ready = Signal(object)
@@ -378,6 +418,14 @@ class NapariScene:
     def time(self) -> float:
         return self._time
 
+    def _sharing_viewer(self) -> list[NapariScene]:
+        """The other open scenes in this scene's viewer."""
+        return [
+            scene
+            for scene in _SCENES
+            if scene is not self and scene.viewer is self.viewer and not scene._closed
+        ]
+
     def _add_close_callback(self, callback: Callable[[], None]) -> None:
         self._close_notification.add(callback)
 
@@ -398,6 +446,54 @@ class NapariScene:
             stack.append(layer)
             copies.append(layer)
         return _PanelLayers(copies)
+
+    def _connect(self, owner: Any, name: str, slot: Any) -> None:
+        getattr(owner, name).connect(slot)
+        self._connections.append((owner, name, slot))
+
+    def _hold_line_width(
+        self, layers: _PanelLayers, pixels: float | list[float]
+    ) -> Callable[[], None]:
+        """Keep a layer's lines ``pixels`` wide on the canvas at every zoom.
+
+        Napari measures line widths in data coordinates and has no counterpart
+        of the points' ``canvas_size_limits``, so the width follows the camera.
+        Call the returned function after assigning shapes: napari gives new
+        shapes a width of its own.
+        """
+
+        def apply() -> None:
+            widths = (
+                [width / self._pixels_per_unit for width in pixels]
+                if isinstance(pixels, list)
+                else pixels / self._pixels_per_unit
+            )
+            for layer in layers.layers:
+                _set_line_width(layer, widths)
+
+        apply()
+        self._line_layers.extend(layers.layers)
+        return apply
+
+    def _scale_lines(self, _event: Any = None) -> None:
+        """Give every line the width on the canvas it had before the zoom changed.
+
+        The widths are scaled rather than set again, so that shapes the user
+        added, deleted or restyled in these layers keep theirs too.
+        """
+        before = self._pixels_per_unit
+        self._pixels_per_unit = pixels_per_unit(self.viewer, self.scene.env.units)
+        factor = before / self._pixels_per_unit
+        if factor == 1:
+            return
+        for layer in self._line_layers:
+            widths = layer.edge_width
+            _set_line_width(
+                layer,
+                [width * factor for width in widths]
+                if isinstance(widths, list)
+                else widths * factor,
+            )
 
     def _arrange_panels(self, layout: str) -> None:
         """Group each field with its overlay copies in one native grid panel.
@@ -425,6 +521,10 @@ class NapariScene:
     def _build_fields(self, *, split: bool = False) -> None:
         from napari.utils.colormaps import Colormap
 
+        # The diameter of a marker nearly as wide as a bin. A single bin has no
+        # neighbor to be spaced from.
+        spacing = self.scene.env.bin_spacing
+        self._bin_size = 0.9 * (spacing if np.isfinite(spacing) and spacing > 0 else 1)
         native = _native_grid(self.scene.env)
         # Keep owned initial samples serialized with other views, then release
         # the lock before creating GUI layers. The prepared scene read the
@@ -432,12 +532,19 @@ class NapariScene:
         with self._helper.source_lock:
             self.scene._ensure_open()
             samples = self._helper.field_samples(self._time)
+        env = self.scene.env
+        stacks: dict[str | None, list[Any]] = {}
         for name, field in self.scene.fields.items():
             display_name = f"{name} ({field.label})" if field.label else name
             scale = self._helper.field_scales[name]
             limits = (scale.vmin, scale.vmax)
-            cmap = Colormap(scale.colors(), name=scale.cmap)
+            cmap = Colormap(
+                scale.colors(),
+                name=scale.cmap,
+                nan_color="transparent" if native is not None else _MISSING_COLOR,
+            )
             values = samples[name]
+            missing = None
             if native is not None:
                 grid, affine = native
                 layer = self._add(
@@ -450,54 +557,113 @@ class NapariScene:
                     blending="translucent",
                     rendering="attenuated_mip",
                 )
+                if env.n_dims == 2:
+                    # Inactive cells and missing bins are both NaN in the
+                    # field's image, so a layer of its own colors only the
+                    # missing bins. It lies over the field, because vispy does
+                    # not detect NaN on every graphics driver (Mesa 26 draws it
+                    # in the color of the lowest rate).
+                    missing = self._add(
+                        "image",
+                        _image(np.zeros(env.n_bins), grid),
+                        name=f"{display_name} (missing)",
+                        colormap=Colormap(
+                            ["transparent", _MISSING_COLOR], name="missing"
+                        ),
+                        contrast_limits=(0, 1),
+                        affine=affine,
+                        blending="translucent",
+                    )
+                    # The cursor reads the active layer's values.
+                    self.viewer.layers.selection.active = layer
+                    # One switch and one slider for the field and its missing bins.
+                    self.viewer.layers.link_layers(
+                        [layer, missing], ("visible", "opacity")
+                    )
 
-                def assign(
-                    values: np.ndarray, layer: Any = layer, grid: Any = grid
+                def assign_image(
+                    values: np.ndarray,
+                    clear: bool,
+                    layer: Any = layer,
+                    missing: Any = missing,
+                    grid: Any = grid,
                 ) -> None:
                     layer.data = _image(values, grid)
+                    if missing is not None:
+                        shown = _image(np.isnan(values) & (not clear), grid)
+                        if not np.array_equal(shown, missing.data, equal_nan=True):
+                            missing.data = shown
 
+                update = self._field_update(field, assign_image)
             else:
                 layer = self._add(
                     "points",
-                    self.scene.env.bin_centers[:, ::-1],
+                    env.bin_centers[:, ::-1],
                     name=f"{display_name} (bin centers)",
                     features={"value": values},
                     face_color="value",
                     face_colormap=cmap,
                     face_contrast_limits=limits,
                     border_width=0,
-                    size=5,
+                    size=self._bin_size,
                 )
+                if env.n_dims == 3:
+                    # Napari's default draws every marker 2 pixels wide or more.
+                    layer.canvas_size_limits = (0, layer.canvas_size_limits[1])
 
-                def assign(
-                    values: np.ndarray,
-                    layer: Any = layer,
-                    grid: Any = None,  # noqa: ARG001  # field-update callback signature
+                def assign_points(
+                    values: np.ndarray, clear: bool, layer: Any = layer
                 ) -> None:
+                    nan_color = _rgba("none" if clear else _MISSING_COLOR)
+                    cmap = layer.face_colormap
+                    if not np.array_equal(cmap.nan_color, nan_color):
+                        layer.face_colormap = Colormap(
+                            cmap.colors,
+                            name=cmap.name,
+                            controls=cmap.controls,
+                            interpolation=cmap.interpolation,
+                            nan_color=nan_color,
+                        )
                     layer.features = {"value": values}
-                    layer.shown = np.isfinite(values)
+                    if env.n_dims == 3:
+                        # A clear marker would still hide the bins behind it;
+                        # one of no size does not.
+                        size = np.max(layer.size) or self._bin_size
+                        layer.size = np.where(np.isfinite(values), size, 0)
 
-            self._updates.append(self._field_update(field, assign))
+                update = self._field_update(field, assign_points)
+            self._updates.append(update)
             self.field_layers[name] = layer
+            stacks[name] = [layer] if missing is None else [layer, missing]
+        self._field_stack = list(chain.from_iterable(stacks.values()))
         # Without a layout, all fields share one panel and one overlay stack.
         self._panel_stacks: dict[str | None, list[Any]] = (
-            {name: [layer] for name, layer in self.field_layers.items()}
-            if split
-            else {None: list(self.field_layers.values())}
+            stacks if split else {None: list(self._field_stack)}
         )
 
     def _field_update(
-        self, field: Any, assign: Callable[[np.ndarray], None]
+        self, field: Any, assign: Callable[[np.ndarray, bool], None]
     ) -> _LayerUpdate:
-        """A field layer's update; a held row is not assigned again."""
-        drawn: list[np.ndarray | None] = [None]
+        """A field layer's update; a held row is not assigned again.
 
-        def apply(values: np.ndarray) -> None:
-            if values is not drawn[0]:
-                assign(values)
-                drawn[0] = values
+        ``assign`` takes the values and whether missing bins are clear, because
+        a video is below them, instead of gray.
+        """
+        env = self.scene.env
+        drawn: tuple[np.ndarray | None, bool] = (None, False)
 
-        return _LayerUpdate(lambda time: self._helper.field_sample(field, time), apply)
+        def prepare(time: float) -> tuple[np.ndarray, bool]:
+            clear = env.n_dims == 3 or _video_below(self.scene, time)
+            return self._helper.field_sample(field, time), clear
+
+        def apply(prepared: tuple[np.ndarray, bool]) -> None:
+            nonlocal drawn
+            values, clear = prepared
+            if values is not drawn[0] or clear != drawn[1]:
+                assign(values, clear)
+                drawn = prepared
+
+        return _LayerUpdate(prepare, apply)
 
     def _build_overlays(self) -> None:
         from matplotlib import colormaps
@@ -525,7 +691,7 @@ class NapariScene:
                 empty,
                 ndim=dims,
                 name=f"Position {i + 1}",
-                **screen_point_options(position.size),
+                **screen_point_options(position.size, self._bin_size),
                 face_color=_rgba(position.color),
             )
             trail = (
@@ -536,12 +702,13 @@ class NapariScene:
                     shape_type="line",
                     name=f"Position trail {i + 1}",
                     edge_color=_rgba(position.color),
-                    edge_width=2,
                     face_color="transparent",
                 )
                 if position.trail_length
                 else None
             )
+
+            widen = self._hold_line_width(trail, 2) if trail is not None else None
 
             def prepare_position(time: float, p: Any = position) -> Any:
                 marker = points(helper.sample(p, p.data, time))
@@ -555,13 +722,17 @@ class NapariScene:
                 return marker, (shown, colors)
 
             def apply_position(
-                prepared: Any, layer: Any = layer, trail: Any = trail
+                prepared: Any,
+                layer: Any = layer,
+                trail: Any = trail,
+                widen: Any = widen,
             ) -> None:
                 marker, segments = prepared
                 layer.data = marker
                 if trail is not None:
                     shown, colors = segments
                     trail.data = shown
+                    widen()
                     if len(colors):
                         trail.edge_color = colors
 
@@ -575,7 +746,7 @@ class NapariScene:
                     ndim=dims,
                     name=f"Body {i + 1}: {name}",
                     face_color=_rgba(body.colors[name]),
-                    **screen_point_options(8),
+                    **screen_point_options(8, self._bin_size),
                 )
                 for name in names
             }
@@ -587,9 +758,14 @@ class NapariScene:
                     shape_type="line",
                     name=f"Skeleton {i + 1}",
                     edge_color=_rgba(body.skeleton.edge_color),
-                    edge_width=body.skeleton.edge_width,
                 )
                 if body.skeleton
+                else None
+            )
+
+            widen = (
+                self._hold_line_width(skeleton, body.skeleton.edge_width)
+                if skeleton is not None
                 else None
             )
 
@@ -598,13 +774,17 @@ class NapariScene:
                 return [points(point) for point in pose.points], paths(pose.skeleton)[0]
 
             def apply_body(
-                prepared: Any, layers: Any = layers, skeleton: Any = skeleton
+                prepared: Any,
+                layers: Any = layers,
+                skeleton: Any = skeleton,
+                widen: Any = widen,
             ) -> None:
                 parts, edges = prepared
                 for layer, part in zip(layers.values(), parts, strict=True):
                     layer.data = part
                 if skeleton is not None:
                     skeleton.data = edges
+                    widen()
 
             self._updates.append(_LayerUpdate(prepare_body, apply_body))
         for i, heading in enumerate(data.head_directions):
@@ -615,9 +795,10 @@ class NapariScene:
                 ndim=dims,
                 name=f"Head direction {i + 1}",
                 edge_color=color,
-                edge_width=heading.width,
                 length=1,
+                vector_style="arrow",
             )
+            self._hold_line_width(layer, heading.width)
 
             def prepare_heading(time: float, h: Any = heading) -> Any:
                 arrow = helper.heading_arrow(h, time)
@@ -645,16 +826,17 @@ class NapariScene:
                 ndim=dims,
                 name=f"Object vectors {i + 1}",
                 edge_color=_rgba(vector.color),
-                edge_width=vector.linewidth,
                 length=1,
+                vector_style="line",
             )
+            self._hold_line_width(layer, vector.linewidth)
             objects = (
                 self._add_overlay(
                     "points",
                     empty,
                     ndim=dims,
                     name=f"Objects {i + 1}",
-                    **screen_point_options(vector.object_size),
+                    **screen_point_options(vector.object_size, self._bin_size),
                     symbol=_symbol(vector.object_marker),
                     face_color=_rgba(vector.color),
                 )
@@ -701,7 +883,7 @@ class NapariScene:
                     ndim=dims,
                     name=f"Events {i + 1}: {name}",
                     face_color=_rgba(events.colors[name]),
-                    **screen_point_options(events.size),
+                    **screen_point_options(events.size, self._bin_size),
                     symbol=_symbol(events.markers[name]),
                     border_width=events.border_width,
                     border_color=_rgba(events.border_color),
@@ -758,8 +940,7 @@ class NapariScene:
             )
             for copy in layer.layers:
                 field_indices = [
-                    self.viewer.layers.index(field)
-                    for field in self.field_layers.values()
+                    self.viewer.layers.index(field) for field in self._field_stack
                 ]
                 destination = (
                     min(field_indices)
@@ -784,12 +965,12 @@ class NapariScene:
                     "points",
                     np.asarray(region.data).reshape(1, dims)[:, ::-1],
                     name=f"Region: {name}",
-                    **screen_point_options(10),
+                    **screen_point_options(10, self._bin_size),
                     face_color="white",
                     opacity=scene.region_alpha,
                 )
             elif not region.data.interiors:
-                self._add_overlay(
+                layer = self._add_overlay(
                     "shapes",
                     [np.asarray(region.data.exterior.coords)[:, ::-1]],
                     shape_type="polygon",
@@ -797,6 +978,7 @@ class NapariScene:
                     face_color="white",
                     opacity=scene.region_alpha,
                 )
+                self._hold_line_width(layer, 1)
             else:
                 # A napari polygon is one ring, so a polygon with holes is
                 # filled by its triangles, without edges, and outlined by its
@@ -807,15 +989,15 @@ class NapariScene:
                     np.asarray(ring.coords)[:, ::-1]
                     for ring in (region.data.exterior, *region.data.interiors)
                 ]
-                self._add_overlay(
+                layer = self._add_overlay(
                     "shapes",
                     faces + rings,
                     shape_type=["polygon"] * len(faces) + ["path"] * len(rings),
-                    edge_width=[0] * len(faces) + [1] * len(rings),
                     name=f"Region: {name}",
                     face_color="white",
                     opacity=scene.region_alpha,
                 )
+                self._hold_line_width(layer, [0.0] * len(faces) + [1.0] * len(rings))
 
     def _validate_time(self, time: float) -> float:
         if self._closed:
@@ -830,7 +1012,9 @@ class NapariScene:
             raise ValueError(msg)
         return time
 
-    def _prepare(self, time: float) -> _PreparedFrame:
+    def _prepare(
+        self, time: float, event_window: tuple[float, float] | None = None
+    ) -> _PreparedFrame:
         """Sample, read and lay out every layer and panel; no Qt or artists.
 
         Runs on the worker thread. Decoders and lazy source adapters need not
@@ -838,6 +1022,7 @@ class NapariScene:
         share the scene's source lock.
         """
         with self._helper.source_lock:
+            self._helper.event_window = event_window
             return _PreparedFrame(
                 [update.prepare(time) for update in self._updates],
                 self._panels.prepare(time) if self._panels is not None else None,
@@ -847,7 +1032,7 @@ class NapariScene:
         """Assign prepared data to the layers and panels, on the GUI thread."""
         for update, prepared in zip(self._updates, samples.layers, strict=True):
             update.apply(prepared)
-        self._time = time
+        self._time, self._shown_generation = time, self._generation
         self.time_control.blockSignals(True)
         try:
             self.time_control.setValue(time)
@@ -863,11 +1048,17 @@ class NapariScene:
         self._generation += 1
         self._pending = None
 
-    def seek(self, time: float) -> None:
-        """Synchronously prepare and apply an exact recording-time observation."""
+    def seek(
+        self, time: float, event_window: tuple[float, float] | None = None
+    ) -> None:
+        """Synchronously prepare and apply an exact recording-time observation.
+
+        ``event_window`` is the recording time a captured frame of an export
+        stands for.
+        """
         time = self._validate_time(time)
         self._invalidate_pending()
-        self._apply(time, self._prepare(time))
+        self._apply(time, self._prepare(time, event_window))
         if self.timer.isActive():
             self._play_origin, self._play_started = time, monotonic()
 
@@ -891,7 +1082,10 @@ class NapariScene:
 
     def _submit(self, request: tuple[int, float]) -> None:
         generation, time = request
-        future = self._executor.submit(self._prepare, time)
+        # Playback skips recording time between frames; a scrub starts anew.
+        playing = generation == self._shown_generation and self._time <= time
+        window = (self._time, time) if playing else None
+        future = self._executor.submit(self._prepare, time, window)
         self._inflight = future
         bridge = self._bridge
 
@@ -975,13 +1169,15 @@ class NapariScene:
             self._capturing = was_capturing
             self.restore_state(state)
 
-    def capture_frame(self, time: float) -> np.ndarray:
+    def capture_frame(
+        self, time: float, event_window: tuple[float, float] | None = None
+    ) -> np.ndarray:
         from qtpy.QtWidgets import QApplication
 
         if not self._capturing:
             with self.capture_session() as capture:
-                return cast("np.ndarray", capture(time))
-        self.seek(time)
+                return cast("np.ndarray", capture(time, event_window))
+        self.seek(time, event_window)
         # Process pending native layer/camera draws before a blocking screenshot.
         QApplication.processEvents()
         frame = np.asarray(self.viewer.screenshot(canvas_only=True))[..., :3].copy()
@@ -1030,6 +1226,8 @@ class NapariScene:
         if self._panels is not None:
             yield self._panels.figure.clear
         for layer in self._layers:
+            # Napari 0.6 keeps linked layers alive for the life of the process.
+            yield partial(self.viewer.layers.unlink_layers, [layer])
             if layer in self.viewer.layers:
                 yield partial(self.viewer.layers.remove, layer)
         for attr in ("_dock", "_panel_dock"):
@@ -1043,10 +1241,14 @@ class NapariScene:
             if widget is not None:
                 yield partial(widget.setParent, None)
                 yield widget.deleteLater
+        if not self._owns_viewer and not self._sharing_viewer():
+            # The caller's own layers go back to the view they had.
+            yield partial(set_orientation, self.viewer, self._previous_orientation)
         yield self._helper.clear_cache
         self.last_error = None
         self._panels = None
         self._updates.clear()
+        self._line_layers.clear()
         self._layers.clear()
         self.field_layers.clear()
         yield self._close_notification.notify

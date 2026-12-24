@@ -66,10 +66,14 @@ No source read states the tracks' width. A DANDI track is built with a
 placement tolerance measured from the samples (``track_width``, an inferred
 ``Conversion``): twice a high quantile of the tracked samples' distance from
 the track, and at least one bin, so that a known share of the samples falls
-in no bin by construction. On a circle the quantile is the 99th. On a linear
-maze it is the 95th: in some sessions the rat spends the first minutes off
-the track, a metre or more from it (Achilles 10252013, about 110 s, 3.5% of
-the samples), and the 99th would make the track 3 m wide. The OSF session's
+in no bin by construction. In some sessions of either maze the rat spends the
+first minutes elsewhere in the room (Achilles 10252013, about 110 s a metre or
+more from its linear maze; Gatsby 08282013, about 150 s some 70 cm from the
+circle), which must not widen the track. On a circle the quantile is the 99th,
+leaving out stretches of 10 s or more with the head over 20 cm from the ring.
+On a linear maze, where the rat waits past the reward ends as far from the
+track as that, it is the 95th of all samples; the 99th would make Achilles
+10252013's track 3 m wide. A watch-out reports a start off the track. The OSF session's
 1-D stem has no tolerance: its positions lie along the track by
 construction.
 
@@ -93,6 +97,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial._angles import wrap_angle
+from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._checks import _count, gap_stats
 from neurospatial.datasets._params import alternating_blocks
 from neurospatial.datasets._recording import (
@@ -139,8 +144,10 @@ CIRCLE_REWARD_AREA = 30.0
 #: segment would be split into bins shorter still.
 N_VERTICES = int(np.ceil(np.pi * DIAMETER / BIN_SIZE))
 #: The DANDI tracks' placement tolerance is twice this quantile of the
-#: tracked samples' distance from the track: the 99th on the circle; the 95th
-#: on a linear maze, whose sessions can start with minutes off the track.
+#: tracked samples' distance from the track, which minutes spent elsewhere in
+#: the room must not set: on the circle, the 99th without the stretches
+#: ``_away`` finds; on a linear maze, where the rat also waits past the ends
+#: that far from the track, the 95th of all samples.
 CIRCLE_TOLERANCE_QUANTILE = 0.99
 LINEAR_TOLERANCE_QUANTILE = 0.95
 _LINEAR_QUANTILE_REASON = (
@@ -151,8 +158,8 @@ _LINEAR_QUANTILE_REASON = (
     "the 99th would make the track 3 m wide."
 )
 _CIRCLE_QUANTILE_REASON = (
-    "The 99th percentile, so that 1% of the samples fall outside: a lower one "
-    "leaves out head samples just beside the ring and breaks laps there "
+    "The 99th percentile, so that 1% of the samples on the maze fall outside: a "
+    "lower one leaves out head samples just beside the ring and breaks laps there "
     "(Achilles 11012013: 67 laps at the 99th, 37 at the 95th)."
 )
 #: The tolerance evidence's opening: no source states a physical width to
@@ -169,6 +176,10 @@ OFF_TRACK = 20.0
 #: A maze session whose head first reaches the track later than this, s,
 #: gets a watch-out.
 LATE_START = 10.0
+#: A stretch this long, s, with the head off the circle is time elsewhere in
+#: the room, not a head reaching over the ring's edge (at most 1.3 s in the
+#: three circular sessions, against 45 s and 152 s of the rat elsewhere).
+AWAY_STRETCH = 10.0
 #: A linearized position whose slope against the 2-D track differs from 1 cm
 #: per cm by more than this share is reported as rescaled.
 RESCALED = 0.01
@@ -419,7 +430,7 @@ def _dandi_session(
         epochs[key] = interval_rows(states[states["label"] == label])
     if track == CIRCULAR:
         env, environment, distance = _declared_circle(
-            positions, linearized, entry.session
+            times, positions, linearized, entry.session
         )
         apparatus = "1 m diameter wooden circular maze"
         maze_watch_outs = (
@@ -457,6 +468,7 @@ def _dandi_session(
         env_kind="declared",
         env_source=environment.source,
         track_width_quantile=environment.width_quantile,
+        track_width_left_out=environment.left_out,
         positions=positions,
         position_units="cm",
         tracking=(
@@ -536,8 +548,11 @@ class _Track:
     tolerance : float
         ``track_width``, cm.
     width_quantile : float or None
-        The quantile of the samples' distance from the track that half of
-        ``tolerance`` is; None where the one-bin floor set it instead.
+        The quantile of the tracked samples' distance from the track that
+        half of ``tolerance`` is; None where the one-bin floor set it instead.
+    left_out : float
+        The share of the tracked samples left out of that quantile, the rat
+        being off the track.
     centre : ndarray, shape (2,)
         The circle's centre, or the stem's midpoint, cm.
     axis : ndarray, shape (2,)
@@ -552,6 +567,7 @@ class _Track:
     conversions: tuple[Conversion, ...]
     tolerance: float
     width_quantile: float | None
+    left_out: float
     centre: NDArray[np.float64]
     axis: NDArray[np.float64]
     slope: float
@@ -715,6 +731,7 @@ def _declared_linear(
         ),
         tolerance=width,
         width_quantile=width_quantile,
+        left_out=0.0,
         centre=middle,
         axis=axis,
         slope=scale,
@@ -724,7 +741,10 @@ def _declared_linear(
 
 
 def _declared_circle(
-    positions: NDArray[np.float64], linearized: NDArray[np.float64], session: str
+    times: NDArray[np.float64],
+    positions: NDArray[np.float64],
+    linearized: NDArray[np.float64],
+    session: str,
 ) -> tuple[Environment, _Track, NDArray[np.float64]]:
     """The stated 1 m circle, centred by a robust fit to the covered samples.
 
@@ -764,12 +784,21 @@ def _declared_circle(
             distance=float(np.linalg.norm(points[(k + 1) % N_VERTICES] - points[k])),
         )
     distance = _segment_distance(positions[tracked], points, closed=True)
+    away, n_away, seconds = _away(times[tracked], distance)
     width, width_quantile, evidence = placement_tolerance(
         distance,
         CIRCLE_TOLERANCE_QUANTILE,
         floor=BIN_SIZE,
         measured=_MEASURED,
-        reason=_CIRCLE_QUANTILE_REASON,
+        reason=_CIRCLE_QUANTILE_REASON
+        + (
+            f" {seconds:.0f} s in {_count(n_away, 'period')} of "
+            f"{AWAY_STRETCH:g} s or more with the head over {OFF_TRACK:g} cm from "
+            "the ring, the rat elsewhere in the room, set nothing."
+            if n_away
+            else ""
+        ),
+        away=away,
     )
     env = Environment.from_graph(
         graph,
@@ -799,19 +828,49 @@ def _declared_circle(
             Conversion(
                 f"environment: track_width {width:.3g} cm, a placement tolerance, "
                 "not the track's width: twice the tracked samples' "
-                f"{CIRCLE_TOLERANCE_QUANTILE:.0%} quantile distance from the track",
+                f"{CIRCLE_TOLERANCE_QUANTILE:.0%} quantile distance from the track "
+                "while the rat is on it",
                 "inferred",
                 evidence,
             ),
         ),
         tolerance=width,
         width_quantile=width_quantile,
+        left_out=0.0 if width_quantile is None else float(np.mean(away)),
         centre=centre,
         axis=np.zeros(2),
         slope=float("nan"),
         half_stem=float("nan"),
     )
     return env, track, distance
+
+
+def _away(
+    times: NDArray[np.float64], distance: NDArray[np.float64]
+) -> tuple[NDArray[np.bool_], int, float]:
+    """The stretches of ``AWAY_STRETCH`` s or more spent off the circle.
+
+    Parameters
+    ----------
+    times, distance : ndarray, shape (n_tracked,)
+        Each tracked sample's time, s, and distance from the circle, cm.
+
+    Returns
+    -------
+    away : ndarray of bool, shape (n_tracked,)
+        Whether each sample lies in such a stretch, every sample of which is
+        farther than ``OFF_TRACK`` from the circle.
+    n_stretches : int
+    seconds : float
+        Their total length.
+    """
+    away = np.zeros(distance.size, dtype=bool)
+    rows = run_sample_bounds(distance > OFF_TRACK)
+    lasted = times[rows[:, 1] - 1] - times[rows[:, 0]]
+    long = lasted >= AWAY_STRETCH
+    for start, stop in rows[long]:
+        away[start:stop] = True
+    return away, int(long.sum()), float(lasted[long].sum())
 
 
 def _rate_watch_out() -> str:
@@ -922,20 +981,24 @@ def _before_track(
 ) -> tuple[str, ...]:
     """How long the head stays off the track at the start of the maze epoch.
 
-    Reported when the head first comes within the placement tolerance after
-    ``LATE_START`` seconds or more, a median ``OFF_TRACK`` cm or more away.
+    Reported when the head first comes within ``OFF_TRACK`` cm of the track
+    after ``LATE_START`` seconds or more. The placement tolerance is measured
+    from the samples, so it does not decide this, only which of those samples
+    fall in no bin.
     """
-    on = np.flatnonzero(distance <= tolerance / 2)
+    on = np.flatnonzero(distance <= OFF_TRACK)
     if not on.size:
         return ()
     waited = float(times[tracked_mask(positions)][on[0]] - times[0])
-    away = float(np.median(distance[: on[0]])) if on[0] else 0.0
-    if waited < LATE_START or away < OFF_TRACK:
+    # Time before the first tracked sample is untracked, not off the track.
+    if waited < LATE_START or on[0] == 0:
         return ()
     return (
         f"For the first {waited:.0f} s of tracking the rat is not on the track "
-        f"(the head a median {away:.0f} cm from it): it starts the maze epoch "
-        "elsewhere in the room. Those samples are kept and fall in no bin.",
+        f"(the head a median {np.median(distance[: on[0]]):.0f} cm from it): it "
+        "starts the maze epoch elsewhere in the room. Those samples are kept; "
+        f"those more than {tolerance / 2:.3g} cm from the track, half its "
+        "track_width, fall in no bin.",
     )
 
 

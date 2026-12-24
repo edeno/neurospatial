@@ -187,6 +187,8 @@ def test_video_is_stacked_against_the_field_with_its_opacity(open_view, z_order)
 
     view = open_view([Video()])
     names = [layer.name for layer in view.native.layers]
-    assert names.index("Video 1") == (1 if z_order == "above" else 0)
-    assert names[1 - names.index("Video 1")] == "field"
+    fields = ["field", "field (missing)"]
+    assert names == (
+        [*fields, "Video 1"] if z_order == "above" else ["Video 1", *fields]
+    )
     assert view.native.layers["Video 1"].opacity == pytest.approx(0.4)

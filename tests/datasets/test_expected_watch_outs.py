@@ -46,6 +46,10 @@ def test_expected_watch_outs_cover_the_verified_sessions(dataset):
 @pytest.mark.filterwarnings(
     "ignore:The 'manufacturer' field is deprecated:DeprecationWarning"
 )
+# The load warns of the day's rest cluster that is not the track's of its id.
+@pytest.mark.filterwarnings(
+    "ignore:The rest's CA1 clusters are the track's:UserWarning"
+)
 @pytest.mark.parametrize(("dataset", "session", "patterns"), CASES)
 def test_session_reports_its_known_problems(dataset, session, patterns):
     rec = load(dataset, session)

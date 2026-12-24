@@ -21,6 +21,11 @@ from neurospatial._validation import validate_choice
 # Module logger for debug output
 logger = logging.getLogger(__name__)
 
+# Default alpha-shape radius: this fraction of the bounding-box diagonal, or
+# this many mean sample spacings when the positions are sparser than that.
+_RADIUS_FRACTION = 0.03
+_RADIUS_SPACINGS = 2.0
+
 # Threshold for showing progress message (number of position samples)
 LARGE_DATASET_THRESHOLD = 10_000
 
@@ -40,7 +45,9 @@ class BoundaryConfig:
         Boundary inference algorithm. Default is "alpha_shape".
 
         - "alpha_shape": Captures concave boundaries (L-shapes, mazes).
-          Provides tighter fit to actual trajectory.
+          Provides tighter fit to actual trajectory. Everything the outline
+          encloses is filled, so a ring track becomes a disk: cut its center
+          out as a hole.
         - "convex_hull": Fast, robust, always produces single polygon.
           Best when you want guaranteed simple results.
     buffer_fraction : float
@@ -50,9 +57,21 @@ class BoundaryConfig:
     simplify_fraction : float
         Simplification tolerance as fraction of bounding box diagonal.
         Default 0.01 (1%) removes jagged edges. Set to 0 to disable.
-    alpha : float
-        Alpha parameter for alpha_shape method (smaller = tighter fit).
-        Only used when method="alpha_shape". Default 0.05.
+    alpha : float, optional
+        How tightly the alpha shape follows the positions, in 1/length of
+        their units: triangles between neighboring positions whose
+        circumscribed circle has a radius of ``1 / alpha`` or more are left
+        out. A larger value gives a tighter outline, a smaller one a looser
+        outline that bridges wider gaps. Only used when
+        method="alpha_shape".
+
+        The default, None, takes the radius ``1 / alpha`` from the positions,
+        so one trajectory gives the same shape in pixels, millimeters or
+        centimeters: 3% of the bounding box diagonal, or twice the mean
+        spacing of the distinct samples (the square root of their convex
+        hull's area over their number) when that is larger, as for a short or
+        slowly sampled recording. Gaps between maze arms wider than twice the
+        radius stay open; ``buffer_fraction`` still widens every arm.
 
     Examples
     --------
@@ -72,7 +91,7 @@ class BoundaryConfig:
     method: Literal["alpha_shape", "convex_hull"] = "alpha_shape"
     buffer_fraction: float = 0.02
     simplify_fraction: float = 0.01
-    alpha: float = 0.05
+    alpha: float | None = None
 
 
 @reads_pynapple_samples
@@ -101,12 +120,15 @@ def boundary_from_positions(
     simplify_fraction : float, optional
         Override config.simplify_fraction.
     **method_kwargs
-        Method-specific overrides (alpha for alpha_shape).
+        Method-specific overrides: ``alpha`` for alpha_shape, in 1/length of
+        the units of `positions` (larger = tighter).
 
     Returns
     -------
     Polygon
-        Shapely Polygon representing inferred boundary.
+        Shapely Polygon representing inferred boundary, in the units of
+        `positions` and without interior rings: areas the trajectory
+        encloses but never enters are part of it.
 
     Raises
     ------
@@ -125,6 +147,11 @@ def boundary_from_positions(
     >>> # With custom config
     >>> config = BoundaryConfig(method="convex_hull", buffer_fraction=0.05)
     >>> boundary = boundary_from_positions(positions, config=config)
+
+    Notes
+    -----
+    The default alpha is neurospatial's own rule; :class:`BoundaryConfig`
+    describes it.
 
     """
     # Validate and cast input
@@ -176,11 +203,17 @@ def boundary_from_positions(
     bbox_diagonal = np.linalg.norm(bbox_max - bbox_min)
 
     # Dispatch to method
+    n_pieces = 1
     if effective_method == "convex_hull":
         boundary = _convex_hull_boundary(positions)
     else:  # "alpha_shape"
-        alpha = method_kwargs.get("alpha", cfg.alpha)
-        boundary = _alpha_shape_boundary(positions, alpha)
+        given_alpha = method_kwargs.get("alpha", cfg.alpha)
+        alpha = (
+            _default_alpha(unique_points, float(bbox_diagonal))
+            if given_alpha is None
+            else float(given_alpha)
+        )
+        boundary, n_pieces = _alpha_shape_boundary(positions, alpha)
 
     # Apply buffer (fraction of bbox diagonal)
     if effective_buffer > 0:
@@ -192,7 +225,37 @@ def boundary_from_positions(
         simplify_tolerance = effective_simplify * bbox_diagonal
         boundary = boundary.simplify(simplify_tolerance, preserve_topology=True)
 
+    if n_pieces > 1:
+        _warn_about_pieces(positions, boundary, n_pieces, alpha)
     return boundary
+
+
+def _warn_about_pieces(
+    positions: NDArray[np.float64], boundary: Polygon, n_pieces: int, alpha: float
+) -> None:
+    """Say how much of the recording the one returned piece leaves out."""
+    import warnings
+
+    import shapely
+
+    shapely.prepare(boundary)
+    outside = ~shapely.intersects_xy(boundary, positions[:, 0], positions[:, 1])
+    warnings.warn(
+        f"The alpha shape of your positions has {n_pieces} disconnected regions, "
+        f"and only the largest is returned: {outside.mean():.1%} of the position "
+        f"samples ({outside.sum():,} of {len(positions):,}) lie outside the "
+        f"boundary. The alpha-shape radius was {1 / alpha:.3g} (1/alpha, in the "
+        "units of the positions); parts of the trajectory farther apart than "
+        "about twice that stay separate.\n\n"
+        "To fix:\n"
+        f"  1. Decrease alpha from {alpha:.3g} to ~{alpha / 2:.3g} for a looser "
+        "boundary\n"
+        "  2. Use method='convex_hull' for guaranteed single polygon\n"
+        "  3. If the parts are separate environments, pass the positions of one "
+        "at a time",
+        UserWarning,
+        stacklevel=_external_stacklevel(),
+    )
 
 
 def _convex_hull_boundary(positions: NDArray[np.float64]) -> Polygon:
@@ -232,6 +295,30 @@ def _convex_hull_boundary(positions: NDArray[np.float64]) -> Polygon:
     return Polygon(vertices)
 
 
+def _default_alpha(unique_points: NDArray[np.float64], bbox_diagonal: float) -> float:
+    """The alpha whose radius follows the positions' extent and sampling.
+
+    Parameters
+    ----------
+    unique_points : NDArray[np.float64], shape (n_unique, 2)
+        The distinct positions; a resting animal repeats one many times.
+    bbox_diagonal : float
+        Diagonal of the positions' bounding box, in their units.
+
+    Returns
+    -------
+    float
+        Alpha, in 1/length of the units of the positions.
+    """
+    import shapely
+
+    hull_area = shapely.convex_hull(shapely.multipoints(unique_points)).area
+    spacing = np.sqrt(hull_area / len(unique_points))
+    return float(
+        1.0 / max(_RADIUS_FRACTION * bbox_diagonal, _RADIUS_SPACINGS * spacing)
+    )
+
+
 def _alpha_shape(points: NDArray[np.float64], alpha: float) -> BaseGeometry:
     """The alpha shape of 2-D points: the union of Delaunay triangles whose
     circumradius is below ``1 / alpha``, with every region their outline
@@ -268,7 +355,7 @@ def _alpha_shape(points: NDArray[np.float64], alpha: float) -> BaseGeometry:
 def _alpha_shape_boundary(
     positions: NDArray[np.float64],
     alpha: float,
-) -> Polygon:
+) -> tuple[Polygon, int]:
     """Compute alpha shape (concave hull) boundary.
 
     Parameters
@@ -276,23 +363,24 @@ def _alpha_shape_boundary(
     positions : NDArray[np.float64], shape (n_samples, 2)
         Animal positions in (x, y) format.
     alpha : float
-        Alpha parameter (smaller = tighter fit).
+        Tightness, in 1/length: triangles with a circumradius of
+        ``1 / alpha`` or more are dropped (larger = tighter fit).
 
     Returns
     -------
-    Polygon
-        Shapely Polygon representing alpha shape.
+    boundary : Polygon
+        The largest polygon of the alpha shape.
+    n_pieces : int
+        How many disconnected polygons the alpha shape has.
 
     Raises
     ------
     ValueError
         If the alpha shape collapses to a degenerate (non-``Polygon`` or
         empty) geometry, e.g. when the positions are nearly collinear,
-        too sparse, or alpha is too small.
+        too sparse, or alpha is too large.
 
     """
-    import warnings
-
     from shapely.geometry import MultiPolygon, Polygon
 
     # Progress feedback for large datasets
@@ -314,21 +402,8 @@ def _alpha_shape_boundary(
     if n_points >= LARGE_DATASET_THRESHOLD:
         logger.info("Alpha shape computation complete")
 
-    # Handle MultiPolygon: take largest, warn user
     if isinstance(result, MultiPolygon):
-        largest = max(result.geoms, key=lambda g: g.area)
-        warnings.warn(
-            f"Alpha shape produced {len(result.geoms)} disconnected regions "
-            f"from your position data. Using largest polygon (area={largest.area:.1f}). "
-            f"This usually means your trajectory has spatial gaps or separate clusters.\n\n"
-            f"To fix:\n"
-            f"  1. Increase alpha from {alpha:.3f} to ~{alpha * 2:.3f} for a looser boundary\n"
-            f"  2. Use method='convex_hull' for guaranteed single polygon\n"
-            f"  3. Fill gaps in your position data before boundary inference",
-            UserWarning,
-            stacklevel=_external_stacklevel(),
-        )
-        return largest
+        return max(result.geoms, key=lambda piece: piece.area), len(result.geoms)
 
     # Validate the single-geometry result before returning. The alpha shape can
     # return a Point / LineString / empty Polygon / GeometryCollection when the
@@ -339,11 +414,11 @@ def _alpha_shape_boundary(
             f"Alpha shape produced a degenerate boundary "
             f"({type(result).__name__}"
             f"{', empty' if getattr(result, 'is_empty', False) else ''}) "
-            f"from {n_points} position(s) at alpha={alpha:.3f}. "
+            f"from {n_points} position(s) at alpha={alpha:.3g}. "
             f"This usually means the positions are nearly collinear, "
-            f"contain too few distinct points, or alpha is too small.\n\n"
+            f"contain too few distinct points, or alpha is too large.\n\n"
             f"To fix:\n"
-            f"  1. Increase alpha from {alpha:.3f} to ~{alpha * 2:.3f} for a "
+            f"  1. Decrease alpha from {alpha:.3g} to ~{alpha / 2:.3g} for a "
             f"looser boundary\n"
             f"  2. Use method='convex_hull' for a guaranteed single polygon\n"
             f"  3. Add more position samples or remove duplicate points"
@@ -352,4 +427,4 @@ def _alpha_shape_boundary(
             msg,
         )
 
-    return result
+    return result, 1

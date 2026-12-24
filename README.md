@@ -560,7 +560,7 @@ event at a tenth of its speed.
 
 <!-- docs-test: skip Opens a napari window and writes video files; the animation guide's examples run in tests/docs. -->
 ```python
-from neurospatial.animation import PositionOverlay
+from neurospatial.animation import Animation, PositionOverlay
 from neurospatial.decoding import decode_session
 
 # Assumes you already have positions (n_samples, 2) in cm, times (n_samples,)
@@ -569,24 +569,21 @@ from neurospatial.decoding import decode_session
 env = Environment.from_samples(positions, bin_size=2.5, units="cm")
 result = decode_session(env, spike_times, times, positions, dt=0.025)
 
-# One row per 25 ms decoding bin; the animal's position on its own clock
+# Each posterior is shown over its own 25 ms decoding bin; the animal's
+# position keeps its own clock
 animal = PositionOverlay(positions, times=times, color="magenta")
+scene = Animation.from_decoding(result, overlays=[animal])
 
 # Explore interactively (returns a view; view.native is the napari viewer)
-view = env.animate_fields(
-    result.posterior, frame_times=result.times, overlays=[animal],
-    backend="napari",
-)
+view = scene.show(backend="napari")
 
 # Share a clip at half speed (returns the file path)
-env.animate_fields(
-    result.posterior, frame_times=result.times, overlays=[animal],
-    save_path="decoding.mp4", speed=0.5,
-)
+scene.export("decoding.mp4", speed=0.5)
 ```
 
-A field row is held until the next one, up to `max_gap=1.0` s; across longer
-gaps in the recording it is shown as missing rather than frozen. The
+Time that was not decoded is shown as missing rather than frozen. For fields
+you computed yourself, `env.animate_fields(fields, frame_times=...)` holds each
+row from its time until the next one, up to `max_gap=1.0` s. The
 `backend` can be `"napari"`, `"widget"` (Jupyter), `"fastplotlib"` (GPU), or
 a file: `.mp4`, `.webm`, `.mov`, `.avi`, `.gif` or `.html`. Without
 `backend=`, a video or `.html` `save_path` writes that file; otherwise

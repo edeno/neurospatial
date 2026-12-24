@@ -94,8 +94,14 @@ returns, the loader checks the session:
 - **Refusing checks.** The *clock* check refuses a session whose spikes fall
   outside the tracked span (or an untracked epoch such as sleep), or whose
   events or epochs fall outside the whole recording, from its first tracking
-  sample or spike to its last (an event during sleep is on the clock). The *units* check refuses a session whose largest position span or
-  sampling rate disagrees with what a source states. Both raise
+  sample or spike to its last (an event during sleep is on the clock). Where
+  the file has its own table of epochs covering the whole recording
+  (`rec.recorded_span`), spikes, events or sleep scoring that run past it are
+  refused too. The *units* check refuses a session whose largest position span or
+  sampling rate disagrees with what a source states. The span leaves out the
+  farthest 0.1% of samples at either end of each axis: a wrong unit moves every
+  sample, a tracking glitch only a few. Where only those few reach past the
+  stated range, the session loads and "Watch out" gives both spans. Both checks raise
   `DatasetCheckError`, which gives the numbers and the argument that loads the
   session anyway.
 - **Warning checks.** Samples at exactly the origin, runs of identical
@@ -106,7 +112,9 @@ returns, the loader checks the session:
   the analysed epochs are described in "Watch out" with their numbers. Where a
   track's width was set from the samples themselves
   (`rec.track_width_quantile`), the share outside holds by construction (about
-  1 % at the 99th percentile), and the finding says so. No array is
+  1 % at the 99th percentile), and the finding says so. It also gives the share
+  of samples taken with the animal off the track, which the width leaves out
+  (`rec.track_width_left_out`). No array is
   changed: positions stay as the file stores them, and an untracked sample
   stays NaN.
 
@@ -188,8 +196,9 @@ environment with the path (on a 1-D track, a histogram of the samples along
 it; in 3-D, a top view, as is occupancy, summed over z), occupancy (never-visited bins drawn as missing), the
 speed histogram up to the 99.9th percentile with `params["min_speed"]` marked
 (the panel counts the faster samples and gives the fastest), head direction beside
-heading minus direction of travel, units per brain region, and the first 60 s
-of position beside the spike raster, from the later of the first tracked
+heading minus direction of travel, units per brain region above spikes per unit, and the first 60 s
+of position (its line broken where tracking is missing for longer than
+`params["max_gap"]`, 1 s by default) beside the spike raster, from the later of the first tracked
 sample and the first spike, so a session whose neural recording starts after
 its tracking still shows spikes, and from the first analysed epoch after that
 where `params["analysis_epochs"]` names them (the bat's flights). For
@@ -368,6 +377,10 @@ keep the data on a disk with room:
 ```bash
 export NEUROSPATIAL_DATA_DIR=/data/neurospatial
 ```
+
+A leading `~` in either is your home directory. On a shared disk, downloaded
+files get the permissions your umask gives any new file, so a lab can share one
+cache.
 
 A file is downloaded once. Before it starts, `load` issues a `DownloadWarning`
 (shown by default, pointing at your `load` call) with the download's size, URL

@@ -49,10 +49,23 @@ def _python2_pickle(trains):
     return pickle.dumps(array, protocol=2, fix_imports=True)
 
 
-def _write(path, log, trains, *, string="lUVa", stimulation=None, n_tetrodes=2):
-    """One ``.npz`` as the archive stores it, its ``spike`` pickled."""
+def _write(
+    path,
+    log,
+    trains,
+    *,
+    string="lUVa",
+    stimulation=None,
+    n_tetrodes=2,
+    n_lfp=None,
+    reference=True,
+):
+    """One ``.npz`` as the archive stores it, its ``spike`` pickled.
+
+    Its LFP covers its frames, unless ``n_lfp`` gives another number of samples.
+    """
     span_ms = log[-1, 0] - log[0, 0]
-    n_lfp = round(span_ms * 2)
+    n_lfp = round(span_ms * 2) if n_lfp is None else n_lfp
     lfps = np.vstack(
         [log[0, 0] + row * 1000.0 + np.arange(n_lfp) for row in range(n_tetrodes)]
     )
@@ -72,6 +85,8 @@ def _write(path, log, trains, *, string="lUVa", stimulation=None, n_tetrodes=2):
         "locus_string_list": np.array(list(string)),
         "locus_stay_frame_list": np.ones(len(string), dtype=np.int64),
     }
+    if not reference:
+        del arrays["ref"]
     if stimulation is not None:
         arrays["trial_stim"] = np.atleast_2d(stimulation)
     if not trains:
@@ -139,7 +154,8 @@ def session(tmp_path):
     folder.mkdir(parents=True)
     trial = _log(1000.0, 5)
     trial[1:3, 4] = 1.0  # trial flag
-    trial[2, 8] = 1.0  # checkpoint
+    trial[2, 8] = 1.0  # checkpoint, inside its lattice G
+    trial[2, 1:3] = 300.0
     returned = _log(1160.0, 3)
     returned[0] = trial[-1]
     second = _log(1280.0, 4)
@@ -234,6 +250,21 @@ def test_stitches_files_onto_one_clock(session):
     assert rec.position_units == "cm"
 
 
+def test_the_mirrored_frame_is_reported(session):
+    """In the paper's figure C2 is left of the way from S to G; here it is right."""
+    from neurospatial.ops import egocentric_bearing
+
+    rec = _load(session)
+    start, checkpoint, goal = (
+        np.array(rec.env.regions[name].data.centroid.coords[0])
+        for name in ("S", "C2", "G")
+    )
+    heading = np.arctan2(*(goal - start)[::-1])
+    bearing = egocentric_bearing(start[None], np.array([heading]), checkpoint[None])
+    assert float(np.squeeze(bearing)) < 0  # to the right
+    assert any("left and right are swapped" in text for text in rec.watch_outs)
+
+
 def test_spike_times_are_ms_from_each_files_first_frame(session):
     rec = _load(session)
     np.testing.assert_allclose(rec.spike_times[0], [1.0105, 1.02, 1.165, 1.2815])
@@ -248,6 +279,32 @@ def test_flags_become_epochs_and_events(session):
     # A run from a file's first frame ends at the next frame off.
     np.testing.assert_allclose(rec.events["nose_poke"], [[1.28, 1.36]])
     np.testing.assert_allclose(rec.epochs["return"], [[1.16, 1.24], [1.4, 1.44]])
+
+
+def test_a_checkpoint_flag_on_elsewhere_is_no_arrival(session):
+    """The flag is on in the start area as trial 2 begins, and on the way back."""
+    second = _log(1280.0, 10, x=-130.0, y=680.0)
+    second[:2, 8] = 1.0
+    second[6:, 1:3] = 300.0
+    second[6:, 8] = 1.0
+    last = _log(1640.0, 4, x=1160.0, y=180.0)
+    last[0] = second[-1]
+    last[2, 8] = 1.0
+    _write(session / f"{SESSION}_trial002.npz", second, [[], []])
+    _write(session / f"{SESSION}_return002.npz", last, [[], []])
+
+    rec = _load(session)
+
+    np.testing.assert_allclose(rec.events["checkpoint"], [1.08, 1.52])
+    (text,) = [w for w in rec.watch_outs if "checkpoint flag (column 8)" in w]
+    assert "2 times with the rat outside" in text
+    assert "(1 in the start area)" in text
+    assert "no arrival" not in text
+
+
+def test_a_trial_without_an_arrival_is_named(session):
+    (text,) = [w for w in _load(session).watch_outs if "no arrival" in w]
+    assert text.startswith("Trial 2 has no arrival")
 
 
 def test_flag_at_a_gap_closes_on_its_last_frame():
@@ -335,6 +392,38 @@ def test_lfp_is_read_on_request_in_the_order_asked(session):
     assert times[times < 1.16].size == 320
 
 
+def test_lfp_that_stops_early_keeps_its_times_and_leaves_a_gap(session):
+    """The samples a file has stay 0.5 ms apart; the rest of it has none."""
+    trial = _log(1000.0, 101)  # 4 s, with LFP for its first 1.5 s
+    returned = _log(5000.0, 51)  # 2 s, with no LFP
+    returned[0] = trial[-1]
+    second = _log(7040.0, 26)  # 1 s, whole
+    last = _log(8040.0, 2)
+    last[0] = second[-1]
+    _write(session / f"{SESSION}_trial001.npz", trial, [[], []], n_lfp=3000)
+    _write(session / f"{SESSION}_return001.npz", returned, [[], []], n_lfp=0)
+    _write(session / f"{SESSION}_trial002.npz", second, [[], []])
+    _write(session / f"{SESSION}_return002.npz", last, [[], []])
+
+    samples, times = read_lfp(tuple(session.glob("*.npz")), ("tet001",))
+
+    assert samples.shape == (3000 + 2000 + 80, 1)
+    np.testing.assert_allclose(times[:3000], 1.0 + np.arange(3000) / 2000)
+    np.testing.assert_allclose(times[3000:], 7.04 + np.arange(2080) / 2000)
+    (text,) = [w for w in _load(session).watch_outs if "LFP is missing" in w]
+    assert "trial 1 (the last 2.5 of 4.0 s), return 1 (all 2.0 s):" in text
+
+
+def test_lfp_covering_every_file_has_no_watch_out(session):
+    # The archive's lengths agree to 1 ms, not exactly.
+    trial = _log(1000.0, 5)
+    _write(session / f"{SESSION}_trial001.npz", trial, [[], []], n_lfp=322)
+    _write(session / f"{SESSION}_return001.npz", _log(1160.0, 3, x=104.0), [[], []])
+    assert not any("LFP is missing" in w for w in _load(session).watch_outs)
+    _, times = read_lfp(tuple(session.glob("*.npz")), ("tet001",))
+    assert np.all(np.diff(times) > 0)
+
+
 def test_lfp_rows_without_names_leave_only_the_representative(tmp_path):
     """Two files name five tetrodes over one row; which one is not said."""
     from neurospatial.datasets.igata_2021 import _representative
@@ -359,6 +448,18 @@ def test_lfp_rows_without_names_leave_only_the_representative(tmp_path):
 def test_lfp_of_an_unknown_channel_is_refused(session):
     with pytest.raises(ValueError, match="holds no channel 'tet009'"):
         read_lfp(tuple(session.glob("*.npz")), ("tet009",))
+
+
+def test_reference_is_offered_only_where_the_files_hold_one(tmp_path):
+    folder = tmp_path / "igata_2021" / "180606_detourG01"
+    folder.mkdir(parents=True)
+    path = folder / "180606_detourG01_trial001.npz"
+    _write(path, _log(0.0, 5), [[1.0]], reference=False)
+    entry = _read(_registry(folder, "180606_detourG01"), "igata_2021.json")[0]
+    rec = load_session(entry, folder)
+    assert list(rec.lfp.channels) == ["tet001", "tet002"]
+    with pytest.raises(ValueError, match="holds no channel 'ref'"):
+        read_lfp((path,), ("ref",))
 
 
 def test_representative_tetrode_is_found_by_its_values(tmp_path):
@@ -484,15 +585,18 @@ def test_spike_clock_is_the_frames_clock():
 
 @pytest.mark.realdata
 def test_checkpoint_flag_rises_in_the_lattice_the_session_names(session_entry):
-    """The session's S or G is the checkpoint lattice, on every trial."""
+    """The session's S or G is the checkpoint lattice, once on every trial."""
     env_letters = {"S": (60.0, 60.0), "G": (20.0, 20.0)}
-    for session in ("180912_detourG01", "180912_detourS01"):
-        rec = load("igata_2021", session)
-        letter = session[len("180912_detour")]
-        low = np.array(env_letters[letter])
-        where = rec.positions[np.searchsorted(rec.times, rec.events["checkpoint"])]
-        assert len(where) == len(rec.trials)
-        assert np.all((where >= low) & (where <= low + 20.0))
+    for day in igata_2021.LEARNING_RATS:
+        for letter, session in (("S", f"{day}_detourS01"), ("G", f"{day}_detourG01")):
+            rec = load("igata_2021", session)
+            low = np.array(env_letters[letter])
+            arrivals = rec.events["checkpoint"]
+            where = rec.positions[np.searchsorted(rec.times, arrivals)]
+            assert np.all((where >= low) & (where <= low + 20.0)), session
+            assert len(arrivals) == len(rec.trials), session
+            assert np.all(arrivals > rec.trials.start), session
+            assert np.all(arrivals <= rec.trials.stop), session
 
 
 @pytest.mark.realdata
@@ -512,6 +616,27 @@ def test_trials_to_the_learning_point_match_the_paper():
     assert points.size == 5
     assert round(points.mean()) == 26
     assert round(points.std(ddof=1) / np.sqrt(points.size)) == 9
+
+
+@pytest.mark.realdata
+def test_every_lfp_channel_offered_can_be_read():
+    """180606's files hold no reference LFP."""
+    rec = load("igata_2021", "180606_detourG02")
+    assert list(rec.lfp.channels) == ["tet011"]
+    samples, times = rec.lfp.fetch(tuple(rec.lfp.channels))
+    assert samples.shape == (times.size, 1)
+
+
+@pytest.mark.realdata
+def test_lfp_that_stops_early_is_reported_and_not_stretched():
+    rec = load("igata_2021", "190827_detourS01")
+    (text,) = [w for w in rec.watch_outs if "LFP is missing" in w]
+    assert "trial 14 (the last 5.7 of 49.2 s)" in text
+    _, times = rec.lfp.fetch()
+    start = rec.trials.start[-1]
+    in_file = times[times >= start]
+    assert in_file.size == 87119
+    np.testing.assert_allclose(np.diff(in_file), 1 / 2000, atol=1e-6)
 
 
 @pytest.mark.realdata

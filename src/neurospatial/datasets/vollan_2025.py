@@ -15,7 +15,9 @@ rat, recording and session type, holding one struct, ``Dsession``, described
 in the dataset's ``documentation/mat_files.md``. The loader offers every file
 of ``navigation/of`` (open field, 31 files) and ``navigation/lt`` (linear
 track, 7 files), 101 to 852 MB each; a session is one file, named
-``<of|lt>_<rat>_<recording>``. Files are read with ``mat-io``, which reads
+``<of|lt>_<rat>_<recording>``. ``of_28063_4`` and ``of_28063_5`` are one
+recording sorted twice; both are offered, and each names the other in its
+watch-outs. Files are read with ``mat-io``, which reads
 their MATLAB ``string`` fields (unit ids, cell types).
 
 Sources read: the paper (Vollan, Gardner, Moser & Moser 2025, Nature 639,
@@ -198,6 +200,10 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+#: Files that hold one recording, sorted twice, each with the other's name.
+#: Of every two files, only these have equal sample times.
+SAME_RECORDING = {"of_28063_4": "of_28063_5", "of_28063_5": "of_28063_4"}
+
 
 def load_session(
     entry: SessionEntry, path_or_stream: str | os.PathLike[str]
@@ -343,6 +349,7 @@ def load_session(
         ),
         watch_outs=(
             *WATCH_OUTS.get(entry.session, ()),
+            *_same_recording(entry.session),
             *_heading_watch_out(offset, spread),
             _speed_filter_gaps(times, raw["spike_times"], dt),
             *_outside_sessions(times, raw["sessions"]),
@@ -689,6 +696,21 @@ def principal_axis(
     along = (samples - mean) @ axis
     low, high = np.quantile(along, [TRACK_TRIM, 1 - TRACK_TRIM])
     return mean, axis, along, (float(low), float(high))
+
+
+def _same_recording(session: str) -> tuple[str, ...]:
+    """A watch-out when another file holds the same recording, sorted again."""
+    other = SAME_RECORDING.get(session)
+    if other is None:
+        return ()
+    return (
+        f"This is the same recording as {other}, sorted a second time: the two "
+        "files hold the same 170,000 sample times and the same path, and over "
+        "half of the units with more than 1,000 spikes in of_28063_4 share most "
+        "of their spikes with a unit of of_28063_5, under another id. Use only "
+        "one of the two when pooling sessions, or the behavior and many cells "
+        "count twice. The files do not say which sorting the authors used.",
+    )
 
 
 def _heading_conversion(offset: float, spread: float) -> Conversion:

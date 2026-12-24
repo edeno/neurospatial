@@ -11,6 +11,7 @@ import pytest
 from neurospatial.datasets._neuralynx import (
     HEADER_BYTES,
     SAMPLES_PER_RECORD,
+    microvolts_per_unit,
     read_events,
     read_header,
     read_lfp,
@@ -53,6 +54,16 @@ def test_lfp_times_each_sample_from_its_records_first_and_drops_invalid_samples(
     assert times[[0, 512, 515]] == pytest.approx([1.0, 1.256, 9.0])
     assert times[514] == pytest.approx(1.257)
     assert header["ADBitVolts"] == "1e-07"
+
+
+def test_a_header_without_a_known_polarity_warns_or_is_refused():
+    header = {"ADBitVolts": "1e-07"}
+    with pytest.warns(UserWarning, match=r"a\.ncs: its header has no InputInverted"):
+        assert microvolts_per_unit(header, "a.ncs") == pytest.approx(0.1)
+    with pytest.raises(ValueError, match="'maybe', neither True nor False"):
+        microvolts_per_unit({**header, "InputInverted": "maybe"}, "a.ncs")
+    with pytest.raises(ValueError, match="no ADBitVolts"):
+        microvolts_per_unit({"InputInverted": "True"}, "a.ncs")
 
 
 def test_lfp_with_two_rates_is_refused(tmp_path):

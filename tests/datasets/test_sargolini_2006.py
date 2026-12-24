@@ -172,7 +172,7 @@ def test_a_two_metre_session_fails_the_units_check(
     _write_session(path, box_path_cm * 2.0)
     entry = session_entry("sargolini_2006")
     rec = sargolini_2006.load_session(entry, path)
-    with pytest.raises(DatasetCheckError, match="largest position span is 200 cm"):
+    with pytest.raises(DatasetCheckError, match="200 cm, axis 0, with them"):
         run_checks(rec, stated=entry.info.stated)
 
 
