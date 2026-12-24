@@ -21,8 +21,11 @@ from numpy.typing import NDArray
 from neurospatial._angles import wrap_angle
 from neurospatial._intervals import (
     DEFAULT_MAX_GAP,
+    IntervalGates,
     gap_endpoints,
+    interval_valid_mask,
     validate_max_gap,
+    warn_excluded_intervals,
 )
 from neurospatial._observation import (
     resolve_sample_support,
@@ -113,10 +116,18 @@ def clock_support(
         intervals = np.diff(times)
         typical = float(np.median(intervals)) if len(intervals) else 0.0
         max_gap = max(DEFAULT_MAX_GAP, 3 * typical)
-    _, interval_valid = observed_support(
-        times, times, max_gap=max_gap, break_before=break_before
-    )
-    return interval_valid
+        del intervals  # a signal has millions
+    max_gap = validate_max_gap(max_gap)
+    breaks = validate_break_before(break_before, len(times), call="overlay")
+    mask = interval_valid_mask(times, max_gap=max_gap, break_before=breaks)
+    if not mask.all():
+        warn_excluded_intervals(
+            IntervalGates(times, mask, max_gap, break_before=breaks),
+            samples="values",
+            result="the overlay has gaps between all its samples",
+            raise_if_empty=False,
+        )
+    return mask
 
 
 def resolve_support(
