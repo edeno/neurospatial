@@ -50,7 +50,15 @@ def _python2_pickle(trains):
 
 
 def _write(
-    path, log, trains, *, string="lUVa", stimulation=None, n_tetrodes=2, n_lfp=None
+    path,
+    log,
+    trains,
+    *,
+    string="lUVa",
+    stimulation=None,
+    n_tetrodes=2,
+    n_lfp=None,
+    reference=True,
 ):
     """One ``.npz`` as the archive stores it, its ``spike`` pickled.
 
@@ -77,6 +85,8 @@ def _write(
         "locus_string_list": np.array(list(string)),
         "locus_stay_frame_list": np.ones(len(string), dtype=np.int64),
     }
+    if not reference:
+        del arrays["ref"]
     if stimulation is not None:
         arrays["trial_stim"] = np.atleast_2d(stimulation)
     if not trains:
@@ -398,6 +408,18 @@ def test_lfp_of_an_unknown_channel_is_refused(session):
         read_lfp(tuple(session.glob("*.npz")), ("tet009",))
 
 
+def test_reference_is_offered_only_where_the_files_hold_one(tmp_path):
+    folder = tmp_path / "igata_2021" / "180606_detourG01"
+    folder.mkdir(parents=True)
+    path = folder / "180606_detourG01_trial001.npz"
+    _write(path, _log(0.0, 5), [[1.0]], reference=False)
+    entry = _read(_registry(folder, "180606_detourG01"), "igata_2021.json")[0]
+    rec = load_session(entry, folder)
+    assert list(rec.lfp.channels) == ["tet001", "tet002"]
+    with pytest.raises(ValueError, match="holds no channel 'ref'"):
+        read_lfp((path,), ("ref",))
+
+
 def test_representative_tetrode_is_found_by_its_values(tmp_path):
     """``lfpch`` can drop the suffix a tetrode's name carries."""
     from neurospatial.datasets.igata_2021 import _representative
@@ -549,6 +571,15 @@ def test_trials_to_the_learning_point_match_the_paper():
     assert points.size == 5
     assert round(points.mean()) == 26
     assert round(points.std(ddof=1) / np.sqrt(points.size)) == 9
+
+
+@pytest.mark.realdata
+def test_every_lfp_channel_offered_can_be_read():
+    """180606's files hold no reference LFP."""
+    rec = load("igata_2021", "180606_detourG02")
+    assert list(rec.lfp.channels) == ["tet011"]
+    samples, times = rec.lfp.fetch(tuple(rec.lfp.channels))
+    assert samples.shape == (times.size, 1)
 
 
 @pytest.mark.realdata

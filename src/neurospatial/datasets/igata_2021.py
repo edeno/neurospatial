@@ -61,7 +61,8 @@ What the loader converts:
 
 The LFP is in the same files, so it is on disk once a session is loaded. It is
 read on request: ``rec.lfp.fetch()`` gives the file's representative tetrode,
-and ``rec.lfp.fetch(tuple(rec.lfp.channels))`` every tetrode and the reference.
+and ``rec.lfp.fetch(tuple(rec.lfp.channels))`` every tetrode, and the reference
+where the session's files hold one (180606's do not).
 """
 
 from __future__ import annotations
@@ -189,6 +190,7 @@ class _File(NamedTuple):
     string: str
     stimulation: NDArray[np.float64]
     n_lfp: int
+    has_reference: bool
 
 
 def _latin1(text: str, encoding: str = "latin1") -> bytes:
@@ -280,6 +282,7 @@ def _read_file(path: Path) -> _File:
             else np.zeros(0)
         )
         n_lfp = data["lfp"].size
+        has_reference = "ref" in data.files
     return _File(
         match["kind"],
         int(match["number"]),
@@ -288,6 +291,7 @@ def _read_file(path: Path) -> _File:
         string,
         stimulation,
         n_lfp,
+        has_reference,
     )
 
 
@@ -664,7 +668,7 @@ def read_lfp(
             whole = stored.shape[0] == len(names)
             rows = []
             for channel in channels:
-                if channel == "ref":
+                if channel == "ref" and "ref" in data.files:
                     rows.append(data["ref"][0])
                 elif whole and channel in names:
                     rows.append(stored[names.index(channel)])
@@ -748,9 +752,14 @@ def _representative(folder_file: Path) -> tuple[list[str], str]:
 
 
 def _lfp_source(
-    entry: SessionEntry, folder: Path, names: list[str], representative: str
+    entry: SessionEntry,
+    folder: Path,
+    names: list[str],
+    representative: str,
+    *,
+    has_reference: bool,
 ) -> LFPSource:
-    """The session's LFP: every tetrode and the reference, in the session's files."""
+    """The session's LFP: every tetrode, and the reference where the files hold it."""
     files = tuple(
         LFPFile(
             path=f"{entry.session}/{Path(member.path).name}",
@@ -766,7 +775,8 @@ def _lfp_source(
         + (" (the file's representative electrode)" if name == representative else "")
         for name in names
     }
-    channels["ref"] = "the file's reference LFP"
+    if has_reference:
+        channels["ref"] = "the file's reference LFP"
     return LFPSource(
         dataset=entry.info.dataset,
         files=files,
@@ -1054,5 +1064,11 @@ def load_session(
             ),
         ),
         watch_outs=tuple(watch_outs),
-        lfp=_lfp_source(entry, folder, tetrodes, representative),
+        lfp=_lfp_source(
+            entry,
+            folder,
+            tetrodes,
+            representative,
+            has_reference=all(file.has_reference for file in files),
+        ),
     )

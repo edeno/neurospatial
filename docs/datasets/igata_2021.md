@@ -14,7 +14,7 @@ work, place maps through learning, and behavior on a free-choice lattice.
 | Apparatus | 1 m square field in a 5 x 5 lattice of 20 cm squares, with a start area, a goal area and an L-shaped return path, on a 1.4 x 1.2 m platform |
 | Archive | Mendeley Data 10.17632/4xk5w69yr5, version 2 (CC-BY-4.0), 8.9 GB |
 | Sessions | 40. The default `180912_detourG01` (rat 1, 114 units) is checked by hand |
-| LFP | 2 kHz, every tetrode and a reference, in the session's own files |
+| LFP | 2 kHz, every tetrode and a reference (none on 180606), in the session's own files |
 
 <!-- docs-test: run -->
 ```python
@@ -125,7 +125,9 @@ unevenly enough to lift the median by 1.2%.
   names the files.
 - **LFP files.** `rec.lfp.fetch()` reads the file's representative tetrode. In
   `190523_detourG01` and `190523_detourS01`, `lfps` has one row for five tetrode
-  names and it is not `lfp`, so only the representative is offered.
+  names and it is not `lfp`, so only the representative is offered. The files of
+  the three `180606` sessions hold no reference LFP, so `rec.lfp.channels` has no
+  `"ref"` there.
 
 ## Analysis choices
 
