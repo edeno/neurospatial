@@ -235,6 +235,11 @@ _CROSSED = (
     "by their clocks, and Table 1's laps and rest durations confirm the "
     "pairing. Spikes and position come from {spikes}, the LFP from {lfp}."
 )
+_MIRRORED = (
+    "Positions are on the camera's axes, whose y runs down the image: with y up, a "
+    "plot is mirrored, and left and right are swapped, so a turn or an egocentric "
+    "angle computed from rec.positions has the opposite sign."
+)
 _NO_MUA = (
     "The deposit holds sorted single units only: the paper's candidate events "
     "came from multi-unit activity that included the clusters it classified as "
@@ -731,6 +736,7 @@ def load_session(
             *WATCH_OUTS.get(entry.session, ()),
             *crossed,
             *_rest_watch_out(epochs, info),
+            _MIRRORED,
             _scale_watch_out(tracks, scale),
             _OFF_TRACK,
             *reexposure,

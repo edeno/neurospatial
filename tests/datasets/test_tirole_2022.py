@@ -102,6 +102,7 @@ def test_positions_are_pixels_times_the_files_average_scale(tmp_path, session_en
     assert rec.env_kind == "declared"
     assert rec.env.is_linearized_track
     # Each track's own scale against the average is reported, not applied.
+    assert any("left and right are swapped" in text for text in rec.watch_outs)
     assert any("track_1 0.4301 (+0.0%)" in text for text in rec.watch_outs)
     assert any("track_2 0.4415 (+2.7%)" in text for text in rec.watch_outs)
 

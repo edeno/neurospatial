@@ -249,6 +249,21 @@ def test_stitches_files_onto_one_clock(session):
     assert rec.position_units == "cm"
 
 
+def test_the_mirrored_frame_is_reported(session):
+    """In the paper's figure C2 is left of the way from S to G; here it is right."""
+    from neurospatial.ops import egocentric_bearing
+
+    rec = _load(session)
+    start, checkpoint, goal = (
+        np.array(rec.env.regions[name].data.centroid.coords[0])
+        for name in ("S", "C2", "G")
+    )
+    heading = np.arctan2(*(goal - start)[::-1])
+    bearing = egocentric_bearing(start[None], np.array([heading]), checkpoint[None])
+    assert float(np.squeeze(bearing)) < 0  # to the right
+    assert any("left and right are swapped" in text for text in rec.watch_outs)
+
+
 def test_spike_times_are_ms_from_each_files_first_frame(session):
     rec = _load(session)
     np.testing.assert_allclose(rec.spike_times[0], [1.0105, 1.02, 1.165, 1.2815])

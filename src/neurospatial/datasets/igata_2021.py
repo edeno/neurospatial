@@ -46,7 +46,8 @@ What the loader converts:
   files are missing, and the gap stays a gap.
 - positions: ``log`` columns 1 and 2, mm to cm (the readme). The frame is the
   file's, with y growing away from the paper's top edge, so a plot with y up is
-  the paper's figure flipped top to bottom.
+  the paper's figure flipped top to bottom, with left and right swapped
+  (a watch-out says so).
 - spike times: ``spike``, ms from the file's first frame (inferred; see the
   conversion) plus that frame's time. ``spike`` is a pickle written by Python 2.
   :func:`_read_spikes` lists its imports first, and allows only those of
@@ -160,6 +161,10 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
 }
 
 _GENERAL = (
+    "Positions are on the file's axes, whose y runs down from the top edge of the "
+    "paper's maze: with y up, a plot is mirrored, and left and right are swapped, "
+    "so a turn or an egocentric angle computed from rec.positions has the opposite "
+    "sign.",
     "The readme numbers 14 log columns, and rat 5's files have those 14. The "
     "other rats' files have 16: columns 0 to 12 mean the same (the checkpoint "
     "flag rises in the checkpoint lattice in both), column 15 is always 1, as "

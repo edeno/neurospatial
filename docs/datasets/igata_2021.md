@@ -104,7 +104,9 @@ unevenly enough to lift the median by 1.2%.
   follows its trial at once, and the next trial starts one frame later, so about
   40 ms between each pair has no spikes or LFP.
 - **The frame is flipped.** File y grows towards the paper's bottom edge, so a
-  plot with y up shows the paper's figure upside down.
+  plot with y up shows the paper's figure upside down, as a mirror image. Left
+  and right are swapped: a turn or an egocentric angle computed from
+  `rec.positions` has the opposite sign.
 - **Lattice letters.** The paper's lower-case `u`, `e`, `s`, `g` are the file's
   `U`, `E`, `S`, `G`, and are its S, G, C1 and C2. So the paper's S is the file's
   `U`, and the file's `S` is C1. `rec.env.regions` uses the paper's names.
