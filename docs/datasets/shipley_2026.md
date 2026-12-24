@@ -115,9 +115,12 @@ Each day is read from four members of its `PhyOutput/OldData` folder:
   | `m4578_2021-10-18` | Trial 0 has no spikes mapped to it: the first spike of any cluster is at 480.77 s |
 
 - **Skipped arms.** The files do not say where the maze lies, so an arm the
-  mouse hardly entered is placed 45 degrees from its neighbours, not on
-  samples (three arms in `m4609_2022-05-23`; the environment's `Conversion`
-  names them). A day whose placed arms are not about 45 degrees apart gets a
+  mouse hardly entered (under 100 samples beyond the platform) is placed 45
+  degrees from its neighbours, not on samples: two arms in `m4609_2022-05-22`
+  and one each in `m4609_2022-05-23`, `m4602_2022-03-23` and
+  `m4098_2020-10-30`. The environment's `Conversion` names them. In
+  `m4609_2022-05-23` the arm next to the skipped one rests on just over 100
+  samples. A day whose placed arms are not about 45 degrees apart gets a
   watch-out; no offered day has one.
 - **Rebuilt position times.** Within a trial the times are a straight line:
   dropped frames, if any, are not located. The summary gives each day's

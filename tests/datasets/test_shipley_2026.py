@@ -350,7 +350,7 @@ def test_loads_default_session(session_entry, assert_default_session):
 
 @pytest.mark.realdata
 def test_every_offered_days_arms_make_an_octagon():
-    """Including m4609_2022-05-23, whose mouse skipped three arms next to each other."""
+    """Including m4609_2022-05-23, whose mouse skipped an arm and hardly entered the next."""
     from neurospatial.datasets._catalog import sessions
 
     for entry in sessions("shipley_2026"):
