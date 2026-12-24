@@ -187,7 +187,7 @@ def test_video_is_stacked_against_the_field_with_its_opacity(open_view, z_order)
 
     view = open_view([Video()])
     names = [layer.name for layer in view.native.layers]
-    fields = ["field (missing)", "field"]
+    fields = ["field", "field (missing)"]
     assert names == (
         [*fields, "Video 1"] if z_order == "above" else ["Video 1", *fields]
     )

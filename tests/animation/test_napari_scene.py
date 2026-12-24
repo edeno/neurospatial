@@ -795,8 +795,8 @@ def test_layout_draws_overlays_and_regions_in_every_field_panel():
         for index, name in enumerate(scene.fields):
             # Napari places each run of ``stride`` layers in one panel.
             panel = {layer.name: layer for layer in layers[index * stride :][:stride]}
-            assert layers[index * stride].name == f"{name} (missing)"
-            assert layers[index * stride + 1] is handle.field_layers[name]
+            assert layers[index * stride] is handle.field_layers[name]
+            assert layers[index * stride + 1].name == f"{name} (missing)"
             assert set(panel) - {name, f"{name} (missing)"} == {
                 f"{name}: {overlay}" for overlay in overlay_names
             }
@@ -884,6 +884,16 @@ def test_3d_layout_draws_overlays_in_every_volume_panel():
 
 
 @pytest.mark.napari
+def test_cursor_reads_the_field_and_not_its_missing_bins():
+    env = Environment.from_grid_mask(
+        np.ones((2, 2), dtype=bool), (np.arange(3.0), np.arange(3.0))
+    )
+    with Animation(env, np.ones((2, env.n_bins)), frame_times=[0.0, 0.2]) as scene:
+        handle = model_handle(scene)
+        [field] = handle.field_layers.values()
+        assert handle.viewer.layers.selection.active is field
+
+
 def test_vertical_layout_keeps_video_below_each_panel_field():
     from neurospatial.animation.backends._napari_compat import canvas_grid
     from neurospatial.animation.overlays import VideoData
@@ -922,12 +932,12 @@ def test_vertical_layout_keeps_video_below_each_panel_field():
         assert grid.stride == 4
         assert [layer.name for layer in handle.viewer.layers] == [
             "first: Video 1",
-            "first (missing)",
             "first",
+            "first (missing)",
             "first: Position 1",
             "second: Video 1",
-            "second (missing)",
             "second",
+            "second (missing)",
             "second: Position 1",
         ]
     finally:

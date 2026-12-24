@@ -478,6 +478,10 @@ and opacity. While a video is drawn below the field, missing bins are clear and
 show the video; fastplotlib keeps them gray over a video. In 3-D, missing bins
 are not drawn.
 
+With some graphics drivers, such as Mesa 26 on Linux, napari does not detect missing
+values. There, cells outside the environment show the color of the lowest rate
+instead of the background. Missing bins are still gray.
+
 The value under the cursor is exact in 2-D. In a rotated 3-D view it is exact
 from napari 0.9.2; older versions can report the value of a different point.
 

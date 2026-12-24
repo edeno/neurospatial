@@ -547,10 +547,22 @@ class NapariScene:
             missing = None
             if native is not None:
                 grid, affine = native
+                layer = self._add(
+                    "image",
+                    _image(values, grid),
+                    name=display_name,
+                    colormap=cmap,
+                    contrast_limits=limits,
+                    affine=affine,
+                    blending="translucent",
+                    rendering="attenuated_mip",
+                )
                 if env.n_dims == 2:
                     # Inactive cells and missing bins are both NaN in the
-                    # field's image, so a layer of its own, just under the
-                    # field, colors only the missing bins.
+                    # field's image, so a layer of its own colors only the
+                    # missing bins. It lies over the field, because vispy does
+                    # not detect NaN on every graphics driver (Mesa 26 draws it
+                    # in the color of the lowest rate).
                     missing = self._add(
                         "image",
                         _image(np.zeros(env.n_bins), grid),
@@ -562,21 +574,11 @@ class NapariScene:
                         affine=affine,
                         blending="translucent",
                     )
-                layer = self._add(
-                    "image",
-                    _image(values, grid),
-                    name=display_name,
-                    colormap=cmap,
-                    contrast_limits=limits,
-                    affine=affine,
-                    blending="translucent",
-                    rendering="attenuated_mip",
-                )
-
-                if missing is not None:
+                    # The cursor reads the active layer's values.
+                    self.viewer.layers.selection.active = layer
                     # One switch and one slider for the field and its missing bins.
                     self.viewer.layers.link_layers(
-                        [missing, layer], ("visible", "opacity")
+                        [layer, missing], ("visible", "opacity")
                     )
 
                 def assign_image(
@@ -632,7 +634,7 @@ class NapariScene:
                 update = self._field_update(field, assign_points)
             self._updates.append(update)
             self.field_layers[name] = layer
-            stacks[name] = [layer] if missing is None else [missing, layer]
+            stacks[name] = [layer] if missing is None else [layer, missing]
         self._field_stack = list(chain.from_iterable(stacks.values()))
         # Without a layout, all fields share one panel and one overlay stack.
         self._panel_stacks: dict[str | None, list[Any]] = (
