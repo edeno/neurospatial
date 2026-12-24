@@ -517,10 +517,10 @@ class NapariScene:
     def _build_fields(self, *, split: bool = False) -> None:
         from napari.utils.colormaps import Colormap
 
-        from neurospatial.environment._fastplotlib import bin_spacing
-
-        # The diameter of a marker nearly as wide as a bin.
-        self._bin_size = 0.9 * bin_spacing(self.scene.env)
+        # The diameter of a marker nearly as wide as a bin. A single bin has no
+        # neighbor to be spaced from.
+        spacing = self.scene.env.bin_spacing
+        self._bin_size = 0.9 * (spacing if np.isfinite(spacing) and spacing > 0 else 1)
         native = _native_grid(self.scene.env)
         # Keep owned initial samples serialized with other views, then release
         # the lock before creating GUI layers. The prepared scene read the

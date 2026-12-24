@@ -360,6 +360,24 @@ def test_bin_center_markers_nearly_fill_their_bins(canvas_viewer, bin_size):
         handle.close()
 
 
+def test_one_bin_environment_is_drawn_with_a_finite_marker(canvas_viewer):
+    """A single bin has no neighbor, so its spacing is infinite."""
+    positions = np.random.default_rng(0).uniform(-0.5, 0.5, (100, 2))
+    with pytest.warns(UserWarning, match="very few bins"):
+        env = Environment.from_samples(positions, bin_size=10.0, layout="Hexagonal")
+    assert env.n_bins == 1
+    assert np.isinf(env.bin_spacing)
+    viewer = canvas_viewer()
+    overlay = PositionOverlay(np.tile(env.bin_centers, (3, 1)), TIMES)
+    field = AnimationField(np.ones((3, 1)), TIMES, vmin=0, vmax=1)
+    with Animation(env, field, overlays=[overlay]) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        for layer in (*handle.field_layers.values(), viewer.layers["Position 1"]):
+            np.testing.assert_allclose(layer.size, 0.9)
+        assert np.isfinite(scene_camera(viewer).zoom)
+        handle.close()
+
+
 GRAY, CLEAR = to_rgba("lightgray"), (0, 0, 0, 0)
 
 
