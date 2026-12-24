@@ -62,12 +62,17 @@ here should be run again.
 ### Animation: what is on screen matches the data
 
 - `Animation.from_decoding` shows each posterior over its whole time bin; before,
-  it lagged by half a bin on average. `AnimationField` takes `time_bins=`.
+  it lagged by half a bin on average. `AnimationField` takes `time_bins=`, which
+  `dataclasses.replace` keeps.
 - Matplotlib exports color the right bins of hexagonal environments when a video
   is drawn below the field and some bins are missing. Before, every rate after the
   first missing bin was drawn on another bin.
 - `animate_fields` no longer lowers the frame rate because of gaps in
-  `frame_times`. It warns when gaps fill much of a file and when a file skips rows.
+  `frame_times`, and clocks rounded to milliseconds or with small camera jitter show
+  every row. It warns when gaps fill much of a file and when a file skips rows.
+- `Animation.export` may move a frame up to a quarter of a frame later to show a row
+  that would fall between two frames, and a whole recording ends with a frame at its
+  last time.
 - Every located event in an `EventOverlay` appears on at least one frame.
   Event types that have no positions are refused instead of drawn at the origin.
 - `VideoOverlay` shows no frame while the camera was off, and `TimeSeriesOverlay`
@@ -76,7 +81,7 @@ here should be run again.
 - `HeadDirectionOverlay` warns when headings look like degrees, and an overlay
   whose times all fall before or after the animation gives a warning.
 - Overlays on polar environments interpolate the angle the short way around the
-  circle.
+  circle and draw every angle within the environment's own range.
 - `calibrate_from_landmarks` takes `flip_y=`, and `calibrate_video(flip_y=)`
   applies to landmarks too, so tracking whose y axis points down can be calibrated
   with `flip_y=False`. Landmarks that clearly show the other direction raise, for
