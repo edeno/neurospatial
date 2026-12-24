@@ -116,6 +116,28 @@ def test_a_seek_shows_the_same_events_whatever_was_shown_before(env):
     assert first == again[::-1]
 
 
+@pytest.mark.parametrize("start", [0.3, 100.1, 1.7e9])
+def test_a_time_that_roundoff_puts_before_a_frame_shows_its_events(env, start):
+    """Adding steps up can land a little before the frame it steps to."""
+    frame_times = start + np.arange(5) * 0.1
+    overlay = EventOverlay.from_fixed_positions(
+        frame_times[2:3], np.ones((1, 2)), decay_frames=0
+    )
+    with Animation(
+        env, np.ones((5, env.n_bins)), frame_times=frame_times, overlays=[overlay]
+    ) as scene:
+        prepared = PreparedScene(scene)
+        (events,) = scene._overlay_data.events
+
+        def count(time):
+            return len(prepared.events(events, time)["event"].positions)
+
+        before = np.nextafter(np.nextafter(frame_times[2], 0), 0)
+        assert before < frame_times[2]
+        assert count(before) == count(frame_times[2]) == 1
+        assert count(frame_times[2] - 0.001) == 0
+
+
 def test_a_clip_shows_the_events_up_to_its_end_and_no_later(env, tmp_path):
     """The last frame stands for the rest of ``[start, stop)``."""
     times = CLOCKS["500 Hz"]
