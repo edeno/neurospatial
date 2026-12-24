@@ -91,31 +91,8 @@ __all__ = [
     "EXPECTED_WATCH_OUTS",
     "REQUIRES",
     "WATCH_OUTS",
-    "WORKED_RESULT",
     "load_session",
 ]
-
-#: The paper's finding this dataset reproduces, or why there is none yet.
-WORKED_RESULT: dict[str, Any] = {
-    "status": "not possible yet",
-    "level": None,
-    "finding": None,
-    "quote": None,
-    "source": None,
-    "paper": None,
-    "ours": None,
-    "criterion": None,
-    "parameters": None,
-    "unmatched": (),
-    "attempted": None,
-    "why": (
-        "DANDI's description says the files were used for Figure 5F of the "
-        "Current Biology paper, which was not read; the bioRxiv preprint, "
-        "which was, analyses the RSC units' sleep dynamics (UP and DOWN "
-        "states, activation sequences) pooled over sessions and gives no "
-        "spatial or head-direction number for one session to check."
-    ),
-}
 
 #: Modules of the ``datasets`` extra the loader imports.
 REQUIRES = ("pynwb",)

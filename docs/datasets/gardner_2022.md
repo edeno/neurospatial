@@ -104,17 +104,11 @@ were used"); `analysis_epochs`, the open field's valid times; `dt` 0.25 s and
 `train_epochs` / `test_epochs`, alternating 60 s blocks inside the analysis
 epochs, for held-out decoding; `module`, each unit's grid module.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
-The paper's result is the toroidal topology of each module's population
-activity, found by persistent cohomology, which neurospatial does not compute.
-The one grid score the text states (mean 0.677 ± 0.017 over 618 cells,
-Extended Data Fig. 2f) is of open-field maps masked to the bins visited on the
-wagon-wheel track, pooled over all four recordings; that masking and the
-paper's rate-map interpolation are not neurospatial steps, and two of the
-recordings have no wagon-wheel session in their file.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/gardner_2022.md).
 
 ## Cite
 

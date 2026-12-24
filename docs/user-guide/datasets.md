@@ -16,45 +16,35 @@ Importing `neurospatial.datasets` needs no extra. `load` asks for the
 
 ## The datasets
 
-The last column says how far each dataset's result was checked.
-
-- **Reproduced:** we matched a number or finding from the paper.
-- **Tested against chance:** we ran the analysis with a pass mark fixed in advance,
-  and compared the result with the same analysis on data whose structure was broken
-  on purpose. This is not a finding of the paper. *Not met* means the result did not
-  clear the mark, and the dataset's page says what that can and cannot mean.
-- **Not possible yet:** the paper's result cannot be checked yet, and the page says why.
-
-| Dataset | Animal and region | Apparatus | Archive (license) | Worked result |
-| --- | --- | --- | --- | --- |
-| [`comrie_2026`](../datasets/comrie_2026.md) | rat, hippocampus | spatial bandit maze (track graph) | Zenodo 23020757 (CC-BY-4.0) | tested against chance, not a paper finding |
-| [`grosmark_2016`](../datasets/grosmark_2016.md) | rat, dorsal CA1 | linear and circular mazes, with sleep before and after | OSF `hu5ma` (license not stated); DANDI 000044 (CC-BY-4.0) | reproduced (level B) |
-| [`peyrache_2015`](../datasets/peyrache_2015.md) | mouse, anterior thalamus | open arena, head direction only | OSF `jb2gd` (license not stated) | reproduced (level A) |
-| [`sargolini_2006`](../datasets/sargolini_2006.md) | rat, medial entorhinal cortex | 1 m open field | DANDI 000582 (CC-BY-4.0) | not possible yet |
-| [`forli_2025`](../datasets/forli_2025.md) | Egyptian fruit bat, dorsal hippocampus | flight room, 3-D | Zenodo 15738988 (CC-BY-4.0) | not possible yet; a 3-D attempt did not reproduce the paper (15.2% of flight-active units tuned against 71%), and our own 3-D decode of its ripple events failed its sanity check, with 0.3% of planted replay judged |
-| [`valero_2022`](../datasets/valero_2022.md) | mouse, CA1 | linear track, with video | DANDI 000568 (CC-BY-4.0) | not possible yet |
-| [`vollan_2025`](../datasets/vollan_2025.md) | rat, medial entorhinal cortex and hippocampus | open field (box or circle) and 200 cm linear track, head direction with position | EBRAINS 10.25493/R5FR-EDG (CC-BY-SA-4.0) | not possible yet; module grid scores match the authors' for modules 1 and 2, not module 3 (0.185 against 0.685) |
-| [`gardner_2022`](../datasets/gardner_2022.md) | rat, medial entorhinal cortex grid modules | 1.5 m open field, head direction with position | Figshare 16764508 (CC0) | not possible yet |
-| [`peyrache_rsc`](../datasets/peyrache_rsc.md) | mouse, retrosplenial cortex | square and 70 cm circular arenas, head direction with position, sleep | DANDI 000987 (CC-BY-4.0) | not possible yet |
-| [`kanter_2025`](../datasets/kanter_2025.md) | rat, lateral and medial entorhinal cortex, CA1 or CA3 | 1 to 2 m open field, empty or with novel objects | EBRAINS 10.25493/GTVB-FQR (CC-BY-SA-4.0) | not possible yet |
-| [`shipley_2026`](../datasets/shipley_2026.md) | mouse (App NL-G-F and wild type), CA1 | 8-arm radial maze (track graph), with rest | UCL RDR 30902972 (CC-BY-4.0) | not possible yet |
-| [`huszar_2026`](../datasets/huszar_2026.md) | mouse, CA1 and CA3 | 90 cm cheeseboard maze, learning trials, reward wells, ripples | DANDI 001880 (CC0-1.0) | not possible yet |
-| [`grieves_2020`](../datasets/grieves_2020.md) | rat, CA1 | 3-D climbing lattice (0.97 m cube, aligned or tilted) | UCL RDR 9926477 (CC0) | not possible yet |
-| [`igata_2021`](../datasets/igata_2021.md) | rat, dorsal CA1 | 1 m lattice field with a start, a goal and a return path; the rat learns a new route; LFP | Mendeley Data 4xk5w69yr5 (CC-BY-4.0) | not possible yet; nothing is presented as replay: on the default session the candidate events do not stand out from a shifted-spike baseline, and `IGATA_2021` judges none of the 596 events that pass it over four rats' sessions, which says little since it judges 0.7% of planted replay. Trials to the learning point match the paper (25.8 +/- 9.1 against 26 +/- 9) |
-| [`bhattarai_2020`](../datasets/bhattarai_2020.md) | rat, dorsal CA1 | loop with two rings, four sequences to one reward; one LFP channel | Figshare 10032866 (CC0) | not possible yet; the paper's replay recipe on the archive's one LFP channel passes 37 candidates against the paper's 278 on the default set, and 11 judged replay (29.7%) only just clears its sanity check (27.3% at the 95th percentile with permuted cells); planted replay is judged 18.6% of the time, so this is no rate of replay; the complex-spike rule gives the paper's 648 of 698 units |
-| [`huszar_2022`](../datasets/huszar_2022.md) | mouse, CA1 | figure-eight maze with sleep; LFP for 12 sessions | DANDI 000552 (CC-BY-4.0) | tested against chance of our own analysis, not the paper's: 5 of 20 awake ripple candidates are judged trajectories, none in 40 shifted-spike draws (20 candidates give no rate, a null of zeros cannot show calibration, and this judge passes 8.7% of planted replay) |
-| [`pfeiffer_2013`](../datasets/pfeiffer_2013.md) | rat, dorsal CA1 | 2 m open arena with 36 reward wells; one session; the author's own candidate windows and significance labels | sample recording released with Maboudi et al. 2018 (license not stated) | not possible yet; `PFEIFFER_FOSTER_2015` agrees with Pfeiffer's own labels on 83.9% of his 322 windows, kappa 0.610, meeting the criterion fixed beforehand (80%, 0.6), with place fields made as his collaborators' code makes them (rate divided, floored at 0.01 Hz, then smoothed with a 4 cm Gaussian); not counted as reproduced, because that reading was chosen after others were seen: the run fixed beforehand gave 82.0%, kappa 0.569, and kappa runs 0.569 to 0.624 across eleven readings of the place fields; all 44 he labels and it rejects decode here to paths shorter than 80 cm |
-| [`carey_2019`](../datasets/carey_2019.md) | rat, dorsal CA1 | T-maze with food and water arms, rest pedestals; LFP per channel | DataLad MotivationalT (ODC-PDDL-1.0) | tested against chance, **not met**: on the route of the paper's code, 40 sequences on 1,328 candidates against a null 95th percentile of 60.2, with 6.2% of planted replay found, so it cannot show whether these events hold replay. Detection matches: our score matches the paper's stored score (r = 0.9999997); 73.5% and 91.6% agreement with its 1,654 events, 98.6% and 97.2% with its speed and theta |
-| [`olafsdottir_2016`](../datasets/olafsdottir_2016.md) | rat, dorsal CA1 and deep MEC | Z-shaped track (track graph), then a rest enclosure and an open field; every spike's amplitudes for clusterless decoding; LFP per channel | Zenodo 5566548 (CC-BY-4.0) | not possible yet: on the default day 61.5% of the rest's candidate events are judged replay with the line fit of the paper's own code (60.9% as first run, before the preset followed it) against the paper's pooled 41.7% (a band of 31.7% to 51.7% fixed beforehand), and a port of that code gives the same verdict on 29 of 30 of them; the paper gives no share per session. All of its replay is from the rest. Awake replay at the track's corners (Ólafsdóttir et al. 2017, `AWAKE_RESULT`): not possible yet, the band of 28.1% to 48.1% fixed beforehand is met only by readings made after earlier ones were seen: 29.8% as first run (20 cm fields), 26.6% with 40 cm fields, 34.1% with the paper's shuffle count and 38.7% (218 of 563) with the Barry lab's speed |
-| [`shin_2019`](../datasets/shin_2019.md) | rat, dorsal CA1 and prefrontal cortex | W-maze learned in one day, 8 run sessions between rest; LFP of every tetrode | DANDI 000978 (CC-BY-4.0), read by byte range | not possible yet; the paper's per-visit counts on its six rats meet four of six marks fixed before the run: 11.51 s of immobility, 7.93 SWRs and 1.38 replay events per visit (paper 10.3, 7.3, 0.9) and 87.0% of visits with two or more SWRs (85.7%), but 3.65 candidates per visit (2.3) and 72.1% of visits with two or more (53.4%). The first run met five; its visit rule and place-cell peak were corrected after that result was seen. The second also met four; its templates (now correct trials, well to well) and shuffle count (now ties not counted, as the lab's code) were changed after it was seen. The beam times, interneuron labels and ripple tetrodes the paper used are not in the files |
-| [`tirole_2022`](../datasets/tirole_2022.md) | rat, dorsal CA1 | two novel 2 m linear tracks in one session, rest before, between and after; LFP | Zenodo 7114733 (CC0) | reproduced (level A): Fig. 3A RUN regression B = 0.0538, R² = 0.464 over 225 stable cells against the paper's 0.05 and 0.41 (the authors' code on the same files: 0.0502, 0.430). Against that code's output: the paper's detector finds 99.96% of its candidates with the file's speed (80.4% with the recording's), and `TIROLE_2022` finds 90.6% of its significant replays; 95.5% of ours are among them |
-| [`diba_2007`](../datasets/diba_2007.md) | rat, dorsal CA1 and CA3 | linear tracks with water platforms at the ends (also T-maze, open field, wheel, sleep); 27 sessions of three rats, LFP of every site | CRCNS hc-3 (account required); one session's positions from Maboudi et al. 2018's sample file (license not stated) | not possible yet; hc-3 holds no positions, so one session is analysed: 89.1% of significant reverse events after the run (paper 85%) but 60.0% of forward events before it (paper 95%, p = 0.18), with the paper's template rule and significance cut, both set after the first results were seen (59.3% to 62.5% under the earlier readings), and with hc-3's units the significant events are not significantly more than chance; Diba's own sorting of the same session restores the excess (19.1% significant) but not the forward share (48.6%) |
+| Dataset | Animal and region | Apparatus | Archive (license) |
+| --- | --- | --- | --- |
+| [`comrie_2026`](../datasets/comrie_2026.md) | rat, hippocampus | spatial bandit maze (track graph) | Zenodo 23020757 (CC-BY-4.0) |
+| [`grosmark_2016`](../datasets/grosmark_2016.md) | rat, dorsal CA1 | linear and circular mazes, with sleep before and after | OSF `hu5ma` (license not stated); DANDI 000044 (CC-BY-4.0) |
+| [`peyrache_2015`](../datasets/peyrache_2015.md) | mouse, anterior thalamus | open arena, head direction only | OSF `jb2gd` (license not stated) |
+| [`sargolini_2006`](../datasets/sargolini_2006.md) | rat, medial entorhinal cortex | 1 m open field | DANDI 000582 (CC-BY-4.0) |
+| [`forli_2025`](../datasets/forli_2025.md) | Egyptian fruit bat, dorsal hippocampus | flight room, 3-D | Zenodo 15738988 (CC-BY-4.0) |
+| [`valero_2022`](../datasets/valero_2022.md) | mouse, CA1 | linear track, with video | DANDI 000568 (CC-BY-4.0) |
+| [`vollan_2025`](../datasets/vollan_2025.md) | rat, medial entorhinal cortex and hippocampus | open field (box or circle) and 200 cm linear track, head direction with position | EBRAINS 10.25493/R5FR-EDG (CC-BY-SA-4.0) |
+| [`gardner_2022`](../datasets/gardner_2022.md) | rat, medial entorhinal cortex grid modules | 1.5 m open field, head direction with position | Figshare 16764508 (CC0) |
+| [`peyrache_rsc`](../datasets/peyrache_rsc.md) | mouse, retrosplenial cortex | square and 70 cm circular arenas, head direction with position, sleep | DANDI 000987 (CC-BY-4.0) |
+| [`kanter_2025`](../datasets/kanter_2025.md) | rat, lateral and medial entorhinal cortex, CA1 or CA3 | 1 to 2 m open field, empty or with novel objects | EBRAINS 10.25493/GTVB-FQR (CC-BY-SA-4.0) |
+| [`shipley_2026`](../datasets/shipley_2026.md) | mouse (App NL-G-F and wild type), CA1 | 8-arm radial maze (track graph), with rest | UCL RDR 30902972 (CC-BY-4.0) |
+| [`huszar_2026`](../datasets/huszar_2026.md) | mouse, CA1 and CA3 | 90 cm cheeseboard maze, learning trials, reward wells, ripples | DANDI 001880 (CC0-1.0) |
+| [`grieves_2020`](../datasets/grieves_2020.md) | rat, CA1 | 3-D climbing lattice (0.97 m cube, aligned or tilted) | UCL RDR 9926477 (CC0) |
+| [`igata_2021`](../datasets/igata_2021.md) | rat, dorsal CA1 | 1 m lattice field with a start, a goal and a return path; the rat learns a new route; LFP | Mendeley Data 4xk5w69yr5 (CC-BY-4.0) |
+| [`bhattarai_2020`](../datasets/bhattarai_2020.md) | rat, dorsal CA1 | loop with two rings, four sequences to one reward; one LFP channel | Figshare 10032866 (CC0) |
+| [`huszar_2022`](../datasets/huszar_2022.md) | mouse, CA1 | figure-eight maze with sleep; LFP for 12 sessions | DANDI 000552 (CC-BY-4.0) |
+| [`pfeiffer_2013`](../datasets/pfeiffer_2013.md) | rat, dorsal CA1 | 2 m open arena with 36 reward wells; one session; the author's own candidate windows and significance labels | sample recording released with Maboudi et al. 2018 (license not stated) |
+| [`carey_2019`](../datasets/carey_2019.md) | rat, dorsal CA1 | T-maze with food and water arms, rest pedestals; LFP per channel | DataLad MotivationalT (ODC-PDDL-1.0) |
+| [`olafsdottir_2016`](../datasets/olafsdottir_2016.md) | rat, dorsal CA1 and deep MEC | Z-shaped track (track graph), then a rest enclosure and an open field; every spike's amplitudes for clusterless decoding; LFP per channel | Zenodo 5566548 (CC-BY-4.0) |
+| [`shin_2019`](../datasets/shin_2019.md) | rat, dorsal CA1 and prefrontal cortex | W-maze learned in one day, 8 run sessions between rest; LFP of every tetrode | DANDI 000978 (CC-BY-4.0), read by byte range |
+| [`tirole_2022`](../datasets/tirole_2022.md) | rat, dorsal CA1 | two novel 2 m linear tracks in one session, rest before, between and after; LFP | Zenodo 7114733 (CC0) |
+| [`diba_2007`](../datasets/diba_2007.md) | rat, dorsal CA1 and CA3 | linear tracks with water platforms at the ends (also T-maze, open field, wheel, sleep); 27 sessions of three rats, LFP of every site | CRCNS hc-3 (account required); one session's positions from Maboudi et al. 2018's sample file (license not stated) |
 
 Each dataset has a page with what was recorded, the conversions the loader
-applied and the evidence for them, the pitfalls, the worked result and how to
-cite it. A "worked result" is a finding of the paper that the page reproduces
-with public neurospatial functions, at a stated level; "not possible yet"
-says what is missing instead.
+applied and the evidence for them, the pitfalls and how to cite it. How far
+neurospatial reproduces each paper's result, and where it does not, is in a
+separate repository, [neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions).
 
 ## See what is available
 
@@ -183,10 +173,10 @@ rates = compute_spatial_rates(rec.env, rec.spike_times, rec.times, rec.positions
 print(rec.n_units, rec.duration, rec.position_units, rec.env.n_bins)
 ```
 
-`rec.params` holds the analysis choices the dataset's worked result used
+`rec.params` holds analysis choices to start from on the dataset
 (`bin_size`, `min_speed`, `dt`, and `train_epochs` and `test_epochs` for
-held-out decoding). They are defaults to start from, each justified on the
-dataset's page, not requirements. Positions, headings and times are read-only
+held-out decoding). Each is justified on the dataset's page; none is a
+requirement. Positions, headings and times are read-only
 arrays; `rec.positions`, `rec.headings`, `rec.linearized` and `rec.env` are
 `None` where the dataset has none (`peyrache_2015` has headings but no
 positions).

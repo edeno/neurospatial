@@ -164,19 +164,11 @@ paper's rate maps state no speed filter; `analysis_epochs`, the lattice part;
 `train_epochs` and `test_epochs`, alternating 60 s blocks of each lattice
 recording, for held-out decoding; `dt` 0.25 s, as for the other datasets.
 
-## Worked result
+## Results from the paper
 
-**Status: not possible yet.**
-
-Every result read in the paper pools sessions: the main text over the 57
-sessions of 13 rats, and Supplementary Table 1 per rat over all of its sessions
-(rat 926: 9 sessions, 295 cells, 232 place cells in the tilted lattice). A
-cluster is a place cell by its waveform's peak-to-trough width, its mean rate
-and its spatial information in the session with the most spikes (Methods,
-"Place cell criteria"); the loader gives one session at a time and reads no
-waveforms. The cell counts per rat match Supplementary Table 1 when every
-session of the rat is loaded, which checks the units the loader keeps, not a
-finding.
+What neurospatial reproduces of the paper on these recordings, and what it
+does not, is in
+[neurospatial-reproductions](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/grieves_2020.md).
 
 ## Cite
 

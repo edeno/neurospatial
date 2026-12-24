@@ -4589,8 +4589,8 @@ TIROLE_2022 = ReplayMethod(
         "its last 20 ms bin can reach past the event's end. The floors make "
         "an unlikely bin less unlikely, so the code calls a few more events "
         "replay. The method's agreement with that code, run in Octave on the "
-        "paper's data, is in the tirole_2022 dataset's WORKED_RESULT and docs "
-        "page.",
+        "paper's data, is in the neurospatial-reproductions repository "
+        "(docs/tirole_2022.md).",
         "Measured on simulated events with no sequence (1,000 events of ten "
         "20 ms bins, spikes from a random position in each bin, 30 place "
         "cells on a 200 cm track, weighted correlation, 39 shuffles): each "
@@ -4721,8 +4721,8 @@ PFEIFFER_FOSTER_2013 = ReplayMethod(
         "ripple_detection's pfeiffer_2013 candidate detector applies them; "
         "apply them to candidates from elsewhere before decoding.",
         "Its agreement with Pfeiffer's own replay labels on the one public "
-        "session is in the pfeiffer_2013 dataset's JUDGING_CHECK and docs "
-        "page.",
+        "session, the pfeiffer_2013 dataset, is in the "
+        "neurospatial-reproductions repository (docs/pfeiffer_2013.md).",
     ),
 )
 
@@ -4762,8 +4762,8 @@ PFEIFFER_FOSTER_2015 = ReplayMethod(
         "4 cm Gaussian. How unvisited bins and speed were handled is not "
         "stated. Its agreement "
         "with Pfeiffer's own replay labels "
-        "on the one public session is in the pfeiffer_2013 dataset's "
-        "WORKED_RESULT and docs page.",
+        "on the one public session, the pfeiffer_2013 dataset, is in the "
+        "neurospatial-reproductions repository (docs/pfeiffer_2013.md).",
     ),
 )
 
@@ -5410,8 +5410,8 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "speeds below 3 cm/s, the last 10 cm at either end and 5 cm around "
         "each corner excluded; place cells peak above 1 Hz with fields at "
         "least 20 cm long. How often a port of the code agrees with this "
-        "recipe on the paper's rest candidates is in the olafsdottir_2016 "
-        "dataset's docs page.",
+        "recipe on the paper's rest candidates is in the "
+        "neurospatial-reproductions repository (docs/olafsdottir_2016.md).",
     ),
 )
 
@@ -5729,7 +5729,8 @@ SHIN_2019 = dataclasses.replace(
         "strictly above.",
         _TIES_EXCLUDED_NOTE,
         "How often that script's line fit agrees with this recipe on Shin et "
-        "al.'s own data is in the shin_2019 dataset's docs page.",
+        "al.'s own data is in the neurospatial-reproductions repository "
+        "(docs/shin_2019.md).",
     ),
 )
 
