@@ -290,8 +290,10 @@ def _drafts_to_regions(
             **draft.metadata,
             "source": "napari_annotation",
             "coord_system": coord_system,
-            "role": region_type,  # Keep 'role' key for backward compat in metadata
         }
+        # A region keeps a role of the user's own, such as "reward".
+        if region_type != "region" or "role" not in draft.metadata:
+            metadata["role"] = region_type
 
         region = Region(
             name=str(name),

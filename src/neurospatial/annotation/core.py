@@ -117,7 +117,12 @@ def annotate_video(
         simplify_tolerance, multiple_boundaries, and show_positions.
         Individual parameters override config values if both provided.
     initial_regions : mapping of str to Region, optional
-        Pre-existing regions to display for editing, such as ``env.regions``.
+        Pre-existing regions to display for editing, such as ``env.regions``,
+        in cm with a calibration and in video pixels (y down) without one. A
+        polygon whose ``metadata["role"]`` is ``"environment"`` or ``"hole"``
+        opens as that part of the boundary; any other polygon opens as a
+        region and keeps its own metadata, including a role such as
+        ``"reward"``.
     calibration : VideoCalibration, optional
         Pixel-to-cm transform. If provided, output coordinates are in cm.
         If None, coordinates remain in pixels.
@@ -562,6 +567,19 @@ def _run_annotation_editor(
         session.dispose()
 
 
+def _editor_role(region: Region) -> RegionType:
+    """What an existing polygon region is in the editor.
+
+    Region metadata is the user's own: only the roles "environment" and "hole"
+    name a part of the boundary. A polygon with any other recorded role, such
+    as "reward", is a region, and keeps that role in its metadata.
+    """
+    role = region.metadata.get("role")
+    if role == "environment":
+        return "environment"
+    return "hole" if role == "hole" else "region"
+
+
 def _add_initial_regions(
     shapes_layer: napari.layers.Shapes,
     regions: Mapping[str, Region],
@@ -595,7 +613,7 @@ def _add_initial_regions(
     add_polygons(
         shapes_layer,
         [
-            (region.data, name, region.metadata.get("role", "region"), region.metadata)
+            (region.data, name, _editor_role(region), region.metadata)
             for name, region in regions.items()
             if region.kind == "polygon"
         ],

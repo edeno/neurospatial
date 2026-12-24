@@ -704,6 +704,10 @@ result = annotate_video(
 )
 ```
 
+A region's own metadata comes back unchanged: a zone with
+`metadata={"role": "reward"}` opens as a region and keeps that role. Only the
+roles `"environment"` and `"hole"` say that a polygon is part of the boundary.
+
 ## Importing from External Tools
 
 Import annotations created in other tools:

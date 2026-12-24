@@ -482,6 +482,29 @@ class TestAddInitialRegions:
         assert shapes.features["role"].iloc[0] == "region"
         viewer.close()
 
+    @pytest.mark.parametrize("role", ["reward", "wall", None])
+    def test_a_regions_own_role_survives(self, role):
+        """``metadata["role"]`` is the user's unless it names a boundary part."""
+        from neurospatial.annotation._napari_widget import (
+            add_initial_boundary_to_shapes,
+        )
+
+        layers = pytest.importorskip("napari.layers")
+        shapes = layers.Shapes(ndim=2)
+        zone = Region(
+            "zone", "polygon", shp.box(10, 10, 20, 20), {"role": role, "reward_ml": 0.1}
+        )
+        hole = Region("pillar", "polygon", shp.box(30, 30, 40, 40), {"role": "hole"})
+        _add_initial_regions(shapes, Regions([zone, hole]), calibration=None)
+        add_initial_boundary_to_shapes(shapes, shp.box(0, 0, 50, 50))
+        assert list(shapes.features["role"]) == ["environment", "region", "hole"]
+
+        result = _process_annotation_results(shapes, "both", 5.0, None, None, "last")
+        exported = result.environment.regions["zone"]
+        assert exported.metadata["role"] == role
+        assert exported.metadata["reward_ml"] == 0.1
+        assert result.environment.arena.polygon.area == pytest.approx(2400)
+
     def test_skips_point_regions(self):
         """Skip non-polygon regions."""
         napari = pytest.importorskip("napari")
