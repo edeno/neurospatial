@@ -4237,7 +4237,7 @@ requires-dist = [
     { name = "jupyter-rfb", marker = "python_full_version >= '3.11' and extra == 'fastplotlib'", specifier = ">=0.5.1" },
     { name = "mat-io", marker = "python_full_version >= '3.11' and extra == 'datasets'", specifier = ">=0.5" },
     { name = "matplotlib", specifier = ">=3.10.0" },
-    { name = "napari", extras = ["all"], marker = "extra == 'animation'", specifier = ">=0.5,<0.10" },
+    { name = "napari", extras = ["all"], marker = "extra == 'animation'", specifier = ">=0.6.2,<0.10" },
     { name = "ndx-events", marker = "extra == 'datasets'", specifier = ">=0.4.0" },
     { name = "ndx-events", marker = "extra == 'nwb'", specifier = ">=0.4.0" },
     { name = "ndx-pose", marker = "extra == 'datasets'", specifier = ">=0.2.0" },
