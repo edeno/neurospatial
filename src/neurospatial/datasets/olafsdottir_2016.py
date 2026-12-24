@@ -106,6 +106,7 @@ first node the end where the session started.
 from __future__ import annotations
 
 import functools
+import math
 import os
 import re
 import warnings
@@ -316,7 +317,7 @@ EXPECTED_WATCH_OUTS: dict[str, tuple[str, ...]] = {
         r"The big LED is not found in 20\.6% of the track frames",
         r"circular mean of \+111 degrees",
         r"rest, CA1: 46 of 53 nearest their own id, 6\.9 expected by chance; joined",
-        r"rest, MEC: 2 of 2 .* weak evidence",
+        r"rest, MEC: 2 of 2 .* weak evidence .* probability 0\.5\)",
         r"tetrodes \[1, 3, 4, 5, 7, 8\]",
         r"68 runs from end to end \(34 outbound, 34 inbound",
         r"session 2 of 2 \(inferred: 56 CA1 units",
@@ -1109,9 +1110,9 @@ class _Identity(NamedTuple):
     same : int
         Clusters whose mean waveform is nearest that of their own id on the
         track.
-    chances : tuple of float
-        For each cluster compared, one over its tetrode's clusters on the
-        track: how likely an unrelated id is to be nearest its own.
+    tetrodes : tuple of (int, int)
+        For each tetrode with clusters compared: how many were, and how many
+        clusters it has on the track.
     alone : int
         Clusters sharing an id with the only track cluster of their tetrode,
         which has no other to be nearer to.
@@ -1124,10 +1125,15 @@ class _Identity(NamedTuple):
     trial: int
     region: str
     same: int
-    chances: tuple[float, ...]
+    tetrodes: tuple[tuple[int, int], ...]
     alone: int
     nearer_another: tuple[tuple[int, int], ...]
     clusters: int
+
+    @property
+    def chances(self) -> tuple[float, ...]:
+        """For each cluster compared, one over its tetrode's track clusters."""
+        return tuple(1.0 / track for n, track in self.tetrodes for _ in range(n))
 
     @property
     def joined(self) -> bool:
@@ -1169,11 +1175,26 @@ def joins_the_track(same: int, chances: Sequence[float]) -> bool:
     return bool((same - expected) / (len(chances) - expected) >= MIN_AGREEMENT)
 
 
-def _chance_of_as_many(same: int, chances: Sequence[float]) -> float:
-    """The probability of ``same`` or more own-id matches if the ids were unrelated."""
+def _chance_of_as_many(same: int, tetrodes: Sequence[tuple[int, int]]) -> float:
+    """The probability of ``same`` or more own ids if each tetrode was renumbered.
+
+    A cluster has one id, so the clusters of a tetrode are not independent:
+    each tetrode's are given distinct ids at random, every choice alike. Of
+    ``n`` clusters among ``track`` ids, ``k`` keep their own in
+    ``comb(n, k) sum_j (-1)^j comb(n - k, j) (track - k - j)! / track!`` of the
+    choices. ``tetrodes`` holds each one's ``(n, track)``.
+    """
     counts = np.ones(1)
-    for chance in chances:
-        counts = np.convolve(counts, [1.0 - chance, chance])
+    for n, track in tetrodes:
+        kept = [
+            math.comb(n, k)
+            * sum(
+                (-1) ** j * math.comb(n - k, j) / math.perm(track, k + j)
+                for j in range(n - k + 1)
+            )
+            for k in range(n + 1)
+        ]
+        counts = np.convolve(counts, kept)
     return float(np.sum(counts[same:]))
 
 
@@ -1194,7 +1215,7 @@ def _identities(
             continue
         for region in ("CA1", "MEC"):
             same = alone = n_clusters = 0
-            chances: list[float] = []
+            tetrodes = []
             nearer = []
             for tetrode, day in spikes.items():
                 if _region(rat, tetrode) != region:
@@ -1202,18 +1223,18 @@ def _identities(
                 on_track = sorted(c for t, c in day.means if t == track)
                 here = sorted(c for t, c in day.means if t == index)
                 n_clusters += len(here)
-                for cluster in here:
-                    if cluster not in on_track:
-                        continue
-                    if len(on_track) == 1:
-                        alone += 1
-                        continue
+                shared = [c for c in here if c in on_track]
+                if len(on_track) == 1:
+                    alone += len(shared)
+                    continue
+                if shared:
+                    tetrodes.append((len(shared), len(on_track)))
+                for cluster in shared:
                     wave = day.means[index, cluster]
                     apart = [
                         np.sqrt(np.mean((day.means[track, c] - wave) ** 2))
                         for c in on_track
                     ]
-                    chances.append(1.0 / len(on_track))
                     if on_track[int(np.argmin(apart))] == cluster:
                         same += 1
                     else:
@@ -1221,7 +1242,7 @@ def _identities(
             if n_clusters:
                 found.append(
                     _Identity(
-                        index, region, same, tuple(chances), alone, tuple(nearer),
+                        index, region, same, tuple(tetrodes), alone, tuple(nearer),
                         n_clusters,
                     )
                 )  # fmt: skip
@@ -1554,11 +1575,11 @@ def _identity_text(one: _Identity, trials: list[_Trial]) -> str:
         f"{one.same} of {n} nearest their own id, {sum(one.chances):.1f} expected by "
         f"chance; {'joined' if one.joined else 'not joined'}"
     )
-    chance = _chance_of_as_many(one.same, one.chances)
+    chance = _chance_of_as_many(one.same, one.tetrodes)
     if one.joined and chance > 0.05:
         text += (
-            f" on weak evidence (unrelated ids would match as often with "
-            f"probability {chance:.2g})"
+            f" on weak evidence (renumbered at random, as many would keep their "
+            f"id with probability {chance:.2g})"
         )
     if one.joined and one.nearer_another:
         names = ", ".join(f"T{t}_c{c}" for t, c in one.nearer_another)

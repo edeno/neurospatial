@@ -117,8 +117,9 @@ What this means for an analysis:
 - The match is a rule over a whole region, not a proof for each cell. The watch-outs
   name the joined clusters whose waveform is nearer another id (7 of the default
   session's 53 CA1 clusters compared), which you may want to leave out. On the
-  two R2336 days only two MEC clusters could be compared: both match, but
-  unrelated ids would do so one time in four. Units kept apart may still be the
+  two R2336 days only two MEC clusters could be compared, both on tetrode 2, which
+  has two on the track: both match, but a renumbering of two clusters either swaps
+  them or not, so chance would do so one time in two. Units kept apart may still be the
   same cell; the loader does not match them by waveform, since more than one
   cluster of a trial can be nearest the same one on the track.
 

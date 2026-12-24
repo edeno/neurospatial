@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import shutil
 from pathlib import Path
 
@@ -296,12 +297,29 @@ def test_ids_join_by_their_agreement_beyond_chance(same, chances, joined):
     assert olafsdottir_2016.joins_the_track(same, chances) is joined
 
 
-def test_a_join_unrelated_ids_would_often_give_is_called_weak(day):
-    """Two of two on one tetrode of two clusters: 1 time in 4 by chance."""
+def test_a_join_a_renumbering_would_often_give_is_called_weak(day):
+    """Two of two on one tetrode of two clusters: a renumbering is a swap or none."""
     (text,) = [t for t in day[0].watch_outs if t.startswith("Each trial was cut")]
     assert "rest, CA1: 2 of 2 nearest their own id, 1.0 expected by chance" in text
-    assert "joined on weak evidence (unrelated ids would match as often with " in text
-    assert "probability 0.25)" in text
+    assert "joined on weak evidence (renumbered at random" in text
+    assert "probability 0.5)" in text
+
+
+@pytest.mark.parametrize(
+    "tetrodes", [((2, 2),), ((3, 5),), ((4, 4), (1, 3)), ((2, 4), (3, 3), (2, 2))]
+)
+def test_the_chance_of_a_join_counts_the_renumberings_of_each_tetrode(tetrodes):
+    """Against every way of giving each tetrode's clusters distinct track ids."""
+    kept = [
+        sum(sum(i == given for i, given in enumerate(ids)) for ids in renumbering)
+        for renumbering in itertools.product(
+            *(itertools.permutations(range(track), n) for n, track in tetrodes)
+        )
+    ]
+    for same in range(sum(n for n, _ in tetrodes) + 1):
+        assert olafsdottir_2016._chance_of_as_many(same, tetrodes) == pytest.approx(
+            np.mean(np.array(kept) >= same), abs=1e-12
+        )
 
 
 def test_a_zero_filled_rest_file_keeps_its_spikes_before_and_warns(day, tmp_path):
