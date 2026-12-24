@@ -336,6 +336,65 @@ def test_loads_a_dandi_circular_session(tmp_path, session_entry):
     )
 
 
+def test_time_off_the_circle_does_not_widen_the_track(tmp_path, session_entry):
+    """The rat 70 cm from the ring for 150 s, then on it, then 45 s off it again.
+
+    The track is as wide as without those stretches, and none of their samples
+    gets a bin.
+    """
+    from neurospatial.datasets import grosmark_2016
+
+    on, linear, _ = _circle_session()
+    rng = np.random.default_rng(4)
+    spot = CENTRE + np.array([-120.0, 0.0])  # 70 cm outside the 50 cm ring
+    before = spot + rng.normal(0.0, 3.0, (int(150 / DT), 2))
+    after = spot + rng.normal(0.0, 3.0, (int(45 / DT), 2))
+    entry = session_entry("grosmark_2016", "sub-Gatsby_ses-Gatsby-08282013")
+
+    def loaded(name, positions, linearized):
+        path = tmp_path / name
+        _write_dandi(
+            path,
+            track="CircularMaze",
+            positions_cm=positions,
+            linearized_cm=linearized,
+        )
+        return run_checks(
+            grosmark_2016.load_session(entry, path), stated=entry.info.stated
+        )
+
+    alone = loaded("alone.nwb", on, linear)
+    rec = loaded(
+        "off.nwb",
+        np.vstack([before, on, after]),
+        np.r_[np.full(len(before), np.nan), linear, np.full(len(after), np.nan)],
+    )
+    bins = np.asarray(rec.env.bin_at(rec.positions))
+    placed = bins[len(before) : len(before) + len(on)]
+    np.testing.assert_array_equal(placed, alone.env.bin_at(alone.positions))
+    assert np.all(bins[: len(before)] == -1)
+    assert np.all(bins[len(before) + len(on) :] == -1)
+    text = " ".join(rec.watch_outs)
+    assert "For the first 150 s of tracking the rat is not on the track" in text
+    assert "(the head a median 70 cm from it)" in text
+    assert "is not on the track" not in " ".join(alone.watch_outs)
+    width = next(c for c in rec.conversions if "track_width" in c.text)
+    assert "195 s in 2 periods of 10 s or more" in width.evidence
+    assert rec.track_width_quantile == pytest.approx(np.mean(bins >= 0), abs=1e-3)
+
+
+def test_an_untracked_start_is_not_time_off_the_track():
+    from neurospatial.datasets import grosmark_2016
+
+    positions = np.full((1000, 2), np.nan)
+    positions[600:] = 0.0  # the first tracked sample is on the track, after 60 s
+    times = np.arange(1000) * 0.1
+    assert (
+        grosmark_2016._before_track(times, positions, np.zeros(400), tolerance=10.0)
+        == ()
+    )
+
+
 def test_a_maze_the_paper_does_not_describe_is_refused(tmp_path, session_entry):
     from neurospatial.datasets import grosmark_2016
 
@@ -476,6 +535,21 @@ def test_osf_matches_dandi():
     ]
     for phrase in quoted:
         assert phrase in text, phrase
+
+
+@pytest.mark.realdata
+@pytest.mark.filterwarnings(
+    "ignore:The 'manufacturer' field is deprecated:DeprecationWarning"
+)
+def test_a_real_start_off_the_circle_falls_in_no_bin():
+    """Gatsby 08282013: 152 s some 70 cm from the ring before the first lap."""
+    rec = load("grosmark_2016", "sub-Gatsby_ses-Gatsby-08282013")
+    start = rec.times < rec.times[0] + 150.0
+    assert np.all(np.asarray(rec.env.bin_at(rec.positions[start])) == -1)
+    assert any(
+        re.search(r"For the first 15\d s of tracking the rat is not on the track", text)
+        for text in rec.watch_outs
+    )
 
 
 @pytest.mark.realdata

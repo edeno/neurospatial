@@ -97,11 +97,14 @@ def placement_tolerance(
     floor: float,
     measured: str,
     reason: str,
+    away: NDArray[np.bool_] | None = None,
 ) -> tuple[float, float | None, str]:
     """A track's ``track_width`` from its tracked samples' distance to it, and why.
 
     Twice ``quantile`` of ``distance``, and at least ``floor``, so that about
-    ``1 - quantile`` of the samples fall in no bin by construction.
+    ``1 - quantile`` of the samples fall in no bin by construction. Samples
+    marked ``away`` are left out of the quantile, so time the animal spends
+    off the track does not widen it.
 
     Parameters
     ----------
@@ -116,27 +119,39 @@ def placement_tolerance(
         ``"the tracked point's distance from the track"``.
     reason : str
         Why that quantile, one or more sentences.
+    away : ndarray of bool, shape (n_tracked,), or None, default None
+        Whether each sample was taken with the animal off the track. None
+        takes every sample as on it.
 
     Returns
     -------
     width : float
         ``track_width``, cm.
     width_quantile : float or None
-        ``quantile`` when it set the width; None when ``floor`` did.
+        The share of all the samples within half the width, when they set it:
+        ``quantile``, or with ``away`` samples their share within it. None
+        when ``floor`` set the width.
     evidence : str
         The inferred ``Conversion``'s evidence.
     """
-    reach = float(np.quantile(distance, quantile))
+    left_out = 0.0 if away is None else float(np.mean(away))
+    reach = float(np.quantile(distance if away is None else distance[~away], quantile))
     width = max(2 * reach, floor)
+    without = (
+        f" (over the animal's time on the track, {1 - left_out:.1%} of the samples)"
+        if left_out
+        else ""
+    )
     evidence = (
         f"{measured}: median {np.median(distance):.2f} cm, "
-        f"{quantile:.0%} quantile {reach:.3g} cm; "
+        f"{quantile:.0%} quantile {reach:.3g} cm{without}; "
         f"{np.mean(distance > width / 2):.1%} of tracked samples lie beyond the "
         f"tolerance, by construction, and fall in no bin. {reason} track_width "
         "decides only which samples are placed, not the bins, their lengths or "
         "connectivity"
     )
-    return width, quantile if width == 2 * reach else None, evidence
+    within = float(np.mean(distance <= width / 2)) if left_out else quantile
+    return width, within if width == 2 * reach else None, evidence
 
 
 #: How far a fitted node may be pulled by one sample, cm; samples per fit; points
