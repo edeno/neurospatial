@@ -220,6 +220,9 @@ def _sync_layers_from_state(
     """
     # State is authoritative during redraws, including widget edits and undo.
     edges_layer.metadata.pop("_track_preview_index", None)
+    if len(nodes_layer.data) != len(state.nodes):
+        # Nodes were renumbered, so a selected number may now be another node.
+        nodes_layer.selected_data = set()
     with nodes_layer.events.data.blocker(), edges_layer.events.data.blocker():
         # Convert state nodes (x, y) to napari (row, col) = (y, x)
         if state.nodes:
@@ -769,6 +772,9 @@ class TrackGraphWidget:
 
         self._node_combo = QComboBox()
         self._node_combo.currentIndexChanged.connect(self._on_node_selected)
+        nodes_layer.selected_data.events.items_changed.connect(
+            self._show_node_selected_on_image
+        )
         node_layout.addWidget(self._node_combo)
 
         # Node label input
@@ -1037,6 +1043,15 @@ class TrackGraphWidget:
             # napari highlights the selection in every mode, so keep the mode.
             self._nodes_layer.selected_data = {idx}
 
+    def _show_node_selected_on_image(self, _event: Any = None) -> None:
+        """Name a node selected on the image in the dropdown the buttons use."""
+        combo = self._node_combo
+        selected = {i for i in self._nodes_layer.selected_data if i < combo.count()}
+        if selected and combo.currentIndex() not in selected:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(min(selected))
+            combo.blockSignals(False)
+
     def _on_edge_selected(self, idx: int) -> None:
         """Handle edge selection in dropdown - highlight in viewer."""
         if idx >= 0 and idx < len(self._state.edges):
@@ -1241,6 +1256,7 @@ class TrackGraphWidget:
 
         # Sync napari layers
         _sync_layers_from_state(self._state, self._nodes_layer, self._edges_layer)
+        self._show_node_selected_on_image()
 
     def _update_status(self) -> None:
         """Update status label with current mode."""

@@ -122,3 +122,78 @@ def test_choosing_a_node_keeps_the_mode(monkeypatch):
     run_track_editor(
         monkeypatch, use, initial_nodes=THREE_NODES, initial_edges=[(0, 1), (1, 2)]
     )
+
+
+FOUR_NODES = np.array([[100, 100], [200, 100], [300, 100], [400, 100]], float)
+FOUR_NODE_LINE = {
+    "initial_nodes": FOUR_NODES,
+    "initial_edges": [(0, 1), (1, 2), (2, 3)],
+}
+
+
+@pytest.mark.parametrize("node", [0, 2, 3])
+def test_panel_buttons_act_on_the_node_selected_on_the_image(monkeypatch, node):
+    """Set as Start, Apply Label and Delete Node all use the image selection."""
+
+    def use(editor):
+        widget, state = editor.widget, editor.state
+        editor.press("3")
+        editor.click(*FOUR_NODES[node])
+        assert widget._node_combo.currentIndex() == node
+        widget._set_start_btn.click()
+        assert state.start_node == node
+        widget._label_input.setText("goal")
+        widget._apply_label_btn.click()
+        assert [i for i, label in enumerate(state.node_labels) if label] == [node]
+        # Redrawing the panel after each edit keeps panel and image in step.
+        assert editor.nodes.selected_data == {node}
+        assert widget._node_combo.currentIndex() == node
+        assert state.mode == "delete"
+
+        widget._delete_node_btn.click()
+        assert state.nodes == [
+            tuple(xy) for i, xy in enumerate(FOUR_NODES) if i != node
+        ]
+        # The node numbers changed: the old number must not pick another node.
+        assert editor.nodes.selected_data == set()
+        editor.press("Control-Z")
+        assert len(state.nodes) == 4
+        assert state.start_node == node
+        assert editor.nodes.selected_data == set()
+
+    run_track_editor(monkeypatch, use, **FOUR_NODE_LINE)
+
+
+def test_panel_shows_one_of_several_selected_nodes(monkeypatch):
+    """With several nodes selected, the panel never names an unselected one."""
+
+    def use(editor):
+        combo = editor.widget._node_combo
+        editor.select_on_image(1, 3)
+        assert combo.currentIndex() == 1
+        editor.select_on_image(1, 2, 3)
+        assert combo.currentIndex() == 1
+        editor.select_on_image(2, 3)
+        assert combo.currentIndex() == 2
+        editor.select_on_image()
+        assert combo.currentIndex() == 2
+        editor.choose_node(0)
+        assert editor.nodes.selected_data == {0}
+        editor.state.set_start_node(0)
+
+    run_track_editor(monkeypatch, use, **FOUR_NODE_LINE)
+
+
+def test_panel_follows_a_node_just_placed(monkeypatch):
+    """napari selects a node as it is placed, so the panel names that node."""
+
+    def use(editor):
+        editor.click(500, 100)
+        assert editor.nodes.selected_data == {4}
+        assert editor.widget._node_combo.currentText().startswith("Node 4")
+        editor.nodes.remove_selected()
+        assert len(editor.state.nodes) == 4
+        assert editor.widget._node_combo.currentIndex() == 3
+        editor.state.set_start_node(0)
+
+    run_track_editor(monkeypatch, use, **FOUR_NODE_LINE)
