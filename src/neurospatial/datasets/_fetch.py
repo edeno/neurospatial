@@ -25,11 +25,11 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import secrets
 import shutil
 import struct
 import sys
 import tarfile
-import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -199,12 +199,16 @@ def _download_to_temp(
 ) -> tuple[Path, str]:
     """Write a download to a temporary file beside ``dest``, hashing it as it goes.
 
+    Unlike ``tempfile``'s files, which only their owner can read, it gets the
+    permissions the user's umask gives any new file; the installed file keeps
+    them, so others can read a cache on a shared disk.
+
     Returns the temporary file and its hex SHA-256; on any error the
     temporary file is removed.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
-        tmp_path = Path(tmp.name)
+    tmp_path = dest.parent / f".download-{secrets.token_hex(8)}"
+    with tmp_path.open("xb") as tmp:
         hashing = _HashingWriter(tmp)
         try:
             write(hashing)

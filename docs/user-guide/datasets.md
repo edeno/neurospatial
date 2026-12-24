@@ -369,6 +369,9 @@ keep the data on a disk with room:
 export NEUROSPATIAL_DATA_DIR=/data/neurospatial
 ```
 
+On a shared disk, downloaded files get the permissions your umask gives any new
+file, so a lab can share one cache.
+
 A file is downloaded once. Before it starts, `load` issues a `DownloadWarning`
 (shown by default, pointing at your `load` call) with the download's size, URL
 and cache directory, and the summary's `Source` line gives the file's size and
