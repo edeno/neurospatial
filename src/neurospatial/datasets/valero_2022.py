@@ -77,10 +77,10 @@ graph ``rec.env``: a posterior over the track's bins lies along the track
 and cannot be drawn over the video's 2-D frames (draw it with
 ``rec.animation()`` instead, without the video):
 
->>> from neurospatial.animation import Animation, AnimationField
+>>> from neurospatial.animation import Animation
 >>> mine = Animation(  # doctest: +SKIP
 ...     scene.env,
-...     {"posterior": AnimationField(result.posterior, result.times)},
+...     Animation.from_decoding(result).fields,
 ...     frame_times=scene.frame_times,
 ...     overlays=scene.overlays,
 ...     track=scene.track,
