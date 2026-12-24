@@ -469,7 +469,11 @@ In 2-D, missing bins are light gray, as in the other views; cells outside the
 environment show the black background. A grid field keeps its missing bins in a
 second layer, named `<field> (missing)`, which follows the field's visibility
 and opacity. While a video is drawn below the field, missing bins are clear and
-show the video. In 3-D, missing bins are not drawn.
+show the video; fastplotlib keeps them gray over a video. In 3-D, missing bins
+are not drawn.
+
+The value under the cursor is exact in 2-D. In a rotated 3-D view it is exact
+from napari 0.9.2; older versions can report the value of a different point.
 
 Two docks sit below the canvas:
 
