@@ -162,20 +162,24 @@ def _renderer() -> Any:
     return _worker["renderer"]
 
 
-def _render_chunk(times: tuple[float, ...]) -> list[NDArray[np.uint8]]:
+# An output time, and the recording time its frame stands for.
+_Step = tuple[float, tuple[float, float]]
+
+
+def _render_chunk(steps: tuple[_Step, ...]) -> list[NDArray[np.uint8]]:
     renderer = _renderer()
-    return [renderer.render(time) for time in times]
+    return [renderer.render(time, window) for time, window in steps]
 
 
 def render_in_workers(
     scene: Any,
-    times: NDArray[np.float64],
+    steps: list[_Step],
     *,
     dpi: int,
     figsize: tuple[float, float] | None,
     n_workers: int,
 ) -> Iterator[NDArray[np.uint8]]:
-    """Frames at ``times``, rendered by worker processes, in order.
+    """Frames at ``steps``, rendered by worker processes, in order.
 
     Pickling is checked before any worker starts. Contiguous chunks keep
     each worker's renderer moving forward in time.
@@ -190,15 +194,14 @@ def render_in_workers(
         if key != "backend"
     }
     chunks = [
-        tuple(float(time) for time in times[start : start + _CHUNK])
-        for start in range(0, len(times), _CHUNK)
+        tuple(steps[start : start + _CHUNK]) for start in range(0, len(steps), _CHUNK)
     ]
     n_workers = min(n_workers, len(chunks))
     return _ordered_frames(chunks, (pickled, rc_params, dpi, figsize), n_workers)
 
 
 def _ordered_frames(
-    chunks: list[tuple[float, ...]], initargs: tuple[Any, ...], n_workers: int
+    chunks: list[tuple[_Step, ...]], initargs: tuple[Any, ...], n_workers: int
 ) -> Iterator[NDArray[np.uint8]]:
     remaining = iter(chunks)
     pending: deque[Future[list[NDArray[np.uint8]]]] = deque()
@@ -212,7 +215,7 @@ def _ordered_frames(
                     break
             while pending:
                 frames = pending.popleft().result()
-                following: tuple[float, ...] | None = next(remaining, None)
+                following: tuple[_Step, ...] | None = next(remaining, None)
                 if following is not None:
                     pending.append(pool.submit(_render_chunk, following))
                 yield from frames

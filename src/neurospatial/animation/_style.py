@@ -22,43 +22,6 @@ def _marker_area(size: float, *, dpi: float) -> float:
     return (size * 72.0 / dpi) ** 2
 
 
-def _event_visibility(
-    frame_indices: NDArray[np.int_], frame_idx: int, decay: int | None
-) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
-    """Which events show on a frame, and their opacity.
-
-    Parameters
-    ----------
-    frame_indices : ndarray of int, shape (n_events,)
-        The frame each event appears on.
-    frame_idx : int
-        The frame drawn.
-    decay : int or None
-        None shows every event so far; 0 only the events on this frame; a
-        positive count the events of the last ``decay`` frames, fading with
-        age (newest 1.0; the + 1 keeps the oldest visible).
-
-    Returns
-    -------
-    shown : ndarray of bool, shape (n_events,)
-    alphas : ndarray of float64, shape (n_events,)
-        Opacity of each event; meaningful where ``shown``.
-    """
-    if decay is None:
-        shown = frame_indices <= frame_idx
-    elif decay == 0:
-        shown = frame_indices == frame_idx
-    else:
-        shown = (frame_indices >= max(0, frame_idx - decay)) & (
-            frame_indices <= frame_idx
-        )
-    if decay:
-        alphas = 1.0 - (frame_idx - frame_indices) / (decay + 1)
-    else:
-        alphas = np.ones(len(frame_indices))
-    return shown, alphas
-
-
 def _heading_displacement(
     heading: NDArray[np.float64] | float, length: float, *, n_dims: int
 ) -> NDArray[np.float64] | None:

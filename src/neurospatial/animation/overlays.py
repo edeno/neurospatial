@@ -956,11 +956,15 @@ class EventOverlay(_Overlay):
     size : float, optional
         Marker diameter in logical screen pixels. Default is 8.0.
     decay_frames : int | None, optional
-        How long an event's marker stays, in scene frames.
+        How long an event's marker stays, in scene frames. An event belongs
+        to the first scene frame at or after it.
 
         - None: every event stays once it has occurred (cumulative)
         - 0: an event shows only on its own frame
         - N > 0: an event stays for N more frames and fades
+
+        Files and playback whose steps pass over scene frames also show the
+        events since the step before, so every event is drawn at least once.
 
         Default is None.
     markers : str | dict[str, str] | None, optional

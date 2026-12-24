@@ -749,6 +749,13 @@ Set `max_gap=None` deliberately for sparsely sampled continuous observations.
 Trajectory-based `EventOverlay` locations use the same rules. An event inside
 a tracking gap keeps its time but has an unknown position, so no spatial marker
 is drawn for it. Explicit fixed event locations are unaffected.
+Every event with a location is drawn on at least one frame. By default it stays
+once it has occurred; with `decay_frames=0` it shows on the first scene frame at
+or after it, and with `decay_frames=N` it fades over `N` more. When a file or
+playback steps over several scene frames at once, as a 500 Hz clock at 30 frames
+per second does, each frame also shows the events since the one before, and the
+last frame of a file those up to the end of its time range. A frame shown by
+itself, from a seek or `render_frame`, shows its own events only.
 `PositionOverlay(units=..., frame=...)` and `BodypartOverlay(units=..., frame=...)`
 validate supplied coordinate metadata against the environment and ask for an
 explicit transform when it differs. NWB position and pose adapters retain

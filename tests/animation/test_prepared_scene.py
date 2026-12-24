@@ -495,14 +495,19 @@ def test_heading_arrows_start_at_the_one_position_else_the_arena_center(env):
 
 
 @pytest.mark.parametrize("decay", [None, 0, 1, 3])
-def test_shown_events_follow_the_frame_rule_for_unordered_records(env, decay):
-    """The shown slice equals the per-event rule, for records in any order."""
+def test_shown_events_match_each_event_checked_alone(env, decay):
+    """The shown slice equals the rule applied to each event, in any order.
+
+    An event belongs to the first scene frame at or after it. It shows from
+    its own time until ``decay`` frames after that one, fading by one part in
+    ``decay + 1`` each frame.
+    """
     from neurospatial.animation import EventOverlay
-    from neurospatial.animation._style import _event_visibility
 
     rng = np.random.default_rng(4)
     frame_times = np.sort(rng.uniform(0, 2, 30))
     event_times = rng.uniform(frame_times[0], frame_times[-1], 60)
+    event_times[:3] = frame_times[[0, 7, -1]]  # exactly on a frame
     positions = rng.uniform(0, 2, (60, 2))
     positions[::5] = np.nan  # events without a tracked location
     overlay = EventOverlay.from_fixed_positions(event_times, positions)
@@ -512,24 +517,35 @@ def test_shown_events_follow_the_frame_rule_for_unordered_records(env, decay):
     )
     prepared = PreparedScene(scene)
     events = scene._overlay_data.events[0]
-    (name,) = events.event_positions
-    times, located = events.event_times[name], events.event_positions[name]
-    frames = np.maximum(np.searchsorted(frame_times, times, "right") - 1, 0)
+
+    def alone(event, time):
+        """Opacity of one event, or None when it is not shown."""
+        if event > time:
+            return None
+        own = next(k for k, start in enumerate(frame_times) if start >= event)
+        now = max(k for k, start in enumerate(frame_times) if start <= time)
+        if decay is None:
+            return events.opacity
+        age = max(now - own, 0)
+        return None if age > decay else (1 - age / (decay + 1)) * events.opacity
+
     keys = set()
     for time in np.linspace(frame_times[0], frame_times[-1], 97):
-        frame = int(np.searchsorted(frame_times, time, "right")) - 1
-        visible, alphas = _event_visibility(frames, frame, decay)
-        visible &= (times <= time) & np.isfinite(located).all(axis=1)
-        order = np.argsort(times[visible], kind="stable")
-        shown = prepared.events(events, time)[name]
-        np.testing.assert_array_equal(shown.positions, located[visible][order])
+        expected = [
+            (event, *position, alone(event, time))
+            for event, position in sorted(
+                zip(event_times.tolist(), positions.tolist(), strict=True)
+            )
+            if np.isfinite(position).all() and alone(event, time) is not None
+        ]
+        (shown,) = prepared.events(events, time).values()
+        np.testing.assert_array_equal(
+            shown.positions, np.reshape([row[1:3] for row in expected], (-1, 2))
+        )
+        np.testing.assert_allclose(shown.opacity, [row[3] for row in expected])
         # A view drawing every located event once selects the same ones.
-        np.testing.assert_array_equal(
-            prepared.event_positions(events)[name][shown.rows], shown.positions
-        )
-        np.testing.assert_array_equal(
-            shown.opacity, (alphas[visible] * events.opacity)[order]
-        )
+        (located,) = prepared.event_positions(events).values()
+        np.testing.assert_array_equal(located[shown.rows], shown.positions)
         keys.add(shown.key)
     assert len(keys) > 1
     scene.close()

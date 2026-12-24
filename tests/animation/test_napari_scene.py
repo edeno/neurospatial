@@ -64,7 +64,7 @@ def model_handle(scene):
         blockSignals=lambda _: None, setValue=lambda _: None
     )
     handle.timer = SimpleNamespace(isActive=lambda: False)
-    handle._generation, handle._pending = 0, None
+    handle._generation, handle._shown_generation, handle._pending = 0, -1, None
     handle._build_fields()
     handle._build_overlays()
     return handle
@@ -402,7 +402,7 @@ def test_native_video_uses_custom_mapping_and_hides_missing_rows(mapping):
         blockSignals=lambda _: None, setValue=lambda _: None
     )
     handle.timer = SimpleNamespace(isActive=lambda: False)
-    handle._generation, handle._pending = 0, None
+    handle._generation, handle._shown_generation, handle._pending = 0, -1, None
     handle._build_fields()
     handle._build_overlays()
     video = next(layer for layer in handle.viewer.layers if layer.name == "Video 1")
@@ -493,12 +493,12 @@ def test_async_scrubs_coalesce_and_playback_does_not_starve(monkeypatch):
     main_thread = get_ident()
     original = handle._prepare
 
-    def slow_prepare(time):
+    def slow_prepare(time, event_window):
         calls.append((time, get_ident()))
         if len(calls) == 1:
             entered.set()
             assert release.wait(5)
-        return original(time)
+        return original(time, event_window)
 
     original_apply = handle._apply
 

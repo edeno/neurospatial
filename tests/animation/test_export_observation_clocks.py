@@ -68,7 +68,7 @@ def test_export_retains_isolated_overlay_observations_and_excludes_stop(
         item = scene._overlay_data.positions[0]
         captures = []
 
-        def capture(time):
+        def capture(time, event_window):
             captures.append((time, prepared.sample(item, item.data, time)))
             return np.zeros((2, 2, 3), dtype=np.uint8)
 
@@ -78,7 +78,7 @@ def test_export_retains_isolated_overlay_observations_and_excludes_stop(
         ).all()
         if render == "scene":
             monkeypatch.setattr(
-                SceneRenderer, "render", lambda self, time: capture(time)
+                SceneRenderer, "render", lambda self, *step: capture(*step)
             )
             scene.export(
                 tmp_path / "scene.gif", time_range=(100.1, 100.3), fps=10, dpi=25

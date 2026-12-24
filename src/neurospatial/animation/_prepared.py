@@ -34,8 +34,17 @@ if TYPE_CHECKING:
     from neurospatial.animation.scene import Animation, AnimationField
 
 
+# Float64 steps by which repeated addition can miss a recording time.
+_TIME_ROUNDOFF = 4
+
+EventWindow = tuple[float, float]
+
+
 class _EventRecords(NamedTuple):
-    """One event type's located events in time order, with their frames."""
+    """One event type's located events in time order, with their frames.
+
+    ``frames`` holds the first scene frame at or after each event.
+    """
 
     times: NDArray[np.float64]
     frames: NDArray[np.int_]
@@ -344,10 +353,7 @@ class PreparedScene:
                 order = located[np.argsort(times[located], kind="stable")]
                 self._event_records[id(events), name] = _EventRecords(
                     times[order],
-                    np.maximum(
-                        np.searchsorted(scene.frame_times, times[order], "right") - 1,
-                        0,
-                    ),
+                    events.event_frame_indices[name][order],
                     positions[order],
                 )
         data = scene._overlay_data
@@ -383,6 +389,11 @@ class PreparedScene:
         # Seconds every time panel shows; a view may change it, as
         # fastplotlib's [ and ] keys do.
         self.window_seconds = scene.window_seconds
+        # The recording time the next frame stands for, (after, until], when
+        # it follows another one: events in it are shown even if a step this
+        # long passes over the scene frames that would hold them. None for a
+        # frame on its own.
+        self.event_window: EventWindow | None = None
         self.track_env = scene.env if scene.track is None else scene.track
         self.track_extents = _track_extents(self.track_env)
         # The track's mesh rows: their edges, and each bin's row.
@@ -608,35 +619,40 @@ class PreparedScene:
     def events(self, events: Any, time: float) -> dict[str, VisibleEvents]:
         """Each event type's events shown at ``time``, with their opacity.
 
-        An event shows from its own time on the frame that holds it; with
-        ``decay_frames`` it fades over that many scene frames. Persistence
-        counts frames of the complete scene clock, so a selected export does
-        not reset an earlier event's age. Events without a location are
+        An event shows from its own time, and belongs to the first scene
+        frame at or after it, so stepping through the scene's frames shows
+        every event. It stays until the next frame; with ``decay_frames`` it
+        fades over that many more scene frames, and with None it stays for
+        good. Persistence counts frames of the complete scene clock, so a
+        selected export does not reset an earlier event's age.
+
+        Exports and playback whose steps pass over scene frames set
+        ``event_window``, and the events in it are shown too, at their
+        faintest if they have already faded. Events without a location are
         never shown.
         """
-        from neurospatial.animation._style import _event_visibility
-
+        after, until = self.event_window or (time, time)
+        # A clock stepped to a frame's time can land just before it.
+        until = max(until, time + _TIME_ROUNDOFF * float(np.spacing(abs(time))))
         frame = int(np.searchsorted(self.scene.frame_times, time, side="right")) - 1
         decay = events.decay_frames
         shown = {}
         for name in events.event_positions:
             records = self._event_records[id(events), name]
-            stop = int(np.searchsorted(records.times, time, side="right"))
-            start = (
-                0
-                if decay is None
-                else min(
-                    int(np.searchsorted(records.frames, frame - decay, side="left")),
-                    stop,
-                )
-            )
+            stop = int(np.searchsorted(records.times, until, side="right"))
+            start = 0
+            if decay is not None:
+                kept = np.searchsorted(records.frames, frame - decay, side="left")
+                new = np.searchsorted(records.times, after, side="right")
+                start = min(int(kept), int(new), stop)
             key: tuple[int, ...] = (start, stop)
+            opacity = np.full(stop - start, float(events.opacity))
             if decay:
-                # Fading events change opacity with every frame.
-                _, alphas = _event_visibility(records.frames[start:stop], frame, decay)
-                opacity, key = alphas * events.opacity, (start, stop, frame)
-            else:
-                opacity = np.full(stop - start, float(events.opacity))
+                # Fading events change opacity with every frame: 1 on their
+                # own frame, and the + 1 keeps the oldest visible.
+                age = np.clip(frame - records.frames[start:stop], 0, decay)
+                opacity *= 1 - age / (decay + 1)
+                key = (start, stop, frame)
             shown[name] = VisibleEvents(
                 records.positions[start:stop], opacity, key, slice(start, stop)
             )

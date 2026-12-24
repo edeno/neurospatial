@@ -15,6 +15,9 @@ from neurospatial.animation._backend_view import (
     CaptureSession as _CaptureSession,
 )
 from neurospatial.animation._backend_view import (
+    FrameCapture as _FrameCapture,
+)
+from neurospatial.animation._backend_view import (
     _BackendView,
     _CallbackBackendView,
     _NativeBackendView,
@@ -282,10 +285,12 @@ def _notebook_view(animation: Animation, **kwargs: Any) -> AnimationView:
     updating = False
     close_container = container.close
     capture_frames: list[NDArray[np.uint8]] | None = None
+    # The recording time the frame being shown stands for; None for a seek.
+    event_window: tuple[float, float] | None = None
 
     def seek(time: float) -> None:
         nonlocal updating
-        frame = animation.render_frame(time, dpi=dpi, figsize=figsize)
+        frame = animation._render(time, event_window, dpi=dpi, figsize=figsize)
         image.value = _png(frame)
         if capture_frames is not None:
             capture_frames[:] = [frame]
@@ -307,8 +312,14 @@ def _notebook_view(animation: Animation, **kwargs: Any) -> AnimationView:
             view.seek(change["new"])
 
     def played(change: dict[str, Any]) -> None:
+        nonlocal event_window
         if not updating:
-            view.seek(min(stop, start + int(change["new"]) * step))
+            time = min(stop, start + int(change["new"]) * step)
+            event_window = (min(view.time, time), time)
+            try:
+                view.seek(time)
+            finally:
+                event_window = None
 
     def close() -> None:
         play.playing = False
@@ -319,7 +330,7 @@ def _notebook_view(animation: Animation, **kwargs: Any) -> AnimationView:
         close_container()
 
     @contextmanager
-    def capture_session() -> Iterator[Callable[[float], NDArray[np.uint8]]]:
+    def capture_session() -> Iterator[_FrameCapture]:
         # Controls are outside the scientific image; the exported frames use
         # precisely the resolution and panels currently displayed.
         nonlocal capture_frames
@@ -327,8 +338,15 @@ def _notebook_view(animation: Animation, **kwargs: Any) -> AnimationView:
         play.playing = False
         previous_frames, capture_frames = capture_frames, []
 
-        def capture(time: float) -> NDArray[np.uint8]:
-            view.seek(time)
+        def capture(
+            time: float, window: tuple[float, float] | None = None
+        ) -> NDArray[np.uint8]:
+            nonlocal event_window
+            event_window = window
+            try:
+                view.seek(time)
+            finally:
+                event_window = None
             # Hand off the owned RGB frame used by the lossless display PNG;
             # retain no extra image between captures or outside this session.
             assert capture_frames is not None

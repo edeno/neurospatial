@@ -252,9 +252,12 @@ def test_events_start_at_actual_time_and_keep_cumulative_and_fading_modes(scene_
     )
     fading.render_frame(0.15, dpi=30)
     newest = fading._renderer.figure.axes[0].collections[-1].get_facecolor()[0, 3]
+    # The event belongs to the frame at 0.2 s, and is one frame old at the next.
     fading.render_frame(0.25, dpi=30)
+    same_frame = fading._renderer.figure.axes[0].collections[-1].get_facecolor()[0, 3]
+    fading.render_frame(times[3], dpi=30)
     older = fading._renderer.figure.axes[0].collections[-1].get_facecolor()[0, 3]
-    assert 0 < older < newest
+    assert 0 < older < same_frame == newest
     fading.close()
 
 

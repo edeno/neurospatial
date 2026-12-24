@@ -501,6 +501,17 @@ class Animation:
         self, time: float, *, dpi: int = 100, figsize: tuple[float, float] | None = None
     ) -> np.ndarray:
         """Render a complete scene as an RGB array, without a display."""
+        return self._render(time, dpi=dpi, figsize=figsize)
+
+    def _render(
+        self,
+        time: float,
+        event_window: tuple[float, float] | None = None,
+        *,
+        dpi: int,
+        figsize: tuple[float, float] | None,
+    ) -> np.ndarray:
+        """Render one frame, alone or as a step of a sequence (``event_window``)."""
         from neurospatial.animation._scene_rendering import SceneRenderer
 
         with self._source_lock:
@@ -510,7 +521,7 @@ class Animation:
                 if self._renderer is not None:
                     self._renderer.close()
                 self._renderer = SceneRenderer(self, dpi=dpi, figsize=figsize)
-            return cast("np.ndarray", self._renderer.render(float(time)))
+            return cast("np.ndarray", self._renderer.render(float(time), event_window))
 
     def export(
         self,

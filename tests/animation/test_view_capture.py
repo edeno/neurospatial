@@ -72,7 +72,7 @@ def _view(scene, *, fail=False):
         state = native.time, native.playing
         native.playing = False
 
-        def capture(time):
+        def capture(time, event_window):
             seek(time)
             native.captures.append(time)
             if fail:
@@ -251,7 +251,7 @@ def test_native_capture_rejects_window_resize_and_restores_state(
 
     calls = 0
 
-    def render(time):
+    def render(time, event_window):
         nonlocal calls
         calls += 1
         return np.zeros((20 + calls, 32, 3), dtype=np.uint8)
