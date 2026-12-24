@@ -72,6 +72,9 @@ What the loader converts:
   arrived on in ``params["corner_stop_direction"]``; ``["engaged"]`` and
   ``["disengaged"]`` are Ólafsdóttir, Carpenter & Barry 2017's sections of
   them, the first and last 5 s and the time between.
+- ``params["train_epochs"]`` and ``["test_epochs"]``: the runs alternating
+  within each direction, so both halves hold both directions. Consecutive runs
+  alternate in direction, so even and odd runs would split them by direction.
 - ``params["rest_times"]``, ``["rest_positions"]`` (and ``open_field_...``):
   that trial's frames and big-LED positions, cm in its own tracking window,
   which is not the track's frame.
@@ -114,6 +117,7 @@ from neurospatial.datasets._axona import (
 )
 from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._marks import UNSORTED, SpikeMarks
+from neurospatial.datasets._params import alternate_within
 from neurospatial.datasets._recording import (
     Conversion,
     Recording,
@@ -1578,6 +1582,7 @@ def load_session(
     segments = np.linalg.norm(np.diff(nodes, axis=0), axis=1)
     length = float(np.sum(segments))
     runs, direction = run_intervals(times, linear, length)
+    train = alternate_within(direction)
 
     tetrodes = sorted({t for trial in trials for t in trial.tetrodes})
     spikes = {t: _tetrode_spikes(trials, t) for t in tetrodes}
@@ -1606,8 +1611,8 @@ def load_session(
         "dt": DT,
         "replay_dt": REPLAY_DT,
         "analysis_epochs": runs,
-        "train_epochs": runs[::2],
-        "test_epochs": runs[1::2],
+        "train_epochs": runs[train],
+        "test_epochs": runs[~train],
         "track_nodes": nodes,
         "track_length": length,
         "track_width": width,

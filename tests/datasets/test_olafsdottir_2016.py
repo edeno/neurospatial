@@ -364,6 +364,22 @@ def test_runs_go_end_to_end_with_their_direction(day):
     assert len(rec.epochs["outbound"]) == len(rec.epochs["inbound"]) == 5
 
 
+def test_train_and_test_runs_each_hold_both_directions(day):
+    """CA1 cells fire by direction: a split by direction tests no held-out decoding."""
+    rec = day[0]
+    train, test = rec.params["train_epochs"], rec.params["test_epochs"]
+    # 10 runs of 6 s, alternately outbound and inbound.
+    outbound = {start for start, _ in rec.epochs["outbound"]}
+    n_outbound = [sum(start in outbound for start, _ in e) for e in (train, test)]
+    assert ([len(train), len(test)], n_outbound) == ([6, 4], [3, 2])
+    # Every run is in one of the two, and each is in time order.
+    np.testing.assert_array_equal(
+        np.unique(np.concatenate([train, test]), axis=0), rec.params["analysis_epochs"]
+    )
+    assert np.all(np.diff(train[:, 0]) > 0)
+    assert np.all(np.diff(test[:, 0]) > 0)
+
+
 def test_checks_pass_on_the_synthetic_day(day):
     rec, entry, *_ = day
     checked = run_checks(rec, stated=entry.info.stated)

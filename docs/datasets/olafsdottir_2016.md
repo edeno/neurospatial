@@ -159,7 +159,7 @@ Neo's `axonarawio.py` (BSD-3).
 | `immobile_speed` | 3 cm/s | the 2017 paper's replay events stay below it |
 | `lab_speed` | cm/s at each track frame | the Barry lab's `postprocess_pos_data` (PythonSpkAnalysis at d51c15a): in each LED, frames reached faster than 2 m/s dropped and the gaps filled linearly, a 0.4 s boxcar, the two LEDs weighted by how often each was found (an LED never found left out). Defined at every frame; the 2017 analysis below takes it for every speed rule. The little LED is found in 4% to 25% of track frames and its gaps are filled linearly, so its weight can pull the head position towards a straight line between distant frames |
 | `corner_stop_direction`, `corner_stop_corner` | per corner stop | the run it arrived on, and which corner (1 nearer the start) |
-| `train_epochs`, `test_epochs` | even and odd runs | held-out decoding |
+| `train_epochs`, `test_epochs` | the runs, alternating within each direction | held-out decoding. Both sets hold runs in both directions, so one decoder over both, or one for each direction, is tested on held-out runs of the kind it was fitted on. Consecutive runs alternate in direction, so even and odd runs would have split them by direction |
 
 ## Sessions and the paper's table
 
