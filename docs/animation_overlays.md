@@ -467,6 +467,11 @@ The calibration transform handles the coordinate conversion, including:
 2. **Scale**: Pixels → centimeters → environment metric units
 3. **Rotation/Translation**: If camera and arena are not perfectly aligned
 
+A calibration belongs to one frame size: the full frame of the video it was
+measured on, before any `crop` or `downsample`. An overlay whose video has
+another frame size, such as a downsampled copy of the calibrated recording, is
+refused. Calibrate on the copy, or overlay the original with `downsample=2`.
+
 `VideoCalibration` always stores a pixel-to-centimeter transform. Overlay
 preparation converts it to `env.units`, so the same calibration can be used
 with centimeter, meter or millimeter environments. An environment without

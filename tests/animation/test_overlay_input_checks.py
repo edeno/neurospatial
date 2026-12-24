@@ -11,8 +11,10 @@ from neurospatial.animation import (
     Animation,
     EventOverlay,
     HeadDirectionOverlay,
+    VideoOverlay,
 )
 from neurospatial.animation._prepared import PreparedScene
+from neurospatial.ops.transforms import VideoCalibration, calibrate_from_scale_bar
 
 FRAME_TIMES = np.arange(41) * 0.1  # 0 to 4 s
 
@@ -83,3 +85,28 @@ class TestHeadingsInDegrees:
         if as_vectors:
             headings = np.column_stack([np.cos(headings), np.sin(headings)])
         scene_with(arena, HeadDirectionOverlay(headings, times=FRAME_TIMES)).close()
+
+
+class TestVideoCalibrationFrameSize:
+    CALIBRATION = VideoCalibration(
+        calibrate_from_scale_bar((0, 0), (16, 0), 160.0, frame_size_px=(16, 12)),
+        frame_size_px=(16, 12),
+    )
+
+    @staticmethod
+    def camera(width, height):
+        return np.zeros((len(FRAME_TIMES), height, width, 3), dtype=np.uint8)
+
+    def test_a_copy_of_another_size_is_refused(self, arena):
+        overlay = VideoOverlay(self.camera(8, 6), calibration=self.CALIBRATION)
+        with pytest.raises(ValueError, match=r"16x12 pixel frames.*frames are 8x6"):
+            scene_with(arena, overlay)
+
+    @pytest.mark.parametrize(
+        "processing", [{}, {"downsample": 2}, {"crop": (4, 2, 8, 6)}]
+    )
+    def test_size_is_compared_before_crop_and_downsample(self, arena, processing):
+        overlay = VideoOverlay(
+            self.camera(16, 12), calibration=self.CALIBRATION, **processing
+        )
+        scene_with(arena, overlay).close()

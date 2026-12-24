@@ -2654,7 +2654,10 @@ class VideoOverlay(_Overlay):
         the extent of the environment's active cells. On a subset, or a grid
         whose border cells are inactive, that is smaller than the arena the
         camera saw, so a video of the whole arena needs a calibration there.
-        Created using calibrate_from_scale_bar() or calibrate_from_landmarks().
+        Created using calibrate_from_scale_bar() or calibrate_from_landmarks()
+        on frames of this video's size; a calibration measured on another
+        frame size is refused when the animation is built. Give the size
+        before ``crop`` and ``downsample``, which are accounted for.
         Without one the video is scaled to fit the environment bounds and may
         not align accurately with the spatial data; ``overlay.calibration is
         None`` records that no calibration was given. Default is None.
@@ -2935,6 +2938,12 @@ class VideoOverlay(_Overlay):
             ``frame_times`` when the overlay has none. A file source is read
             by a reader the caller closes (``data.reader.close()``); an
             ``Animation`` closes the readers its overlays open.
+
+        Raises
+        ------
+        ValueError
+            If the calibration was measured on frames of another size than the
+            source's, or the source's frames do not match ``times``.
         """
         frame_times = _validate_frame_times(frame_times, n_frames)
         _require_allocentric(
@@ -2974,6 +2983,24 @@ class VideoOverlay(_Overlay):
                 n_video_frames = reader.n_frames
                 original_size = reader.original_size_px
                 processed_size = reader.frame_size_px
+
+            if (
+                self.calibration is not None
+                and self.calibration.frame_size_px != original_size
+            ):
+                measured, found = (
+                    f"{size[0]}x{size[1]}"
+                    for size in (self.calibration.frame_size_px, original_size)
+                )
+                msg = _format_error(
+                    f"The VideoOverlay calibration was measured on {measured} "
+                    f"pixel frames, but this video's frames are {found}.",
+                    why="Its pixel coordinates would place these frames at the "
+                    "wrong size and position in the arena.",
+                    fix=f"Calibrate on this video, or overlay the {measured} "
+                    "original with downsample= to draw fewer pixels.",
+                )
+                raise ValueError(msg)
 
             # Each video frame is a sample at its own time.
             if self.times is not None:
