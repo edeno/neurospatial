@@ -46,14 +46,18 @@ What the loader converts:
   files are missing, and the gap stays a gap.
 - positions: ``log`` columns 1 and 2, mm to cm (the readme). The frame is the
   file's, with y growing away from the paper's top edge, so a plot with y up is
-  the paper's figure flipped top to bottom.
+  the paper's figure flipped top to bottom, with left and right swapped
+  (a watch-out says so).
 - spike times: ``spike``, ms from the file's first frame (inferred; see the
   conversion) plus that frame's time. ``spike`` is a pickle written by Python 2.
   :func:`_read_spikes` lists its imports first, and allows only those of
   :class:`~neurospatial.datasets._pickled.SpikeUnpickler` and the two
   latin-1 helpers such a pickle needs. It matches ``spike_hist`` exactly, while
   keeping the 30 kHz times that ``spike_hist`` bins to 1 ms.
-- epochs and events: runs of the ``log`` flags the readme names.
+- epochs and events: runs of the ``log`` flags the readme names. The
+  arrive-check-point flag is also on at times with the rat elsewhere, most often
+  in the start area as a trial begins, so ``events['checkpoint']`` keeps only its
+  rises inside the checkpoint lattice, and a watch-out counts the others.
 - ``trials``: one row per trial file, with the file's ``locus_string_list``, the
   lattices the rat passed (``virtual_maze_field.py``).
 - ``params['learning_point']``: the paper's rule on those strings, on the five
@@ -61,7 +65,8 @@ What the loader converts:
 
 The LFP is in the same files, so it is on disk once a session is loaded. It is
 read on request: ``rec.lfp.fetch()`` gives the file's representative tetrode,
-and ``rec.lfp.fetch(tuple(rec.lfp.channels))`` every tetrode and the reference.
+and ``rec.lfp.fetch(tuple(rec.lfp.channels))`` every tetrode, and the reference
+where the session's files hold one (180606's do not).
 """
 
 from __future__ import annotations
@@ -116,6 +121,9 @@ MIN_SPEED = 5.0
 DT = 0.49
 #: The paper's LFP rate, Hz.
 LFP_HZ = 2000.0
+#: A file's LFP covers its frames when the two lengths agree to this many ms;
+#: they do within 1 ms, or the LFP stops seconds early.
+LFP_SPAN_TOLERANCE = 5.0
 #: Files with these names are the five rats' learning days.
 LEARNING_RATS = {"180912": 1, "180824": 2, "180208": 3, "180303": 4, "180107": 5}
 #: A gap between files beyond this many seconds is a file missing from the
@@ -156,6 +164,10 @@ WATCH_OUTS: dict[str, tuple[str, ...]] = {
 }
 
 _GENERAL = (
+    "Positions are on the file's axes, whose y runs down from the top edge of the "
+    "paper's maze: with y up, a plot is mirrored, and left and right are swapped, "
+    "so a turn or an egocentric angle computed from rec.positions has the opposite "
+    "sign.",
     "The readme numbers 14 log columns, and rat 5's files have those 14. The "
     "other rats' files have 16: columns 0 to 12 mean the same (the checkpoint "
     "flag rises in the checkpoint lattice in both), column 15 is always 1, as "
@@ -185,6 +197,8 @@ class _File(NamedTuple):
     spikes: list[NDArray[np.float64]]
     string: str
     stimulation: NDArray[np.float64]
+    n_lfp: int
+    has_reference: bool
 
 
 def _latin1(text: str, encoding: str = "latin1") -> bytes:
@@ -275,6 +289,8 @@ def _read_file(path: Path) -> _File:
             if "trial_stim" in data.files
             else np.zeros(0)
         )
+        n_lfp = data["lfp"].size
+        has_reference = "ref" in data.files
     return _File(
         match["kind"],
         int(match["number"]),
@@ -282,6 +298,8 @@ def _read_file(path: Path) -> _File:
         _read_spikes(path),
         string,
         stimulation,
+        n_lfp,
+        has_reference,
     )
 
 
@@ -488,6 +506,11 @@ def _lattice_square(letter: str) -> Any:
     )
 
 
+def _start_area() -> Any:
+    """The start area as a polygon, cm."""
+    return _rectangle(-AREA_WIDTH, FIELD - START_AREA, 0.0, FIELD)
+
+
 def _maze(session: str) -> Any:
     """The apparatus: the field, start and goal areas and the L-shaped return path.
 
@@ -508,7 +531,7 @@ def _maze(session: str) -> Any:
     from neurospatial.regions import Region
 
     field = _rectangle(0.0, 0.0, FIELD, FIELD)
-    start = _rectangle(-AREA_WIDTH, FIELD - START_AREA, 0.0, FIELD)
+    start = _start_area()
     goal = _rectangle(FIELD, 0.0, FIELD + AREA_WIDTH, GOAL_AREA)
     alley = unary_union(
         [
@@ -641,10 +664,8 @@ def read_lfp(
     samples : ndarray, shape (n_time, n_channels)
         As stored.
     times : ndarray, shape (n_time,)
-        Seconds. A file's ``n`` samples are spread evenly from its first frame
-        up to, but not reaching, its last, since a file's length is within 1 ms
-        of its span at 2 kHz but a step past the next file's first frame would
-        break the clock's order.
+        Seconds, 2 kHz from each file's first frame; see :func:`_lfp_clock`.
+        Where a file's LFP stops before its last frame, the rest is a gap.
 
     Raises
     ------
@@ -660,7 +681,7 @@ def read_lfp(
             whole = stored.shape[0] == len(names)
             rows = []
             for channel in channels:
-                if channel == "ref":
+                if channel == "ref" and "ref" in data.files:
                     rows.append(data["ref"][0])
                 elif whole and channel in names:
                     rows.append(stored[names.index(channel)])
@@ -670,11 +691,44 @@ def read_lfp(
                     msg = f"{Path(path).name} holds no channel {channel!r}"
                     raise ValueError(msg)
         columns.append(np.stack(rows, axis=1).astype(np.float64))
-        clocks.append(
-            np.linspace(frames[0], frames[-1], columns[-1].shape[0], endpoint=False)
-            / 1e3
-        )
+        clocks.append(_lfp_clock(columns[-1].shape[0], frames[0], frames[-1]) / 1e3)
     return np.concatenate(columns), np.concatenate(clocks)
+
+
+def _lfp_shortfall(n_samples: int, first: float, last: float) -> float:
+    """How much of a file's span, ms, its LFP leaves uncovered at 2 kHz."""
+    return last - first - n_samples / LFP_HZ * 1e3
+
+
+def _lfp_clock(n_samples: int, first: float, last: float) -> NDArray[np.float64]:
+    """The times of a file's LFP samples: 2 kHz from its first frame.
+
+    Where the samples cover the file, they are fitted to its span, up to but not
+    reaching its last frame: the two lengths differ by up to 1 ms, and a step
+    past the next file's first frame would break the clock's order. Samples
+    that cover only part of the file keep their 2 kHz times.
+
+    Parameters
+    ----------
+    n_samples : int
+    first, last : float
+        The file's first and last frames, ms.
+
+    Returns
+    -------
+    ndarray, shape (n_samples,)
+        ms, on the frames' clock.
+
+    Examples
+    --------
+    >>> _lfp_clock(4, 100.0, 102.0).tolist()
+    [100.0, 100.5, 101.0, 101.5]
+    >>> _lfp_clock(4, 100.0, 5000.0).tolist()
+    [100.0, 100.5, 101.0, 101.5]
+    """
+    if abs(_lfp_shortfall(n_samples, first, last)) <= LFP_SPAN_TOLERANCE:
+        return np.linspace(first, last, n_samples, endpoint=False)
+    return first + np.arange(n_samples) / LFP_HZ * 1e3
 
 
 def _in_time_order(sources: Any) -> list[Path]:
@@ -711,9 +765,14 @@ def _representative(folder_file: Path) -> tuple[list[str], str]:
 
 
 def _lfp_source(
-    entry: SessionEntry, folder: Path, names: list[str], representative: str
+    entry: SessionEntry,
+    folder: Path,
+    names: list[str],
+    representative: str,
+    *,
+    has_reference: bool,
 ) -> LFPSource:
-    """The session's LFP: every tetrode and the reference, in the session's files."""
+    """The session's LFP: every tetrode, and the reference where the files hold it."""
     files = tuple(
         LFPFile(
             path=f"{entry.session}/{Path(member.path).name}",
@@ -729,7 +788,8 @@ def _lfp_source(
         + (" (the file's representative electrode)" if name == representative else "")
         for name in names
     }
-    channels["ref"] = "the file's reference LFP"
+    if has_reference:
+        channels["ref"] = "the file's reference LFP"
     return LFPSource(
         dataset=entry.info.dataset,
         files=files,
@@ -743,11 +803,14 @@ def _lfp_source(
             "calls them only LFP",
         ),
         times_basis=Conversion(
-            "LFP times: each file's samples spread evenly over its span, from "
-            "its first frame, at the 2 kHz of the SI and the readme",
+            "LFP times: 2 kHz (the SI's and the readme's rate) from each file's "
+            "first frame, fitted to the span of its frames where the LFP covers it",
             "inferred",
             "each file's sample count over 2 kHz equals the span of its frames "
-            "within 1 ms, on every file of the five learning days",
+            "within 1 ms, on every file of the 40 sessions but three, whose LFP "
+            "is seconds shorter. In one of those, 190920_detourG01's return 61, "
+            "the artifact of its stimulation pulse is at the pulse's time on "
+            "this clock",
         ),
         reader=functools.partial(read_lfp),
         ripple_channels=(representative,),
@@ -796,6 +859,87 @@ def _gap_watch_out(gaps: NDArray[np.float64]) -> str | None:
         f"between files, up to {long.max():.1f} s: trial or return files are "
         "not in the archive there, so neither spikes nor LFP exist for that "
         "time, and the gaps stay gaps."
+    )
+
+
+def _inside(positions: NDArray[np.float64], rectangle: Any) -> NDArray[np.bool_]:
+    """Whether each position, cm, is in ``rectangle``, a polygon, or on its edge.
+
+    Examples
+    --------
+    >>> _inside(np.array([[30.0, 25.0], [-13.0, 68.0]]), _lattice_square("G")).tolist()
+    [True, False]
+    """
+    import shapely
+
+    inside: NDArray[np.bool_] = shapely.intersects_xy(rectangle, positions)
+    return inside
+
+
+def _checkpoint_watch_out(
+    elsewhere: NDArray[np.float64],
+    arrivals: NDArray[np.float64],
+    trials: NDArray[np.float64],
+    numbers: list[int],
+    letter: str,
+) -> str | None:
+    """Rises of the checkpoint flag left out, and trials without an arrival.
+
+    Parameters
+    ----------
+    elsewhere : ndarray, shape (n_left_out, 2)
+        The rat's position at each rise outside the checkpoint lattice, cm.
+    arrivals : ndarray, shape (n_arrivals,)
+        Seconds.
+    trials : ndarray, shape (n_trials, 2)
+        Seconds.
+    numbers : list of int
+        Each trial's number.
+    letter : str
+        The file's letter of the checkpoint lattice.
+    """
+    notes = []
+    if n := len(elsewhere):
+        in_start = _inside(elsewhere, _start_area()).sum()
+        notes.append(
+            f"The checkpoint flag (column 8) also came on {n} "
+            f"{'time' if n == 1 else 'times'} with the rat outside the checkpoint "
+            f"lattice {letter} ({in_start} in the start area). No source says why. "
+            f"{'It is' if n == 1 else 'They are'} not in events['checkpoint'], "
+            "which holds arrivals."
+        )
+    counts = np.diff(np.searchsorted(arrivals, trials), axis=1).ravel()
+    if missing := [
+        str(number) for number, k in zip(numbers, counts, strict=True) if k == 0
+    ]:
+        notes.append(
+            f"{'Trial' if len(missing) == 1 else 'Trials'} {', '.join(missing)} "
+            f"{'has' if len(missing) == 1 else 'have'} no arrival in "
+            "events['checkpoint'], so the events do not match the trials one to one."
+        )
+    return " ".join(notes) or None
+
+
+def _short_lfp_watch_out(files: list[_File]) -> str | None:
+    """The files whose LFP stops before their frames do, and by how much."""
+    short = []
+    for file in files:
+        first, last = file.log[0, _TIME], file.log[-1, _TIME]
+        missing = _lfp_shortfall(file.n_lfp, first, last)
+        if missing > LFP_SPAN_TOLERANCE:
+            short.append(
+                f"{file.kind} {file.number} (the last {missing / 1e3:.1f} of "
+                f"{(last - first) / 1e3:.1f} s)"
+                if file.n_lfp
+                else f"{file.kind} {file.number} (all {(last - first) / 1e3:.1f} s)"
+            )
+    if not short:
+        return None
+    return (
+        f"The LFP is missing from {', '.join(short)}: the files hold "
+        "fewer samples than their frames span. rec.lfp.fetch() has a gap there. "
+        "The samples present are timed from the file's first frame, which is "
+        "inferred: no source says which part is missing."
     )
 
 
@@ -866,16 +1010,30 @@ def load_session(
         ]
     ).reshape(-1, 2)
     strings = [file.string for file in trial_files]
+    rises = _flag_rows(times, log[:, _CHECKPOINT] > 0)[:, 0]
+    at_rise = positions[np.searchsorted(times, rises)]
+    arrived = _inside(at_rise, _lattice_square(checkpoint))
     events: dict[str, NDArray[np.float64]] = {
         "nose_poke": _flag_rows(times, log[:, _POKE] > 0),
         "reward_port": _flag_rows(times, log[:, _REWARD_PORT] > 0),
-        "checkpoint": _flag_rows(times, log[:, _CHECKPOINT] > 0)[:, 0],
+        "checkpoint": rises[arrived],
     }
     timeout = _flag_rows(times, log[:, _TIMEOUT] > 0)
     if timeout.size:
         events["timeout"] = timeout[:, 0]
     watch_outs = [*WATCH_OUTS.get(entry.session, ()), *_GENERAL]
-    findings = (_led_watch_out(log[:, _LED], log), _gap_watch_out(stitched.gaps))
+    findings = (
+        _led_watch_out(log[:, _LED], log),
+        _gap_watch_out(stitched.gaps),
+        _short_lfp_watch_out(files),
+        _checkpoint_watch_out(
+            at_rise[~arrived],
+            rises[arrived],
+            trial_rows,
+            [file.number for file in trial_files],
+            checkpoint,
+        ),
+    )
     watch_outs.extend(finding for finding in findings if finding is not None)
     if stitched.stimulation.size:
         events["stimulation"] = stitched.stimulation
@@ -969,15 +1127,17 @@ def load_session(
             ),
             Conversion(
                 "events: runs of log columns 5 (nose_poke), 10 (reward_port); "
-                "rising edges of 8 (checkpoint) and 9 (timeout)",
+                "rising edges of 8 (checkpoint, those inside the checkpoint "
+                "lattice) and 9 (timeout)",
                 "stated",
                 f"{_README} names these columns",
             ),
             Conversion(
                 f"checkpoint: lattice {checkpoint} from the session's name",
                 "inferred",
-                "column 8 rises inside that lattice on every trial of the five "
-                "learning days' S and G sessions",
+                "column 8 rises inside that lattice exactly once in every trial "
+                "file of the 40 sessions but one (190719_detourG01's trial 4, "
+                "where it never rises)",
             ),
             Conversion(
                 f"regions S, C1, C2, G: the file's lattices {_S}, {_C1}, {_C2}, {_G}",
@@ -987,5 +1147,11 @@ def load_session(
             ),
         ),
         watch_outs=tuple(watch_outs),
-        lfp=_lfp_source(entry, folder, tetrodes, representative),
+        lfp=_lfp_source(
+            entry,
+            folder,
+            tetrodes,
+            representative,
+            has_reference=all(file.has_reference for file in files),
+        ),
     )

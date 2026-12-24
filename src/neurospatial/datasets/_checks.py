@@ -3,7 +3,9 @@
 Two checks refuse, because a failure means the arrays would be wrong:
 
 - **clock**: spikes (the units' and every detected spike in ``rec.marks``),
-  events and epochs are on the tracking clock;
+  events and epochs are on the tracking clock, and within the file's own
+  table of recording epochs where the loader gives its span
+  (``rec.recorded_span``);
 - **units**: the position span and sampling rate match what the dataset
   states. The span leaves out the farthest 0.1% of samples at either end of
   each axis, so a few stray samples neither refuse a session nor hide a
@@ -327,6 +329,8 @@ def _clock_finding(rec: Recording) -> str | None:
     marks = rec.marks.times if rec.marks is not None else ()
     trains = [train for train in (*rec.spike_times, *marks) if train.size]
     spikes = np.concatenate(trains) if trains else np.empty(0)
+    if (past := _past_recorded_span(rec, spikes)) is not None:
+        problems.append(past)
     slack = _slack(last - first)
     near = (spikes >= first - slack) & (spikes <= last + slack)
     outside = ~(near | _within_any(spikes, _widened(untracked)))
@@ -386,6 +390,53 @@ def _clock_finding(rec: Recording) -> str | None:
             "different conditions their own names."
         )
     return " ".join(found) or None
+
+
+def _past_recorded_span(rec: Recording, spikes: NDArray[np.float64]) -> str | None:
+    """Spikes, epochs and events outside the file's own epochs table, in numbers.
+
+    An untracked epoch vouches for the spikes in it, but sleep states scored
+    from the recording the spikes come from are on their clock whatever that
+    is, so they cannot show it is the tracking's; the file's table can.
+    """
+    if rec.recorded_span is None:
+        return None
+    start, stop = rec.recorded_span
+    slack = _slack(stop - start)
+    found = []
+    reached = []
+    for name, values in (
+        ("spikes", spikes),
+        *((f"epochs[{key!r}]", rows) for key, rows in rec.epochs.items()),
+        *((f"events[{key!r}]", rows) for key, rows in rec.events.items()),
+    ):
+        if not values.size:
+            continue
+        rows = values.reshape(len(values), -1)
+        outside = np.any((rows < start - slack) | (rows > stop + slack), axis=1)
+        if n_outside := int(outside.sum()):
+            found.append(f"{n_outside} of {len(rows)} {name} ({outside.mean():.1%})")
+            reached += [float(rows.min()), float(rows.max())]
+    if not found:
+        return None
+    before, after = start - min(reached), max(reached) - stop
+    past = " and ".join(
+        f"up to {by:.1f} s {side} it"
+        for by, side in ((before, "before"), (after, "after"))
+        if by > slack
+    )
+    same = [
+        f"epochs[{name!r}]"
+        for name, rows in rec.epochs.items()
+        for row in rows
+        if abs(row[1] - row[0] - max(before, after)) < 1.0
+    ]
+    return (
+        f"{', '.join(found)} lie outside the recording as the file's own epochs "
+        f"table gives it ({start:.6g} to {stop:.6g} s), {past}"
+        + (f", the length of {same[0]} to within 1 s" if same else "")
+        + ", so they cannot be on that table's clock"
+    )
 
 
 def _slack(length: float) -> float:

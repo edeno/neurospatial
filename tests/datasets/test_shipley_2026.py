@@ -16,13 +16,13 @@ CENTRE = np.array([105.0, 95.0])
 ANGLES = np.radians(-150.0 + 45.0 * np.arange(8))
 
 
-def _star_path(n_per_arm=400, seed=0, skip_arm=None):
+def _star_path(n_per_arm=400, seed=0, skip=(), angles=ANGLES):
     """Runs out and back along each arm of the stated maze, cm, with 1 cm noise."""
     rng = np.random.default_rng(seed)
     reach = 24.7 / 2 + 80.0
     runs = []
-    for k, angle in enumerate(ANGLES):
-        if k == skip_arm:
+    for k, angle in enumerate(angles):
+        if k in skip:
             continue
         out = np.linspace(0.0, reach - 2.0, n_per_arm // 2)
         along = np.r_[out, out[::-1]]
@@ -163,7 +163,8 @@ def test_star_is_placed_on_the_arms(members, session_entry):
     """The star's centre and arm directions come back from the samples."""
     from neurospatial.datasets.shipley_2026 import star_graph
 
-    graph, evidence = star_graph(_star_path())
+    graph, evidence, uneven = star_graph(_star_path())
+    assert uneven == ()
     np.testing.assert_allclose(graph.nodes["centre"]["pos"], CENTRE, atol=0.5)
     for k, angle in enumerate(ANGLES):
         end = np.asarray(graph.nodes[f"arm_{k}"]["pos"])
@@ -176,13 +177,38 @@ def test_star_is_placed_on_the_arms(members, session_entry):
     assert "8 of them the principal axes" in evidence
 
 
-def test_an_unvisited_arm_keeps_the_octagons_direction():
+@pytest.mark.parametrize("n_skipped", [1, 2, 3])
+@pytest.mark.parametrize("first", range(8))
+def test_unvisited_neighbouring_arms_keep_the_octagons_directions(first, n_skipped):
+    """Arms the mouse skipped are placed where the maze has them.
+
+    Skipping neighbours leaves the samples' extent lopsided, its middle up to
+    30 cm from the maze's centre, where the placement starts.
+    """
     from neurospatial.datasets.shipley_2026 import star_graph
 
-    graph, evidence = star_graph(_star_path(skip_arm=3))
-    assert "arms [3] have fewer than 100 samples" in evidence
-    end = np.asarray(graph.nodes["arm_3"]["pos"]) - graph.nodes["centre"]["pos"]
-    assert abs(np.angle(np.exp(1j * (np.arctan2(end[1], end[0]) - ANGLES[3])))) < 0.05
+    skip = sorted((first + k) % 8 for k in range(n_skipped))
+    graph, evidence, uneven = star_graph(_star_path(skip=skip))
+    assert f"arms {skip} have fewer than 100 samples" in evidence
+    np.testing.assert_allclose(graph.nodes["centre"]["pos"], CENTRE, atol=0.5)
+    ends = np.array([graph.nodes[f"arm_{k}"]["pos"] for k in range(8)]) - CENTRE
+    off = np.angle(np.exp(1j * (np.arctan2(ends[:, 1], ends[:, 0]) - ANGLES)))
+    assert np.abs(off).max() < 0.05
+    assert uneven == ()
+
+
+def test_arms_not_45_degrees_apart_are_reported():
+    """An arm 11 degrees off the octagon is placed on its samples, and reported."""
+    from neurospatial.datasets.shipley_2026 import star_graph
+
+    angles = ANGLES.copy()
+    angles[3] += np.radians(11.0)
+    _, _, uneven = star_graph(_star_path(angles=angles))
+    (finding,) = uneven
+    assert "The maze may be placed wrongly" in finding
+    assert "arm_2 and arm_3 5" in finding  # 56 degrees
+    assert "arm_3 and arm_4 3" in finding  # 34 degrees
+    assert finding.count("degrees,") + finding.count("degrees.") == 2
 
 
 def test_good_clusters_must_match_the_curated_spikes(members, session_entry):
@@ -320,6 +346,22 @@ def test_loads_default_session(session_entry, assert_default_session):
     assert not any("robust SDs below" in t for t in rec.watch_outs)
     assert rec.env.is_linearized_track
     assert rec.env.units == "cm"
+
+
+@pytest.mark.realdata
+def test_every_offered_days_arms_make_an_octagon():
+    """Including m4609_2022-05-23, whose mouse skipped three arms next to each other."""
+    from neurospatial.datasets._catalog import sessions
+
+    for entry in sessions("shipley_2026"):
+        rec = load("shipley_2026", entry.session)
+        placed = next(c for c in rec.conversions if "the stated star" in c.text)
+        text = placed.evidence.split("arms at ")[1].split(" degrees")[0]
+        angles = np.sort([float(value) for value in text.split(", ")])
+        assert len(angles) == 8
+        gaps = np.diff(np.r_[angles, angles[0] + 360.0])
+        assert np.abs(gaps - 45.0).max() <= 10.0, entry.session
+        assert not any("placed wrongly" in text for text in rec.watch_outs)
 
 
 def test_days_the_loader_cannot_read_are_not_offered():

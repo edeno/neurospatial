@@ -68,7 +68,7 @@ Sources read: the paper and its Supplementary Materials (Science 351,
 | environment, OSF: the stated 1.6 m stem as a 1-D track at the samples' midrange, 2 cm bins | inferred | The file states no origin for its position. The reward areas are left out, as the file's samples are. |
 | environment, DANDI linear maze: the stated maze (15 cm reward area, stem, 15 cm reward area) as a straight track along the line the linearized position traces in 2-D | stated apparatus, fitted placement | A least-squares fit from the linearized position to the positions, the stem centred on it. |
 | environment, DANDI circular maze: the stated 1 m circle as a closed loop of 158 segments of 1.99 cm, centred by a robust circle fit | stated apparatus, fitted placement | `env.to_linear` runs counter-clockwise from east of the centre, in the file's coordinates. |
-| environment: `track_width`, a placement tolerance | inferred | Twice a high quantile of the tracked samples' distance from the track, and at least one bin. The 99th percentile on a circle; the 95th on a linear maze, where the rat spends the first minutes off the track (Achilles 10252013: about 110 s, 3.5% of samples) and the 99th would make the track 3 m wide. The OSF 1-D stem has none: its positions lie along the track by construction. |
+| environment: `track_width`, a placement tolerance | inferred | Twice a high quantile of the tracked samples' distance from the track, and at least one bin. On a circle, the 99th percentile over the rat's time on the maze: stretches of 10 s or more with the head over 20 cm from the ring (Gatsby 08282013: 152 s at the start and 46 s at the end, some 70 cm away) set nothing. On a linear maze, where the rat also waits that far past the reward ends, the 95th of all samples; in Achilles 10252013 the rat spends the first 110 s off the track (3.5% of samples), and the 99th would make the track 3 m wide. The OSF 1-D stem has none: its positions lie along the track by construction. |
 | headings | none | `rec.headings` is `None`: the files hold one position per sample, not the two LEDs. |
 
 ## Watch out
@@ -113,6 +113,9 @@ watch-out gives the session's slope. On the circular maze it leaves out the
 reward area, and in the three files it increases counter-clockwise while the
 rat runs clockwise, so it decreases along a run. Each session's watch-outs give
 its own numbers, and the reward ends and any uncovered stretch of the loop.
+In some sessions the rat starts the maze epoch elsewhere in the room, up to
+157 s on the circular maze in Gatsby 08282013: a watch-out gives how long, and
+those samples are kept and fall in no bin.
 
 ## Analysis choices
 

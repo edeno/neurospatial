@@ -67,7 +67,7 @@ Each day is read from four members of its `PhyOutput/OldData` folder:
 | positions: cm = `pos.xy` (pixels) / `pixels_per_metre` x 100 | stated | The file's header: 274 pixels per metre. The camera frame's handedness (whether pixel y grows up or down the room) is not stated, so the positions keep the file's axes and may be the room's mirror image; the arms `arm_0` to `arm_7` are numbered by angle in that frame. |
 | position times: per trial, a straight line from sample index to the times of the spikes the file maps to each sample | inferred | The file holds no sample times. On the default day the fitted rates are 30.047 to 30.064 Hz, not the header's 30 Hz, and the largest residual is 41 ms (about one frame). The camera's own timestamps in the zip (`experiment_1_pos.npy`) agree for the two trials checked. |
 | epochs: `exploration` (trial `0`), `trials` (the test trials), `maze` (both) and `rest` (`S1`, `S2`); `rec.trials` holds the maze trials | stated | The Methods' day structure and the file's trial names. |
-| environment: a star of eight 80 cm arms from a 24.7 cm platform, 2 cm bins along the track, placed on the maze trials' samples | inferred | Each arm's direction is the principal axis of its samples, and the centre the point nearest those axes; the `Conversion` gives how far the axes pass from the centre and how far the samples reach along each arm. |
+| environment: a star of eight 80 cm arms from a 24.7 cm platform, 2 cm bins along the track, placed on the maze trials' samples | inferred | Each arm's direction is the principal axis of its samples, and the centre the point nearest those axes, fitted again around each new centre until it settles; an arm with fewer than 100 samples keeps the octagon's direction. The `Conversion` gives how far the axes pass from the centre and how far the samples reach along each arm. |
 | headings | none | `rec.headings` is `None`: the file stores one LED, and `pos.dir` equals the direction of displacement. |
 
 ## Watch out
@@ -114,6 +114,11 @@ Each day is read from four members of its `PhyOutput/OldData` folder:
   | `m4020_2020-08-21` | Trials 0 to 3 have no spikes mapped to them: the good units' first spike is at 818.68 s |
   | `m4578_2021-10-18` | Trial 0 has no spikes mapped to it: the first spike of any cluster is at 480.77 s |
 
+- **Skipped arms.** The files do not say where the maze lies, so an arm the
+  mouse hardly entered is placed 45 degrees from its neighbours, not on
+  samples (three arms in `m4609_2022-05-23`; the environment's `Conversion`
+  names them). A day whose placed arms are not about 45 degrees apart gets a
+  watch-out; no offered day has one.
 - **Rebuilt position times.** Within a trial the times are a straight line:
   dropped frames, if any, are not located. The summary gives each day's
   fitted rates and residuals.
