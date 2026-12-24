@@ -123,7 +123,7 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
     shapes = object()
     controls = SimpleNamespace()
 
-    def setup(title, image, *args, draft=None):
+    def setup(title, image, *args, draft=None, **options):
         captured.update(title=title, frame=image, draft=draft)
         return viewer, shapes, controls
 

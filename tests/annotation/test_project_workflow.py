@@ -884,15 +884,38 @@ def test_a_drawn_region_cannot_take_a_point_regions_name(annotate):
         )
 
 
-def test_point_regions_are_returned_when_nothing_is_drawn(annotate):
+@pytest.mark.parametrize(
+    ("n_points", "received"),
+    [(2, "only the 2 point region(s) you started with"), (0, "empty result")],
+)
+def test_done_says_what_is_returned_when_nothing_is_drawn(
+    annotate, monkeypatch, n_points, received
+):
+    from qtpy.QtWidgets import QMessageBox
+
     from neurospatial.regions import Region, Regions
 
-    with pytest.warns(UserWarning, match="No annotations were drawn"):
-        result = annotate.video(
-            initial_regions=Regions([Region("goal", "point", [20.0, 12.0])]),
-            mode="regions",
-        )
-    assert_array_equal(result.regions["goal"].data, [20.0, 12.0])
+    asked = []
+
+    def answer(_parent, _title, text, *_buttons):
+        asked.append(text)
+        return QMessageBox.StandardButton.No
+
+    def click_done(session):
+        (done,) = [w for w in session.controls if getattr(w, "text", "") == "Done"]
+        done.native.click()
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    annotate.edit = click_done
+    goals = [Region(f"goal {i}", "point", [20.0, 12.0 + i]) for i in range(n_points)]
+    with pytest.warns(UserWarning, match="No annotations were drawn") as record:
+        result = annotate.video(initial_regions=Regions(goals), mode="regions")
+    assert len(result.regions) == n_points
+    for goal in goals:
+        assert_array_equal(result.regions[goal.name].data, goal.data)
+    assert received in str(record[0].message)
+    (text,) = asked
+    assert received in text
 
 
 def test_a_point_region_outside_the_image_plane_is_refused_before_opening(annotate):

@@ -547,6 +547,7 @@ def _run_annotation_editor(
         initial_regions,
         project.calibration,
         draft=project if restore_shapes else None,
+        n_point_regions=len(project.point_regions),
     )
     try:
         session = AnnotationProjectSession(
@@ -979,6 +980,7 @@ def _setup_annotation_viewer(
     calibration: VideoCalibration | None,
     *,
     draft: AnnotationProject | None = None,
+    n_point_regions: int = 0,
 ) -> tuple[napari.Viewer, napari.layers.Shapes, _AnnotationWidget]:
     """Create and configure napari viewer for annotation.
 
@@ -1066,6 +1068,7 @@ def _setup_annotation_viewer(
         viewer,
         "Annotations",
         initial_mode=initial_annotation_mode,
+        n_point_regions=n_point_regions,
     )
     viewer.window.add_dock_widget(
         widget,
@@ -1153,9 +1156,14 @@ def _process_annotation_results(
 
     # Handle empty annotations
     if not shapes_data:
-        logger.debug("No annotations drawn, returning empty result")
+        returned = (
+            f"only the {len(points)} point region(s) you started with"
+            if points
+            else "empty result"
+        )
+        logger.debug("No annotations drawn, returning %s", returned)
         warnings.warn(
-            "No annotations were drawn. Returning empty result.",
+            f"No annotations were drawn. Returning {returned}.",
             UserWarning,
             stacklevel=3,  # Points to annotate_video() caller
         )
