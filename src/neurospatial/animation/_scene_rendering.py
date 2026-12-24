@@ -934,13 +934,14 @@ def epoch_panel(ax: Any, prepared: PreparedScene) -> Panel:
     """Every epoch overlay as shaded intervals, one row each."""
     epochs = prepared.scene._overlay_data.epochs
     for number, epoch in enumerate(epochs):
-        for start, stop in epoch.intervals:
-            ax.broken_barh(
-                [(start, stop - start)],
-                (number - 0.35, 0.7),
-                facecolors=epoch.color,
-                alpha=epoch.alpha,
-            )
+        # One collection per overlay: a recording can hold thousands of epochs.
+        starts, stops = epoch.intervals.T
+        ax.broken_barh(
+            np.column_stack([starts, stops - starts]),
+            (number - 0.35, 0.7),
+            facecolors=epoch.color,
+            alpha=epoch.alpha,
+        )
     ax.set_yticks(range(len(epochs)), [e.label for e in epochs])
     time_axis = _time_axis(ax, prepared)
     return Panel(
