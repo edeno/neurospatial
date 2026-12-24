@@ -73,9 +73,9 @@ def calibrate_video(
         - ``False``: Tracking coordinates increase downward, matching the image
           convention. Coordinate values still use metric environment units.
 
-        This parameter only applies to ``cm_per_px`` and ``scale_bar`` methods.
-        Landmarks show the direction themselves: the calibration is fitted for
-        y up and for y down, and the fit with the smaller residual is used
+        It applies to all three methods. Landmarks that fit only the other
+        direction are refused: either ``flip_y`` is wrong, or the two landmark
+        arrays list the points in different orders
         (see :func:`~neurospatial.ops.calibrate_from_landmarks`).
 
         Calibrated overlays require metric environment units (or unspecified
@@ -92,17 +92,16 @@ def calibrate_video(
     ------
     ValueError
         If no calibration method is specified, multiple methods are specified,
-        landmark arrays have mismatched lengths, or environment units cannot
-        be converted from centimeters.
+        landmark arrays have mismatched lengths, the landmarks contradict
+        ``flip_y``, or environment units cannot be converted from centimeters.
     FileNotFoundError
         If video_path does not exist.
 
     Warns
     -----
     UserWarning
-        If environment bounds extend beyond calibrated video coverage, if the
-        landmarks miss their positions by more than 5% of their spread, or if
-        they do not show which way the environment's y axis points.
+        If environment bounds extend beyond calibrated video coverage, or if
+        the landmarks miss their positions by more than 5% of their spread.
 
     Notes
     -----
@@ -293,6 +292,7 @@ def calibrate_video(
             landmarks_cm=landmarks_env / env_scale,
             frame_size_px=frame_size_px,
             kind="similarity",  # Default to similarity transform
+            flip_y=flip_y,
         )
 
     else:  # cm_per_px is not None

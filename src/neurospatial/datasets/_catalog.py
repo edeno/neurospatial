@@ -526,7 +526,8 @@ def _landmarks(value: dict[str, Any] | None) -> Landmarks | None:
     """A video's ``landmarks`` row as :class:`Landmarks`; None without one.
 
     The row gives ``px``, ``env``, ``frame_size_px``, ``frame`` and
-    ``placed_by``.
+    ``placed_by``, and ``flip_y: false`` where the file's y increases down the
+    frame.
     """
     if value is None:
         return None
@@ -539,6 +540,7 @@ def _landmarks(value: dict[str, Any] | None) -> Landmarks | None:
         frame_size_px=(int(width), int(height)),
         frame=int(value["frame"]),
         placed_by=str(value["placed_by"]),
+        flip_y=bool(value.get("flip_y", True)),
     )
 
 
