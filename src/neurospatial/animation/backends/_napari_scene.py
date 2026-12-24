@@ -605,6 +605,9 @@ class NapariScene:
                     border_width=0,
                     size=self._bin_size,
                 )
+                if env.n_dims == 3:
+                    # Napari's default draws every marker 2 pixels wide or more.
+                    layer.canvas_size_limits = (0, layer.canvas_size_limits[1])
 
                 def assign_points(
                     values: np.ndarray, clear: bool, layer: Any = layer
@@ -620,6 +623,11 @@ class NapariScene:
                             nan_color=nan_color,
                         )
                     layer.features = {"value": values}
+                    if env.n_dims == 3:
+                        # A clear marker would still hide the bins behind it;
+                        # one of no size does not.
+                        size = np.max(layer.size) or self._bin_size
+                        layer.size = np.where(np.isfinite(values), size, 0)
 
                 update = self._field_update(field, assign_points)
             self._updates.append(update)

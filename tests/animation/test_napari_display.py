@@ -543,6 +543,33 @@ def test_missing_marker_of_a_3d_field_is_clear(canvas_viewer):
         handle.close()
 
 
+@pytest.mark.parametrize("side", [0, 180])
+def test_captured_3d_field_shows_a_bin_behind_a_missing_one(side):
+    """Seen along a vertical track, one of its two bins is behind the other."""
+    graph = nx.Graph()
+    graph.add_node(0, pos=(0.0, 0.0, 0.0))
+    graph.add_node(1, pos=(0.0, 0.0, 10.0))
+    graph.add_edge(0, 1, distance=10.0, edge_id=0)
+    env = Environment.from_graph(
+        graph, edge_order=[(0, 1)], edge_spacing=0, bin_size=5.0
+    )
+    values = np.array([[1, 1], [np.nan, 1], [1, np.nan]])
+    field = AnimationField(values, TIMES, vmin=0, vmax=1, cmap="viridis")
+    with Animation(env, field) as scene:
+        handle = NapariScene(scene, show=True)
+        try:
+            handle.viewer.dims.ndisplay = 3
+            scene_camera(handle.viewer).angles = (0, side, 0)
+            yellow = [
+                np.count_nonzero(np.all(frame[..., :2] > 200, axis=-1))
+                for frame in map(handle.capture_frame, TIMES)
+            ]
+        finally:
+            handle.close()
+    assert yellow[0] > 1000
+    np.testing.assert_allclose(yellow[1:], yellow[0], rtol=0.5)
+
+
 @pytest.mark.parametrize("layout", ["RegularGrid", "Hexagonal"])
 def test_captured_frame_shows_a_recording_gap_in_gray(layout):
     """All bins are missing in the gap and zero, nearly black, before it."""
