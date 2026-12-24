@@ -1216,6 +1216,8 @@ class NapariScene:
         if self._panels is not None:
             yield self._panels.figure.clear
         for layer in self._layers:
+            # Napari 0.6 keeps linked layers alive for the life of the process.
+            yield partial(self.viewer.layers.unlink_layers, [layer])
             if layer in self.viewer.layers:
                 yield partial(self.viewer.layers.remove, layer)
         for attr in ("_dock", "_panel_dock"):
