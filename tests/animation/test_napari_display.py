@@ -337,7 +337,8 @@ def test_region_outline_follows_the_zoom_after_shapes_are_added_or_deleted(
         camera.zoom *= 3
         widths = np.array(layer.edge_width) * camera.zoom
         np.testing.assert_allclose(widths, [*paths.astype(float), 7])
-        layer.remove([0])
+        layer.selected_data = {0}
+        layer.remove_selected()
         camera.zoom *= 2
         widths = np.array(layer.edge_width) * camera.zoom
         np.testing.assert_allclose(widths, [*paths[1:].astype(float), 7])
@@ -485,8 +486,12 @@ def test_missing_bin_is_clear_only_while_a_video_is_below_it(canvas_viewer):
 
 def marker_colors(layer):
     """RGBA napari draws for each bin's marker; clear for one it leaves out."""
+    # Renamed in napari 0.7 or later.
+    drawn = getattr(layer, "_view_indices", None)
+    if drawn is None:
+        drawn = layer._indices_view
     colors = np.zeros((len(layer.data), 4))
-    colors[layer._view_indices] = layer._view_face_color
+    colors[drawn] = layer._view_face_color
     return colors
 
 
