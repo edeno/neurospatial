@@ -39,17 +39,34 @@ What the loader converts:
 - spike times: each tetrode file's 4-byte timestamps / its ``timebase``
   (96 kHz), plus the trial's start.
 - units: every cluster from 1 up in a trial's Tint ``.cut`` (cluster 0 is
-  Tint's unassigned spikes), named ``T<tetrode>_c<cluster>``, with the same
-  name across the day's trials, as the paper's decoding of rest spikes with
-  track rate maps implies. The watch-outs give how often a rest cluster's mean
-  waveform is nearest the same cluster on the track. ``.clu`` files are not
-  read: the README says the ``.cut`` files supersede them.
+  Tint's unassigned spikes), named ``T<tetrode>_c<cluster>``. Each trial was cut
+  on its own and no file says which ids carry over, so the waveforms decide
+  (inferred), for each trial and brain region: a trial's clusters join the
+  track's units of the same id where their mean waveforms are nearest their own
+  ids on the track (:func:`joins_the_track`). Elsewhere the trial's clusters are
+  units of their own, ``T<tetrode>_c<cluster>_<epoch>`` (``T9_c5_rest``), whose
+  ``units["cluster"]`` is the Tint id plus 1000 for the day's first trial after
+  the track and 2000 for the second, as in ``rec.marks.clusters``. In the
+  deposit the ids carry over from the track to the rest everywhere but in
+  R2217-2014-12-13's CA1. Of the six days with a sorted open field they do not
+  carry over to it in MEC on R2142-2014-08-06, R2217-2014-12-18 and
+  R2335-2015-10-26, or in CA1 on R2337-2015-11-27. The load warns where they do
+  not, and the watch-outs give the counts. ``.clu`` files are
+  not read: the README says the ``.cut`` files supersede them.
 - brain regions: tetrodes 1 to 8 in MEC and 9 to 16 in CA1, the other way
   round for R2142 (the README).
 - marks: every detected spike of every tetrode, sorted or not, with its peak
   on each channel in microvolts: the stored sample's maximum over the 50
   samples x ``1000 ADC_fullscale_mv / (gain_ch 128)`` from that trial's
   ``.set``. ``rec.marks.waveforms("T10")`` reads the waveforms.
+- LFP, on request: each ``.egf`` file in microvolts, named by the wire it
+  recorded (``T10.1``, tetrode 10's first), which is seldom the one its EEG slot
+  names. The ``.set`` file's ``mode_ch`` and ``b_in_ch`` say that 103 of the
+  deposit's 121 LFP channels recorded another tetrode's wire, a reference
+  input, and that 118 stored it negated; the loader takes the name and region
+  from the wire and undoes the sign (inferred,
+  :func:`neurospatial.datasets._axona.channel_input`). Where several channels
+  of a day recorded one wire, each is named for both, ``T5.2_via_T8.3``.
 - positions: the big LED (the ``.pos`` file's first spot), pixels x 100 /
   ``pixels_per_metre``, in cm on the camera's axes: y runs down the image. 1023,
   the format's mark for a spot not found, is NaN. Frame ``k`` (from 1) is at
@@ -72,6 +89,9 @@ What the loader converts:
   arrived on in ``params["corner_stop_direction"]``; ``["engaged"]`` and
   ``["disengaged"]`` are Ólafsdóttir, Carpenter & Barry 2017's sections of
   them, the first and last 5 s and the time between.
+- ``params["train_epochs"]`` and ``["test_epochs"]``: the runs alternating
+  within each direction, so both halves hold both directions. Consecutive runs
+  alternate in direction, so even and odd runs would split them by direction.
 - ``params["rest_times"]``, ``["rest_positions"]`` (and ``open_field_...``):
   that trial's frames and big-LED positions, cm in its own tracking window,
   which is not the track's frame.
@@ -89,7 +109,7 @@ import functools
 import os
 import re
 import warnings
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from itertools import pairwise
@@ -103,7 +123,9 @@ from neurospatial._angles import wrap_angle
 from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._axona import (
     UNTRACKED,
+    ChannelInput,
     PositionTrack,
+    channel_input,
     microvolts_per_unit,
     read_continuous,
     read_cut,
@@ -112,8 +134,9 @@ from neurospatial.datasets._axona import (
     read_tetrode,
     tetrode_channels,
 )
-from neurospatial.datasets._lfp import LFPSource
+from neurospatial.datasets._lfp import LFPFile, LFPSource
 from neurospatial.datasets._marks import UNSORTED, SpikeMarks
+from neurospatial.datasets._params import alternate_within
 from neurospatial.datasets._recording import (
     Conversion,
     Recording,
@@ -143,6 +166,7 @@ __all__ = [
     "WATCH_OUTS",
     "corner_stops",
     "engagement_sections",
+    "joins_the_track",
     "load_session",
     "read_session_lfp",
     "run_intervals",
@@ -228,6 +252,14 @@ _ANGLE_TOLERANCE = 10.0
 #: A sample's direction of travel is its displacement over this long, s: a
 #: frame's step is a pixel or less while walking.
 _STEP_SECONDS = 0.5
+#: A trial's cluster ids are the track's where the agreement of their mean
+#: waveforms, corrected for chance, is at least this: half of the way from the
+#: count unrelated ids would give to every cluster nearest its own id. Our
+#: choice; over the deposit's days the agreement is 0.84 to 1 or below 0.2.
+MIN_AGREEMENT = 0.5
+#: Added to the Tint id of a cluster that is not joined, times the trial's
+#: number after the track, so a tetrode's cluster numbers name one unit each.
+TRIAL_CLUSTERS = 1000
 #: The share of a runway's samples beyond the end the fit places.
 _END_QUANTILE = 0.005
 #: Supplementary Table 1 of the paper, by rat: place cells, grid cells and the
@@ -266,7 +298,8 @@ PAPER_SESSIONS: dict[str, tuple[str, int, str] | None] = {
     "R2337-2015-11-27": (
         "R2337",
         1,
-        "72 CA1 units against session 1's 70 place cells, where the other day has 46",
+        "70 CA1 units on the track, as many as session 1's 70 place cells, where "
+        "the other day has 46",
     ),
     "R2337-2015-12-01": (
         "R2337",
@@ -282,7 +315,8 @@ EXPECTED_WATCH_OUTS: dict[str, tuple[str, ...]] = {
         r"the fitted Z is 674 cm from end to end, 1\.12 times",
         r"The big LED is not found in 20\.6% of the track frames",
         r"circular mean of \+111 degrees",
-        r"48 of 56 clusters sorted in both the rest and the track trial",
+        r"rest, CA1: 46 of 53 nearest their own id, 6\.9 expected by chance; joined",
+        r"rest, MEC: 2 of 2 .* weak evidence",
         r"tetrodes \[1, 3, 4, 5, 7, 8\]",
         r"68 runs from end to end \(34 outbound, 34 inbound",
         r"session 2 of 2 \(inferred: 56 CA1 units",
@@ -971,6 +1005,7 @@ class _Lost(NamedTuple):
     """The spikes a trial's tetrode file no longer holds, from a zero-filled end."""
 
     file: str
+    trial: int
     kept: int
     lost: int
     start: float
@@ -1012,7 +1047,7 @@ def _tetrode_spikes(trials: list[_Trial], tetrode: int) -> _Spikes:
             gone = tuple(int(c) for c in np.unique(cut[n:]) if c > 0)
             lost.append(
                 _Lost(
-                    path.name, n, spikes.n_lost,
+                    path.name, index, n, spikes.n_lost,
                     trial.start + (spikes.times[-1] if n else 0.0),
                     trial.start + trial.duration, gone,
                 )
@@ -1063,26 +1098,187 @@ def read_waveforms(
     return np.concatenate(parts)
 
 
-def _same_cluster_share(
-    means: Mapping[tuple[int, int], NDArray[np.float64]], reference: int, other: int
-) -> tuple[int, int]:
-    """Of the clusters sorted in both trials, how many are nearest the same id.
+class _Identity(NamedTuple):
+    """Whether a trial's cluster ids are the track's, in one brain region.
 
-    Distance is the root mean square difference of the mean waveforms over the
-    four channels and fifty samples, uV.
+    Attributes
+    ----------
+    trial : int
+        The trial's index in the day.
+    region : str
+    same : int
+        Clusters whose mean waveform is nearest that of their own id on the
+        track.
+    chances : tuple of float
+        For each cluster compared, one over its tetrode's clusters on the
+        track: how likely an unrelated id is to be nearest its own.
+    alone : int
+        Clusters sharing an id with the only track cluster of their tetrode,
+        which has no other to be nearer to.
+    nearer_another : tuple of (int, int)
+        The (tetrode, cluster) compared that are nearer another id.
+    clusters : int
+        The region's sorted clusters in the trial.
     """
-    ids_a = sorted(c for t, c in means if t == reference)
-    ids_b = sorted(c for t, c in means if t == other)
-    shared = sorted(set(ids_a) & set(ids_b))
-    if not shared or len(ids_a) < 2:
-        return 0, len(shared)
-    a = np.array([means[reference, c] for c in ids_a]).reshape(len(ids_a), -1)
-    same = 0
-    for cluster in shared:
-        b = means[other, cluster].ravel()
-        nearest = ids_a[int(np.argmin(np.sqrt(np.mean((a - b) ** 2, axis=1))))]
-        same += nearest == cluster
-    return same, len(shared)
+
+    trial: int
+    region: str
+    same: int
+    chances: tuple[float, ...]
+    alone: int
+    nearer_another: tuple[tuple[int, int], ...]
+    clusters: int
+
+    @property
+    def joined(self) -> bool:
+        return joins_the_track(self.same, self.chances)
+
+
+def joins_the_track(same: int, chances: Sequence[float]) -> bool:
+    """Whether a trial's cluster ids name the track's cells, by their waveforms.
+
+    ``(same - expected) / (n - expected) >= 0.5``, where ``n`` clusters were
+    compared, ``same`` of them have a mean waveform nearest their own id's on
+    the track, and ``expected`` is how many would if the ids were unrelated:
+    the sum of ``chances``. It is 1 where every id holds and near 0 where the
+    trial was numbered afresh. With no cluster to compare there is no
+    evidence that the ids hold, and they are not joined.
+
+    Parameters
+    ----------
+    same : int
+    chances : sequence of float, length n
+        For each cluster compared, one over the number of clusters its
+        tetrode has on the track (at least 2).
+
+    Returns
+    -------
+    bool
+
+    Examples
+    --------
+    Ten clusters on tetrodes of five, all nearest their own id, then two of
+    ten, as many as chance gives:
+
+    >>> joins_the_track(10, [0.2] * 10), joins_the_track(2, [0.2] * 10)
+    (True, False)
+    """
+    if not len(chances):
+        return False
+    expected = float(np.sum(chances))
+    return bool((same - expected) / (len(chances) - expected) >= MIN_AGREEMENT)
+
+
+def _chance_of_as_many(same: int, chances: Sequence[float]) -> float:
+    """The probability of ``same`` or more own-id matches if the ids were unrelated."""
+    counts = np.ones(1)
+    for chance in chances:
+        counts = np.convolve(counts, [1.0 - chance, chance])
+    return float(np.sum(counts[same:]))
+
+
+def _identities(
+    spikes: Mapping[int, _Spikes], trials: list[_Trial], rat: str
+) -> list[_Identity]:
+    """Each trial and region's clusters against the track's, by mean waveform.
+
+    A cluster is compared with every cluster of its tetrode on the track, by
+    the root mean square difference of the mean waveforms over the four
+    channels and fifty samples, uV. Regions with no sorted cluster in a trial
+    are left out.
+    """
+    track = next(i for i, t in enumerate(trials) if t.kind == "track1")
+    found = []
+    for index in range(len(trials)):
+        if index == track:
+            continue
+        for region in ("CA1", "MEC"):
+            same = alone = n_clusters = 0
+            chances: list[float] = []
+            nearer = []
+            for tetrode, day in spikes.items():
+                if _region(rat, tetrode) != region:
+                    continue
+                on_track = sorted(c for t, c in day.means if t == track)
+                here = sorted(c for t, c in day.means if t == index)
+                n_clusters += len(here)
+                for cluster in here:
+                    if cluster not in on_track:
+                        continue
+                    if len(on_track) == 1:
+                        alone += 1
+                        continue
+                    wave = day.means[index, cluster]
+                    apart = [
+                        np.sqrt(np.mean((day.means[track, c] - wave) ** 2))
+                        for c in on_track
+                    ]
+                    chances.append(1.0 / len(on_track))
+                    if on_track[int(np.argmin(apart))] == cluster:
+                        same += 1
+                    else:
+                        nearer.append((tetrode, cluster))
+            if n_clusters:
+                found.append(
+                    _Identity(
+                        index, region, same, tuple(chances), alone, tuple(nearer),
+                        n_clusters,
+                    )
+                )  # fmt: skip
+    return found
+
+
+def _later_epochs(trials: list[_Trial]) -> tuple[str, ...]:
+    """The epochs of the day's trials other than the track, in order."""
+    return tuple(EPOCHS[t.kind] for t in trials if t.kind != "track1")
+
+
+def _unit_id(tetrode: int, cluster: int, later: tuple[str, ...]) -> str:
+    """``T9_c5``, or ``T9_c5_rest`` for a cluster numbered as its own trial's.
+
+    ``cluster`` is :func:`_apart_from_the_track`'s and ``later`` is
+    :func:`_later_epochs`'.
+    """
+    number, tint = divmod(cluster, TRIAL_CLUSTERS)
+    return f"T{tetrode}_c{tint}" + (f"_{later[number - 1]}" if number else "")
+
+
+def _apart_from_the_track(
+    spikes: Mapping[int, _Spikes],
+    identities: list[_Identity],
+    trials: list[_Trial],
+    rat: str,
+) -> dict[int, _Spikes]:
+    """The day's spikes, each cluster that is not a track unit numbered apart.
+
+    A cluster of the ``k``-th trial besides the track is ``k`` x
+    :data:`TRIAL_CLUSTERS` plus its Tint id where that trial and region are not
+    joined; cluster 0 and unsorted spikes keep their number.
+    """
+    track = next(i for i, t in enumerate(trials) if t.kind == "track1")
+    later = [i for i in range(len(trials)) if i != track]
+    shift = {
+        (one.trial, one.region): TRIAL_CLUSTERS * (later.index(one.trial) + 1)
+        for one in identities
+        if not one.joined
+    }
+    apart = {}
+    for tetrode, day in spikes.items():
+        region = _region(rat, tetrode)
+        clusters = day.clusters.copy()
+        for (index, where), by in shift.items():
+            if where == region:
+                clusters[(day.trial == index) & (clusters > 0)] += by
+        lost = tuple(
+            one._replace(
+                clusters=tuple(
+                    c + shift.get((one.trial, region), 0) for c in one.clusters
+                )
+            )
+            for one in day.lost
+        )
+        apart[tetrode] = day._replace(clusters=clusters, lost=lost)
+    return apart
 
 
 def read_session_lfp(
@@ -1098,11 +1294,11 @@ def read_session_lfp(
     sources : tuple of path
         The fetched ``.egf`` files holding ``channels``.
     channels : tuple of str
-        ``"T<tetrode>.<channel>"`` names, in the order of the returned columns.
+        The LFP source's names, in the order of the returned columns.
     layout : Mapping[str, tuple of (str, float, float)]
         For each ``.egf`` file name: the channel it holds, its trial's start
         on the day's clock (s), and its microvolts per stored unit, from its
-        trial's ``.set`` file.
+        trial's ``.set`` file, negative where the voltage was stored negated.
 
     Returns
     -------
@@ -1151,20 +1347,36 @@ def _egf_channel(settings: Mapping[str, str], slot: int) -> int | None:
 
 
 def _channel_name(channel: int) -> str:
-    """``"T9.1"`` for recording channel 32: tetrode 9, its first wire."""
+    """``"T9.1"`` for channel 32, counted from 0: tetrode 9, its first wire."""
     return f"T{channel // 4 + 1}.{channel % 4 + 1}"
 
 
-def _lfp_source(
-    entry: SessionEntry, trials: list[_Trial], rat: str, folder: Path
-) -> LFPSource | None:
-    """The day's ``.egf`` LFP, one channel per file; nothing fetched."""
+def _described_wire(channel: int, rat: str) -> str:
+    """``"tetrode 9 wire 1 (CA1)"`` for channel 32."""
+    tetrode = channel // 4 + 1
+    return f"tetrode {tetrode} wire {channel % 4 + 1} ({_region(rat, tetrode)})"
 
-    if not entry.lfp_files:
-        return None
-    layout: dict[str, tuple[str, float, float]] = {}
-    files = []
-    described: dict[str, str] = {}
+
+class _LFPSlot(NamedTuple):
+    """One ``.egf`` file: its trial, the channel it is stored on and its input."""
+
+    file: LFPFile
+    trial: _Trial
+    recorded_on: int
+    input: ChannelInput
+
+    @property
+    def wire(self) -> str:
+        """``"T10.1"``, or ``"T9.1-T10.1"`` for a difference of two wires."""
+        name = _channel_name(self.input.wire)
+        if self.input.minus is not None:
+            name += f"-{_channel_name(self.input.minus)}"
+        return name
+
+
+def _lfp_slots(entry: SessionEntry, trials: list[_Trial]) -> list[_LFPSlot]:
+    """What each of the day's ``.egf`` files recorded, from its trial's ``.set``."""
+    slots = []
     for file in entry.lfp_files:
         name = Path(file.path).name
         stem, _, suffix = name.partition(".egf")
@@ -1179,15 +1391,88 @@ def _lfp_source(
                 "channel this .egf holds is unknown"
             )
             raise ValueError(msg)
-        label = _channel_name(channel)
-        scale = microvolts_per_unit(trial.settings, channel, 2)
-        layout[name] = (label, trial.start, scale)
-        files.append(replace(file, channels=(label,)))
-        tetrode = channel // 4 + 1
+        try:
+            source = channel_input(trial.settings, channel)
+        except ValueError as exc:
+            msg = f"{name}: {exc}"
+            raise ValueError(msg) from exc
+        slots.append(_LFPSlot(file, trial, channel, source))
+    return slots
+
+
+def _repeated_wires(slots: list[_LFPSlot]) -> dict[str, tuple[str, ...]]:
+    """The wires recorded more than once in a trial: the channels each is stored on."""
+    channels: dict[tuple[str, str], set[int]] = {}
+    for slot in slots:
+        held = channels.setdefault((slot.wire, slot.trial.stem), set())
+        held.add(slot.recorded_on)
+    repeated: dict[str, set[int]] = {}
+    for (wire, _), held in channels.items():
+        if len(held) > 1:
+            repeated.setdefault(wire, set()).update(held)
+    return {
+        wire: tuple(_channel_name(channel) for channel in sorted(held))
+        for wire, held in sorted(repeated.items())
+    }
+
+
+def _lfp_watch_out(slots: list[_LFPSlot], rat: str) -> tuple[str, ...]:
+    """What the LFP channels are named for, and which of them are one wire."""
+    moved = sorted(
+        {
+            (slot.wire, _channel_name(slot.recorded_on))
+            for slot in slots
+            if slot.input.wire != slot.recorded_on
+        }
+    )
+    notes = []
+    if moved:
+        notes.append(
+            "rec.lfp's channels are named by the wire they recorded, which the "
+            ".set files' mode_ch and b_in_ch give (inferred), not by the channel "
+            "they are stored on: "
+            + ", ".join(f"{wire} is stored on {on}" for wire, on in moved)
+            + ". Stored signs are undone, so every channel is the voltage at its "
+            "wire."
+        )
+    for wire, stored_on in _repeated_wires(slots).items():
+        tetrode = int(wire[1:].partition(".")[0])
+        names = ", ".join(f"{wire}_via_{on}" for on in stored_on)
+        notes.append(
+            f"{names} are {len(stored_on)} recordings of one wire, {wire} in "
+            f"{_region(rat, tetrode)}, each with its own gain and filter: use one of "
+            "them. Coherence or phase between them compares a wire with itself."
+        )
+    return tuple(notes)
+
+
+def _lfp_source(
+    entry: SessionEntry, slots: list[_LFPSlot], rat: str, folder: Path
+) -> LFPSource | None:
+    """The day's ``.egf`` LFP, one channel per file; nothing fetched."""
+    if not slots:
+        return None
+    layout: dict[str, tuple[str, float, float]] = {}
+    files = []
+    described: dict[str, str] = {}
+    repeated = _repeated_wires(slots)
+    for slot in slots:
+        stored_on = _channel_name(slot.recorded_on)
+        label = slot.wire
+        if label in repeated:
+            label += f"_via_{stored_on}"
+        scale = microvolts_per_unit(slot.trial.settings, slot.recorded_on, 2)
+        layout[Path(slot.file.path).name] = (
+            label, slot.trial.start, slot.input.sign * scale,
+        )  # fmt: skip
+        files.append(replace(slot.file, channels=(label,)))
+        text = _described_wire(slot.input.wire, rat)
+        if slot.input.minus is not None:
+            text += f" minus {_described_wire(slot.input.minus, rat)}"
         described.setdefault(
             label,
-            f"tetrode {tetrode} wire {channel % 4 + 1} ({_region(rat, tetrode)}), "
-            f"recording channel {channel + 1}",
+            f"{text}, stored {'negated ' if slot.input.sign < 0 else ''}on recording "
+            f"channel {slot.recorded_on + 1} ({stored_on})",
         )
     return LFPSource(
         dataset=entry.info.dataset,
@@ -1197,11 +1482,21 @@ def _lfp_source(
         unit="uV",
         unit_basis=Conversion(
             "LFP: stored little-endian int16 x 1000 ADC_fullscale_mv / (gain 32768), "
-            "the gain of the slot's recording channel in its trial's .set",
-            "stated",
-            "the .set's ADC_fullscale_mv and gain_ch_<EEG_ch_n - 1> (the Barry "
-            "lab's eeg_convert_to_volts, as ported; Neo's axonarawio gives the "
-            "same scale)",
+            "the gain of the slot's recording channel in its trial's .set, negated "
+            "where that channel's mode_ch is a negated input; each channel is named "
+            "by the wire its mode_ch and b_in_ch give",
+            "inferred",
+            "the scale is stated: the .set's ADC_fullscale_mv and "
+            "gain_ch_<EEG_ch_n - 1> (the Barry lab's eeg_convert_to_volts, as "
+            "ported; Neo's axonarawio gives the same scale). No Axona document "
+            "found gives the modes: CMBHOME's dacq_set.m and ephysiopy's "
+            "axonaIO.py list them alike (0 to 6: signal, reference, -signal, "
+            "-reference, signal - reference, reference - signal, grounded), and "
+            "scaNpix's loadSet.m takes the wire of modes 1 and 3 from b_in_ch. The "
+            "files agree: on the track of R2217-2014-12-13, where neither "
+            "saturates, T16.1 stored as -signal and T14.1 as -reference with "
+            "reference T16.1 correlate at 1.00 with slope 1.00, and two more pairs "
+            "with one reference at 0.98 and 1.00",
         ),
         times_basis=Conversion(
             "LFP times: sample k (from 1) of a trial at its start + k / 4800 s",
@@ -1220,17 +1515,21 @@ def _lfp_source(
 def _units(
     spikes: Mapping[int, _Spikes], trials: list[_Trial], rat: str
 ) -> tuple[tuple[NDArray[np.float64], ...], pd.DataFrame]:
-    """Every cluster from 1 up on any trial, its spikes over the day, and its table."""
+    """Every cluster from 1 up on any trial, its spikes over the day, and its table.
+
+    ``spikes`` are numbered by :func:`_apart_from_the_track`.
+    """
     import pandas as pd
 
     rows, trains = [], []
+    later = _later_epochs(trials)
     for tetrode in sorted(spikes):
         day = spikes[tetrode]
         for cluster in np.unique(day.clusters[day.clusters > 0]):
             mine = day.clusters == cluster
             trains.append(day.times[mine])
             row = {
-                "unit_id": f"T{tetrode}_c{cluster}",
+                "unit_id": _unit_id(tetrode, int(cluster), later),
                 "brain_region": _region(rat, tetrode),
                 "label": None,
                 "electrode": f"T{tetrode}",
@@ -1245,34 +1544,71 @@ def _units(
     return tuple(trains), table
 
 
-def _cluster_watch_out(
-    spikes: Mapping[int, _Spikes], trials: list[_Trial]
-) -> str | None:
-    """How often a cluster's mean waveform off the track is nearest its own id there."""
-    track = next(i for i, t in enumerate(trials) if t.kind == "track1")
-    parts = []
-    for index, trial in enumerate(trials):
-        if index == track:
-            continue
-        same = total = 0
-        for day in spikes.values():
-            a, b = _same_cluster_share(day.means, track, index)
-            same, total = same + a, total + b
-        if total:
-            parts.append(
-                f"{same} of {total} clusters sorted in both the {EPOCHS[trial.kind]} "
-                "and the track trial have a mean waveform nearest that of the same "
-                "id on the track"
-            )
-    if not parts:
-        return None
-    return (
-        "Each trial was cut on its own (every .cut is 'Exact_cut_for' one trial), "
-        "and a unit joins the clusters of one id across the day's trials, as the "
-        f"paper's decoding of rest spikes with track rate maps implies: {'; '.join(parts)} "
-        "(root mean square difference over the four channels). A cluster whose "
-        "waveform is nearer another id may not be the same cell in both trials."
+def _identity_text(one: _Identity, trials: list[_Trial]) -> str:
+    """One trial and region: what was compared, what chance gives, and the verdict."""
+    n = len(one.chances)
+    text = f"{EPOCHS[trials[one.trial].kind]}, {one.region}: "
+    if not n:
+        return text + "no cluster to compare, so no evidence; not joined"
+    text += (
+        f"{one.same} of {n} nearest their own id, {sum(one.chances):.1f} expected by "
+        f"chance; {'joined' if one.joined else 'not joined'}"
     )
+    chance = _chance_of_as_many(one.same, one.chances)
+    if one.joined and chance > 0.05:
+        text += (
+            f" on weak evidence (unrelated ids would match as often with "
+            f"probability {chance:.2g})"
+        )
+    if one.joined and one.nearer_another:
+        names = ", ".join(f"T{t}_c{c}" for t, c in one.nearer_another)
+        text += f", though {names} are nearer another id and may be another cell there"
+    if one.joined and one.alone:
+        text += (
+            f"; {one.alone} more joined unchecked, the only cluster of their "
+            "tetrode on the track"
+        )
+    return text
+
+
+def _cluster_watch_out(
+    identities: list[_Identity], trials: list[_Trial]
+) -> tuple[str, ...]:
+    """Which trials' clusters are the track's units, and on what evidence."""
+    if not identities:
+        return ()
+    found = "; ".join(_identity_text(one, trials) for one in identities)
+    return (
+        "Each trial was cut on its own (every .cut is 'Exact_cut_for' one trial) "
+        "and no file of the deposit says which cluster ids carry over, so a unit's "
+        "identity across trials is inferred, for each trial and region, from how "
+        "many clusters have a mean waveform nearest that of the same id on the "
+        "track (root mean square difference over the four channels, among the "
+        f"tetrode's clusters). {found}.",
+    )
+
+
+def _not_joined_warnings(
+    identities: list[_Identity], trials: list[_Trial]
+) -> list[str]:
+    """What an analysis must not do where a trial's ids are not the track's."""
+    notes = []
+    for one in identities:
+        if one.joined:
+            continue
+        epoch = EPOCHS[trials[one.trial].kind]
+        notes.append(
+            f"No {one.region} unit is followed from the track to the {epoch}: the "
+            f"{epoch}'s cluster ids do not match the track's by waveform "
+            f"({one.same} of {len(one.chances)} nearest their own id, "
+            f"{sum(one.chances):.1f} expected by chance). Its {one.clusters} "
+            f"{one.region} clusters are units of their own, named "
+            f"T<tetrode>_c<cluster>_{epoch}, and the track's {one.region} units have "
+            f"no spikes in the {epoch}, which is not silence. Do not decode the "
+            f"{epoch} with the track's {one.region} rate maps, or carry a cell class "
+            "from one to the other."
+        )
+    return notes
 
 
 def _sorting_watch_out(
@@ -1294,14 +1630,14 @@ def _sorting_watch_out(
     )
 
 
-def _lost_spikes_watch_out(tetrode: int, lost: _Lost) -> str:
+def _lost_spikes_watch_out(tetrode: int, lost: _Lost, later: tuple[str, ...]) -> str:
     """What a tetrode file's zero-filled end leaves out, for the watch-outs."""
     units = (
         "No unit loses spikes: the .cut puts every lost spike in cluster 0, "
         "Tint's unassigned."
         if not lost.clusters
         else "Units "
-        + ", ".join(f"T{tetrode}_c{c}" for c in lost.clusters)
+        + ", ".join(_unit_id(tetrode, c, later) for c in lost.clusters)
         + " lose their spikes in that span; their silence there is not an "
         "absence of firing."
     )
@@ -1361,7 +1697,11 @@ def _tracking_watch_outs(
 
 
 def _paper_watch_out(session: str, n_ca1: int) -> str:
-    """What the paper's Supplementary Table 1 says of this day, and how it is matched."""
+    """What the paper's Supplementary Table 1 says of this day, and how it is matched.
+
+    ``n_ca1`` counts the CA1 units sorted on the track, where the paper found
+    its place cells.
+    """
     rat = session.split("-")[0]
     match = PAPER_SESSIONS.get(session)
     rows = PAPER_TABLE[rat]
@@ -1378,7 +1718,7 @@ def _paper_watch_out(session: str, n_ca1: int) -> str:
             return (
                 f"This day is the paper's {rat} session "
                 f"{' or '.join(map(str, left))} of {len(rows)} (inferred), and "
-                f"which cannot be told: it has {n_ca1} CA1 units, fewer than the "
+                f"which cannot be told: it has {n_ca1} CA1 units on the track, fewer than the "
                 f"{fewer} place cells of session "
                 f"{' and '.join(map(str, ruled_out))}. Supplementary Table 1 "
                 f"lists {listed}."
@@ -1386,7 +1726,7 @@ def _paper_watch_out(session: str, n_ca1: int) -> str:
         return (
             f"Which of the paper's {len(rows)} {rat} sessions this day is cannot be "
             f"told: Supplementary Table 1 lists {listed}, and the day has {n_ca1} "
-            "CA1 units, which rules none of them out."
+            "CA1 units on the track, which rules none of them out."
         )
     _, number, evidence = match
     place, grid, events = rows[number - 1]
@@ -1411,6 +1751,7 @@ def _session_notes(
     distance: NDArray[np.float64],
     width: float,
     spikes: dict[int, _Spikes],
+    identities: list[_Identity],
     lost_spikes: list[str],
     runs: NDArray[np.float64],
     direction: NDArray[np.str_],
@@ -1439,6 +1780,8 @@ def _session_notes(
         ``track_width``, cm.
     spikes : dict of int to _Spikes
         Each tetrode's spikes over the day.
+    identities : list of _Identity
+        Each trial and region's clusters against the track's.
     lost_spikes : list of str
         The zero-filled tetrode files' notes.
     runs, direction : ndarray
@@ -1458,7 +1801,12 @@ def _session_notes(
         for a, b in pairwise(trials)
     ]
     notes = [
-        _paper_watch_out(entry.session, int(np.sum(units["brain_region"] == "CA1"))),
+        _paper_watch_out(
+            entry.session,
+            int(
+                np.sum((units["brain_region"] == "CA1") & (units["n_spikes_track"] > 0))
+            ),
+        ),
         "The rest and open-field trials are in other tracking windows than the "
         "track, so their positions are not in rec.positions: they are "
         "params['rest_times'] and params['rest_positions'] (and open_field_...), "
@@ -1480,11 +1828,10 @@ def _session_notes(
         "in these units (inferred).",
         *_tracking_watch_outs(track, times, positions, headings, distance, width),
     ]
-    findings = (
-        _cluster_watch_out(spikes, trials),
-        _sorting_watch_out(spikes, trials),
-    )
-    notes.extend(finding for finding in findings if finding is not None)
+    notes.extend(_not_joined_warnings(identities, trials))
+    notes.extend(_cluster_watch_out(identities, trials))
+    if (unsorted := _sorting_watch_out(spikes, trials)) is not None:
+        notes.append(unsorted)
     notes.extend(lost_spikes)
     n_runs = len(runs)
     notes.append(
@@ -1549,15 +1896,17 @@ def load_session(
         If a trial lacks its ``.set`` or ``.pos``, two trials overlap, a cut
         file is for another trial or another number of spikes, the track
         trial's ``.set`` has no ``lightBearing_1`` angle, an ``.egf`` file's
-        slot is not saved on a channel in its ``.set``, or a file breaks its
-        format.
+        slot is not saved on a channel in its ``.set`` or the ``.set`` does not
+        say which wire that channel recorded, or a file breaks its format.
 
     Warns
     -----
     UserWarning
         For each tetrode file whose end is zero-filled: which spikes it
-        lost, and whether any unit loses spikes. The same note is in the
-        recording's watch-outs.
+        lost, and whether any unit loses spikes. For each trial and brain
+        region whose cluster ids are not the track's: that no unit there is
+        followed across the two. The same notes are in the recording's
+        watch-outs.
     """
     from neurospatial import Intervals
 
@@ -1578,16 +1927,19 @@ def load_session(
     segments = np.linalg.norm(np.diff(nodes, axis=0), axis=1)
     length = float(np.sum(segments))
     runs, direction = run_intervals(times, linear, length)
+    train = alternate_within(direction)
 
     tetrodes = sorted({t for trial in trials for t in trial.tetrodes})
-    spikes = {t: _tetrode_spikes(trials, t) for t in tetrodes}
+    as_cut = {t: _tetrode_spikes(trials, t) for t in tetrodes}
+    identities = _identities(as_cut, trials, rat)
+    spikes = _apart_from_the_track(as_cut, identities, trials, rat)
     spike_times, units = _units(spikes, trials, rat)
     lost_spikes = [
-        _lost_spikes_watch_out(tetrode, lost)
+        _lost_spikes_watch_out(tetrode, lost, _later_epochs(trials))
         for tetrode, day in spikes.items()
         for lost in day.lost
     ]
-    for note in lost_spikes:
+    for note in (*lost_spikes, *_not_joined_warnings(identities, trials)):
         warnings.warn(note, UserWarning, stacklevel=3)  # load_session <- load <- user
 
     epochs: dict[str, NDArray[np.float64]] = {
@@ -1606,8 +1958,8 @@ def load_session(
         "dt": DT,
         "replay_dt": REPLAY_DT,
         "analysis_epochs": runs,
-        "train_epochs": runs[::2],
-        "test_epochs": runs[1::2],
+        "train_epochs": runs[train],
+        "test_epochs": runs[~train],
         "track_nodes": nodes,
         "track_length": length,
         "track_width": width,
@@ -1656,6 +2008,7 @@ def load_session(
         folder=folder,
         regions={f"T{t}": _region(rat, t) for t in tetrodes},
     )
+    slots = _lfp_slots(entry, trials)
     notes = _session_notes(
         entry,
         trials,
@@ -1669,6 +2022,7 @@ def load_session(
         distance=distance,
         width=width,
         spikes=spikes,
+        identities=identities,
         lost_spikes=lost_spikes,
         runs=runs,
         direction=direction,
@@ -1719,6 +2073,17 @@ def load_session(
                 "not overlap",
             ),
             Conversion(
+                "units: clusters 1 and up of each trial's Tint .cut; a trial's "
+                "clusters are the track's units of the same id where their mean "
+                "waveforms agree, and units of their own elsewhere",
+                "inferred",
+                "no file of the deposit says which ids carry over; "
+                + (
+                    "; ".join(_identity_text(one, trials) for one in identities)
+                    or "only the track is sorted"
+                ),
+            ),
+            Conversion(
                 "positions: the big LED's pixels x 100 / pixels_per_metre "
                 f"({track.pixels_per_metre:g}), cm; 1023 is NaN",
                 "stated",
@@ -1738,7 +2103,11 @@ def load_session(
             ),
             placement,
         ),
-        watch_outs=(*WATCH_OUTS.get(entry.session, ()), *notes),
-        lfp=_lfp_source(entry, trials, rat, folder),
+        watch_outs=(
+            *WATCH_OUTS.get(entry.session, ()),
+            *notes,
+            *_lfp_watch_out(slots, rat),
+        ),
+        lfp=_lfp_source(entry, slots, rat, folder),
         marks=marks,
     )

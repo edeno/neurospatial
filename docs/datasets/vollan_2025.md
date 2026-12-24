@@ -90,6 +90,13 @@ The sampling rate (100 Hz) is stated: `dt` is "0.0100 sampling time interval
 
 ## Watch out
 
+- **One recording is there twice.** `of_28063_4` (752 units) and `of_28063_5`
+  (744 units) are the same recording sorted twice: their 170,000 sample times are
+  equal, their paths differ by a constant 0.1 cm, and of the 571 units with more
+  than 1,000 spikes in the first, 319 share over half of their spikes (within
+  0.5 ms) with a unit of the second. The unit ids do not correspond. Use only one
+  of the two when pooling sessions. The files do not say which sorting the paper
+  used. No other two files have equal sample times.
 - **Speed-filtered times.** The authors removed every sample slower than
   5 cm/s, so `rec.times` has gaps: 173 longer than 0.02 s in the default
   session, the longest 253 s. `compute_spatial_rates` with its default
