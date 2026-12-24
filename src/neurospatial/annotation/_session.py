@@ -2,6 +2,7 @@
 
 import warnings
 from collections.abc import Callable
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from typing_extensions import override
@@ -73,21 +74,22 @@ def run_annotation_session(
     discarded: list[Exception] = []
     window = viewer.window._qt_window
     loop = QEventLoop()
-    # napari's own close handler runs after this filter and can still cancel
-    # the close, for example from its confirm-close dialog. An accepted close
-    # hides the window while that close is being delivered.
-    closing = [False]
+    # napari's own close handler runs after the guard below and can still cancel
+    # the close, for example from its confirm-close dialog. Only an accepted
+    # close deletes the window, so its deletion is what ends the session.
+    window_deleted = [False]
 
-    def close_delivered() -> None:
-        closing[0] = False
+    def on_window_deleted(*_args: object) -> None:
+        window_deleted[0] = True
+        loop.quit()
+
+    window.destroyed.connect(on_window_deleted)
 
     class DraftCloseGuard(QObject):  # type: ignore[misc, unused-ignore]
         @override
         def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
             if event is None:
                 return False
-            if event.type() == QEvent.Type.Hide and closing[0]:
-                loop.quit()
             if event.type() == QEvent.Type.Close:
                 # Only the attempt that actually closes the window counts.
                 results.clear()
@@ -111,8 +113,6 @@ def run_annotation_session(
                         return True
                     results[:] = [result]
                     caught[:] = recorded
-                closing[0] = True
-                QTimer.singleShot(0, close_delivered)
             return False
 
     guard = DraftCloseGuard(window)
@@ -122,12 +122,18 @@ def run_annotation_session(
     QTimer.singleShot(0, viewer.reset_view)
     try:
         napari.run()
-        if window.isVisible():
+        if not window_deleted[0]:
             # An IPython or PyCharm event loop makes napari.run return at once.
             loop.exec()
     finally:
-        window.removeEventFilter(guard)
-        viewer.close()
+        if window_deleted[0]:
+            # Closing still shuts down the viewer's slicing threads, then
+            # fails on the window that is already gone.
+            with suppress(RuntimeError):
+                viewer.close()
+        else:
+            window.removeEventFilter(guard)
+            viewer.close()
     if discarded:
         msg = f"Annotations were discarded without saving: {discarded[0]}"
         raise RuntimeError(msg) from discarded[0]
