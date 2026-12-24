@@ -82,12 +82,14 @@ here should be run again.
   whose times all fall before or after the animation gives a warning.
 - Overlays on polar environments interpolate the angle the short way around the
   circle and draw every angle within the environment's own range.
-- `calibrate_from_landmarks` takes `flip_y=`, and `calibrate_video(flip_y=)`
-  applies to landmarks too, so tracking whose y axis points down can be calibrated
-  with `flip_y=False`. Landmarks that clearly show the other direction raise, for
-  every arena shape: either `flip_y` is wrong, or the pixel and environment points
-  are listed in a different order. Before, some misordered landmarks gave a wrong
-  calibration without an error.
+- `calibrate_from_landmarks` takes `flip_y=` (default True: the environment's y
+  increases up the image; pass False if it increases down the image), and
+  `calibrate_video(flip_y=)` applies to landmarks too. Landmarks that fit only the
+  other direction raise, because corners listed in a different order in the two
+  arrays would otherwise give a mirrored calibration with no residual. Affine fits
+  that come out mirrored are refused as well.
+- Landmarks that fit poorly give a warning that names the likely cause: points
+  paired in a different order, or a rigid fit on landmarks at another scale.
 - Exported GIFs play at the requested frame rate. Above 50 fps, more than GIF can
   hold, a warning says so.
 - Heading arrows and point regions have the same screen size in centimeters and
