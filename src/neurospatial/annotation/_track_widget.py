@@ -1194,6 +1194,12 @@ class TrackGraphWidget:
 
     def sync_from_state(self) -> None:
         """Synchronize widget UI from current state."""
+        if self._state.layout_notice is not None:
+            from napari.utils.notifications import show_info
+
+            show_info(self._state.layout_notice)
+            self._state.layout_notice = None
+
         self._edge_spacing_spin.setSuffix(
             " cm" if self._calibration is not None else " pixels"
         )

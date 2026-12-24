@@ -300,3 +300,59 @@ def test_calibration_of_another_frame_size_is_refused(monkeypatch):
         monkeypatch, use, calibration=_calibration((640, 480)), **two_nodes
     )
     np.testing.assert_allclose(result.node_positions, [(50, 120), (150, 120)])
+
+
+T_MAZE = {
+    "initial_nodes": np.array([[300, 300], [300, 100], [200, 100], [400, 100]], float),
+    "initial_edges": [(0, 1), (1, 2), (1, 3)],
+}
+
+
+def test_user_is_told_when_a_layout_set_by_hand_is_dropped(monkeypatch):
+    """Each edit that discards it says so once; choosing Auto or undo does not."""
+    told = []
+    monkeypatch.setattr("napari.utils.notifications.show_info", told.append)
+
+    def use(editor):
+        widget, state = editor.widget, editor.state
+        editor.open_edge_order()
+
+        def set_by_hand():
+            widget._reset_to_auto_btn.click()
+            editor.select_order_row(1)
+            editor.set_gap(30.0)
+            assert state.edge_spacing_override == [0.0, 30.0]
+            assert told == []
+
+        set_by_hand()
+        editor.choose_node(0)
+        widget._set_start_btn.click()  # Node 0 is already the origin.
+        assert state.edge_spacing_override == [0.0, 30.0]
+        assert told == []
+
+        editor.select_on_image(2)
+        editor.press("Shift-S")
+        assert state.start_node == 2
+        assert state.edge_spacing_override is None
+        assert len(told) == 1
+        assert "gaps" in told.pop()
+
+        set_by_hand()
+        editor.select_order_row(2)
+        widget._move_up_btn.click()
+        assert state.edge_spacing_override is None
+        assert len(told) == 1
+        assert "gaps" in told.pop()
+        editor.press("Control-Z")
+        assert state.edge_spacing_override == [0.0, 30.0]
+        assert told == []
+
+        editor.press("Control-Shift-Z")
+        assert state.edge_order_override is not None
+        editor.select_order_row(0)
+        widget._move_down_btn.click()  # No gaps to lose this time.
+        widget._reset_to_auto_btn.click()
+        assert state.edge_order_override is None
+        assert told == []
+
+    run_track_editor(monkeypatch, use, **T_MAZE)

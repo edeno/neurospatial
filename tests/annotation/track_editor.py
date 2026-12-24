@@ -79,6 +79,14 @@ class TrackEditor:
         """Select nodes on the image."""
         self.nodes.selected_data = set(indices)
 
+    def open_edge_order(self) -> None:
+        """Check the Edge Order group, which enables its controls."""
+        from qtpy.QtWidgets import QGroupBox
+
+        for group in self.widget.findChildren(QGroupBox):
+            if group.isCheckable():
+                group.setChecked(True)
+
     def select_order_row(self, row: int) -> None:
         """Click a row of the Edge Order list."""
         self.widget._edge_order_list.setCurrentRow(row)

@@ -137,3 +137,82 @@ def test_automatic_order_from_every_start_covers_every_edge_once():
         np.testing.assert_array_equal(gaps == 0, joined)
         if start not in (4, 10):  # nodes without an edge
             assert order[0][0] == start
+
+
+def _t_maze_drawn_from_the_junction():
+    """Junction 0, side arm 0-1, and arm 0-2-3 of two edges, each 100 long."""
+    state = TrackBuilderState()
+    for x, y in [(0, 0), (0, 100), (100, 0), (200, 0)]:
+        state.add_node(float(x), float(y))
+    for edge in [(0, 1), (0, 2), (2, 3)]:
+        assert state.add_edge(*edge)
+    return state
+
+
+def test_moving_the_start_node_discards_gaps_set_for_the_old_order():
+    """A gap set between two arms does not end up inside continuous track."""
+    state = _t_maze_drawn_from_the_junction()
+    state.set_edge_spacing([30.0, 0.0])
+    before = state._snapshot()
+
+    state.set_start_node(3)
+
+    # From node 3 the track is one run, 3-2-0-1, with nothing to separate.
+    result = build_track_graph_result(state, None)
+    assert result.edge_order == [(3, 2), (2, 0), (0, 1)]
+    np.testing.assert_array_equal(result.edge_spacing, [0.0, 0.0])
+    env = result.to_environment(bin_size=5.0)
+    np.testing.assert_allclose(
+        env.to_linear(np.array([[199.0, 0.0], [0.0, 99.0]])), [1.0, 299.0]
+    )
+    assert "gaps" in state.layout_notice
+    assert "edge order" not in state.layout_notice
+    assert state.undo()
+    assert state._snapshot() == before
+
+
+def test_moving_the_start_node_moves_the_origin_of_a_hand_ordered_track():
+    """Linear position begins at the start node the user chose."""
+    state = TrackBuilderState()
+    for x in (0.0, 100.0, 200.0):
+        state.add_node(x, 0.0)
+    state.add_edge(0, 1)
+    state.add_edge(1, 2)
+    state.set_edge_order([(0, 1), (1, 2)])
+
+    state.set_start_node(2)
+
+    env = build_track_graph_result(state, None).to_environment(bin_size=5.0)
+    np.testing.assert_allclose(env.to_linear(np.array([[199.0, 0.0]])), [1.0])
+    assert "edge order" in state.layout_notice
+
+
+@pytest.mark.parametrize("start", [None, 3])
+def test_confirming_the_start_node_keeps_a_manual_layout(start):
+    """Only a change of start node discards the order and gaps set by hand."""
+    state = _t_maze_drawn_from_the_junction()
+    if start is not None:
+        state.set_start_node(start)
+    order = [(3, 2), (2, 0), (0, 1)]
+    state.set_edge_order(order)
+    state.set_edge_spacing([0.0, 20.0])
+
+    state.set_start_node(0 if start is None else start)
+
+    result = build_track_graph_result(state, None)
+    assert result.edge_order == order
+    np.testing.assert_array_equal(result.edge_spacing, [0.0, 20.0])
+    assert state.layout_notice is None
+
+
+def test_reordering_edges_discards_the_gaps_between_the_old_neighbors():
+    """Gaps are stored by position, so they cannot follow the edges."""
+    state = _t_maze_drawn_from_the_junction()
+    state.set_edge_spacing([30.0, 0.0])
+
+    state.set_edge_order([(0, 2), (2, 3), (0, 1)])
+
+    result = build_track_graph_result(state, None)
+    np.testing.assert_array_equal(result.edge_spacing, [0.0, 15.0])
+    assert result.to_environment(bin_size=5.0).n_bins == 60
+    assert "gaps" in state.layout_notice

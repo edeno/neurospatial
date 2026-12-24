@@ -510,9 +510,14 @@ Automatic gaps follow the selected edge order: 15 units wherever an edge does
 not begin where the previous one ends. A track in separate pieces can be
 returned, for example two mazes in one image, but a missed connection looks the
 same: the panel and the **Check Annotations** dialog name the pieces and any
-nodes without an edge, so you can join them. Adding a
-node keeps a manual edge order and gaps; adding or deleting edges, or deleting
-nodes, returns to the automatic layout.
+nodes without an edge, so you can join them.
+
+Adding or moving a node, or confirming the start node already in use, keeps an
+edge order and gaps you set by hand. Adding or deleting edges, deleting nodes, or
+choosing another start node returns to the automatic layout. Moving an edge in
+the order returns to automatic gaps, so set the order first and the gaps after
+it. The editor says when it discards a manual order or gaps, and undo restores
+them.
 
 Saving or closing either editor validates the draft before the editor closes.
 If it cannot be saved, a dialog says why: choose "Keep Editing" to fix it, or
