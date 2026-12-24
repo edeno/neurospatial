@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.annotation.track_editor import run_track_editor
+from .track_editor import run_track_editor
 
 pytestmark = pytest.mark.gui
 

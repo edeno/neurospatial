@@ -315,7 +315,7 @@ def test_video_scene(tmp_path):
         tmp_path / "scene.html", fps=10, dpi=100, embed=False, frames_dir=frames
     )
     exported = sorted(frames.glob("frame_*.png"))
-    assert len(exported) == 20
+    assert len(exported) == 21  # both ends of the 2 s
     sheet = np.hstack([cv2.imread(str(p)) for p in exported[::5]])
     path = tmp_path / "frame_sheet.png"
     assert cv2.imwrite(str(path), sheet)  # for the person who verifies the video
