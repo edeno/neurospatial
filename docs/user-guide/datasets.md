@@ -94,7 +94,10 @@ returns, the loader checks the session:
 - **Refusing checks.** The *clock* check refuses a session whose spikes fall
   outside the tracked span (or an untracked epoch such as sleep), or whose
   events or epochs fall outside the whole recording, from its first tracking
-  sample or spike to its last (an event during sleep is on the clock). The *units* check refuses a session whose largest position span or
+  sample or spike to its last (an event during sleep is on the clock). Where
+  the file has its own table of epochs covering the whole recording
+  (`rec.recorded_span`), spikes, events or sleep scoring that run past it are
+  refused too. The *units* check refuses a session whose largest position span or
   sampling rate disagrees with what a source states. Both raise
   `DatasetCheckError`, which gives the numbers and the argument that loads the
   session anyway.

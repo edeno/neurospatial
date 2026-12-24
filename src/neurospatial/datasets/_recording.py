@@ -240,6 +240,12 @@ class Recording(ReadOnlyArraysMixin):
     epochs : Mapping[str, ndarray]
         Named epochs, each shape (n, 2): [start, stop) rows in seconds with
         start < stop.
+    recorded_span : tuple of float or None
+        ``(start, stop)`` in seconds: the first start and last stop of the
+        file's own table of recording epochs, where the loader reads one that
+        covers the whole recording, sleep included. Spikes, events or sleep
+        scoring past it are on another clock than the table, so the clock
+        check refuses the session. None where the file has no such table.
     events : Mapping[str, ndarray]
         Named event times, shape (n,), or intervals, shape (n, 2), in
         seconds.
@@ -332,6 +338,7 @@ class Recording(ReadOnlyArraysMixin):
     headings: NDArray[np.float64] | None = None
     heading_source: str = ""
     epochs: Mapping[str, NDArray[np.float64]] = field(default_factory=dict)
+    recorded_span: tuple[float, float] | None = None
     events: Mapping[str, NDArray[np.float64]] = field(default_factory=dict)
     trials: Intervals[Any] | None = None
     linearized: NDArray[np.float64] | None = None

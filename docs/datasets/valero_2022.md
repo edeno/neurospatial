@@ -77,7 +77,7 @@ comes from its Methods; the numbers quoted from the main text say so.
 | --- | --- | --- |
 | positions: the file's `SpatialSeriesRaw` as stored, in cm | stated | The file's unit. The head is tracked, so samples spread beyond the 6.35 cm track width. |
 | times: the position timestamps; the video's frame times follow them | inferred | The video `ImageSeries` holds the same frames (as many as position samples) on a clock 22.55 to 23.12 s earlier. The spikes are on the position clock, so the overlay follows it. |
-| epochs: the file's epochs, those holding the tracking as `track` (two in sessions that run the track twice), the others as `epoch_<k>`; the stretches of a track epoch without positions as `track_before_tracking` and `track_after_tracking`; `SleepStates` as `wake`, `nrem`, `rem` | stated | The file's epochs table, position timestamps and SleepStates labels. |
+| epochs: the file's epochs, those holding the tracking as `track` (two in sessions that run the track twice), the others as `epoch_<k>`; the table's span as `rec.recorded_span`; the stretches of a track epoch without positions as `track_before_tracking` and `track_after_tracking`; `SleepStates` as `wake`, `nrem`, `rem` | stated | The file's epochs table, position timestamps and SleepStates labels. |
 | events: `ripples`, the `RippleTimeIntervals` rows, [start, stop) in s | stated | The file. |
 | `units["brain_region"]`: CA1 for every unit | inferred | The electrodes table gives the locations; the units table names no electrode or location. |
 | environment: the stated 110 cm track as a one-edge graph along the samples' principal axis, between their 0.5th and 99.5th percentiles, 2.5 cm bins | inferred | The file states no origin or rotation; its reference frame is "Arbitrary, camera". |
@@ -149,8 +149,20 @@ default session +1 to +3 frames, 0.837 cm against 0.946 cm at lag 0: the
 position may trail the LED by 33 to 100 ms), and that the video is shown mirrored from the
 raw file, since the file's y grows down the camera's rows.
 
-One session, `sub-fCamk2_ses-fCamk2-201013-sess2`, has an epoch that ends 50 s
-after the recording, so it loads only with `accept_failed_checks=("clock",)`.
+**The clock check refuses two sessions.**
+
+- `sub-fCamk2_ses-fCamk2-201015-sess4`: the spikes and sleep states are on
+  another clock than the positions and epochs. They end 3,955.5 s after the
+  file's epochs table, the length of its first epoch; in the other 27 files
+  they end with it or before. As stored, rate maps of alternate 60 s blocks of
+  running do not agree (median correlation -0.05 over 46 maps, by direction);
+  with the spikes 3,955.5 s earlier they do (0.76, against 0.06 at 3,900 s and
+  0.19 at 3,970 s). No source states the offset, and it would leave the first
+  3,955.5 s of spikes before time 0, so the loader refuses the session rather
+  than shift it. `accept_failed_checks=("clock",)` loads the times as stored:
+  do not compute rate maps from them.
+- `sub-fCamk2_ses-fCamk2-201013-sess2` has an epoch that ends 50 s
+  after the recording, so it loads only with `accept_failed_checks=("clock",)`.
 
 ## Analysis choices
 
