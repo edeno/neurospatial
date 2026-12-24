@@ -95,7 +95,10 @@ returns, the loader checks the session:
   outside the tracked span (or an untracked epoch such as sleep), or whose
   events or epochs fall outside the whole recording, from its first tracking
   sample or spike to its last (an event during sleep is on the clock). The *units* check refuses a session whose largest position span or
-  sampling rate disagrees with what a source states. Both raise
+  sampling rate disagrees with what a source states. The span leaves out the
+  farthest 0.1% of samples at either end of each axis: a wrong unit moves every
+  sample, a tracking glitch only a few. Where only those few reach past the
+  stated range, the session loads and "Watch out" gives both spans. Both checks raise
   `DatasetCheckError`, which gives the numbers and the argument that loads the
   session anyway.
 - **Warning checks.** Samples at exactly the origin, runs of identical

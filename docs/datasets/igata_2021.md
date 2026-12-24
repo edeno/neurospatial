@@ -91,9 +91,11 @@ unevenly enough to lift the median by 1.2%.
 
 ## Watch out
 
-- **Two sessions fail the units check.** `190910_detourG01` and
-  `190920_detourG01` span 182 cm, past the 168 cm the check allows (140 cm + 20%).
-  They have no units. `accept_failed_checks=("units",)` loads them.
+- **Stray samples in two sessions.** The tracked positions of
+  `190910_detourG01` and `190920_detourG01` span 182 cm from end to end, past the
+  168 cm the units check allows (140 cm + 20%). About 30 samples in each make
+  the difference: without the farthest 0.1% at either end the spans are 150 and
+  144 cm. Both load, with a watch-out giving these numbers. They have no units.
 - **No sorted units on most days.** Twenty-five sessions have none; a watch-out
   says so.
 - **Stimulation.** The archive does not say whether a day's pulses followed each

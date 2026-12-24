@@ -150,9 +150,10 @@ ax.set(xlabel="x (cm)", ylabel="y (cm)", zlabel="z (cm)")
   recording (its first to last sample or spike), so a per-epoch rate over
   `epochs["square2"]` covers the data, not the listed part. The summary
   gives the listed and the clipped row.
-- **A session refused by the checks.** `951_13092018` fails the units check:
-  its positions span 207.7 cm in y, past the stated 201.6 cm. It loads with
-  `accept_failed_checks=("units",)`.
+- **Stray samples in one session.** The positions of `951_13092018` span
+  207.7 cm in y from end to end, past the stated 201.6 cm. Without the farthest
+  0.1% of samples at either end the largest span is 180.8 cm, so the session
+  loads, with a watch-out giving both numbers.
 - **Unknown configuration.** `896_16012018`'s `config3.lattice_type` is
   `'atrack'`, which no source read describes, and its `pov` holds no value, so
   its mm rests on the lattice's size alone.
