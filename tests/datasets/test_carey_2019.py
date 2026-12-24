@@ -308,19 +308,25 @@ def test_headstage_rows_are_cut_to_the_recording():
     assert kept.tolist() == [[3.0, 5.0], [8.0, 100.0]]
 
 
-def test_lfp_reader_scales_each_channel_by_its_own_header(tmp_path):
-    def write(name, volts_per_bit, value):
+def test_lfp_reader_gives_each_channels_input_voltage(tmp_path):
+    """One voltage, stored inverted on a tetrode channel and as it is on a reference.
+
+    The tetrode files say InputInverted True and the reference files False, as
+    in the default session, so 1 uV at both inputs is stored as -10 and +5.
+    """
+
+    def write(name, volts_per_bit, inverted, value):
         record = struct.pack("<QIII", 1_000_000, 0, 2000, SAMPLES_PER_RECORD)
         record += np.full(SAMPLES_PER_RECORD, value, dtype="<i2").tobytes()
-        header = f"-ADBitVolts {volts_per_bit}\n".encode()
+        header = f"-ADBitVolts {volts_per_bit}\n-InputInverted {inverted}\n".encode()
         path = tmp_path / name
         path.write_bytes(header.ljust(HEADER_BYTES, b"\0") + record)
         return path
 
-    first = write("R050-2014-03-29-CSC03a.ncs", 1e-7, 10)
-    second = write("R050-2014-03-29-HS1R1.ncs", 2e-7, 10)
+    first = write("R050-2014-03-29-CSC03a.ncs", 1e-7, True, -10)
+    second = write("R050-2014-03-29-HS1R1.ncs", 2e-7, False, 5)
     samples, times = carey_2019.read_session_lfp((first, second), ("HS1R1", "CSC03a"))
-    assert samples[0] == pytest.approx([2.0, 1.0])
+    assert samples[0] == pytest.approx([1.0, 1.0])
     assert times[0] == pytest.approx(1.0)
 
 
@@ -405,6 +411,26 @@ def test_spikes_share_the_lfps_clock(rec, paper):
     per_bin = np.diff(lags, axis=1).sum(axis=0)
     assert np.argmax(per_bin) in (14, 15)  # the two bins around the centre
     assert per_bin.max() > 3 * np.median(per_bin)
+
+
+@pytest.mark.realdata
+def test_sharp_waves_have_one_polarity_on_tetrodes_and_reference(rec):
+    """Tetrode and reference channels agree in sign at the hand-labelled ripples.
+
+    Their files' InputInverted differ. The lab's own reading of them, without
+    the field, puts the sharp wave negative on one and positive on the other.
+    """
+    from scipy.signal import butter, sosfiltfilt
+
+    samples, times = rec.lfp.fetch(("CSC05b", "CSC11a", "HS1R2"))
+    slow = sosfiltfilt(
+        butter(2, [2, 30], "bandpass", fs=rec.lfp.sampling_rate, output="sos"),
+        samples,
+        axis=0,
+    )
+    centres = np.mean(rec.events["hand_labelled_swr"], axis=1)
+    at_ripples = slow[np.searchsorted(times, centres)].mean(axis=0)
+    assert np.all(at_ripples > 50.0), at_ripples
 
 
 def _drawn_point_offset(path) -> float:

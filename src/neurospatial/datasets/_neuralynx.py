@@ -7,12 +7,15 @@ text header, then big-endian timestamps in units of 100 microseconds, 32-bit
 as a rule and 64-bit in some files.
 Each function reads one file and returns what it stores, in seconds and in the
 file's own values: choosing a scale or a rule for missing samples is the
-loader's.
+loader's (:func:`microvolts_per_unit` gives the signed scale a ``.ncs`` header
+states).
 """
 
 from __future__ import annotations
 
 import os
+import warnings
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -21,6 +24,7 @@ from numpy.typing import NDArray
 
 __all__ = [
     "VideoTrack",
+    "microvolts_per_unit",
     "read_events",
     "read_lfp",
     "read_spike_times",
@@ -133,7 +137,9 @@ def read_lfp(
     Returns
     -------
     samples : ndarray of int16, shape (n_time,)
-        The stored values; ``ADBitVolts`` in the header scales them to volts.
+        The stored values, negated voltage where the header says
+        ``InputInverted True``; :func:`microvolts_per_unit` gives the scale
+        and the sign.
     times : ndarray, shape (n_time,)
         Seconds on the acquisition clock.
     header : dict of str to str
@@ -153,6 +159,70 @@ def read_lfp(
     valid = np.arange(SAMPLES_PER_RECORD) < records["n_valid"][:, None]
     times = (starts[:, None] + offsets)[valid]
     return records["samples"][valid], times, read_header(path)
+
+
+def microvolts_per_unit(
+    header: Mapping[str, str], path: str | os.PathLike[str]
+) -> float:
+    """Microvolts per stored unit of a ``.ncs`` file, negative for an inverted input.
+
+    ``ADBitVolts`` x 1e6, times -1 where the header says ``InputInverted
+    True``: Neuralynx's Cheetah Reference Guide (``-SetInputInverted``) says
+    of True that "Cheetah will automatically invert incoming AD data before it
+    is processed", so the stored values are the negated voltage. Neo's
+    ``neuralynxrawio`` negates the gain for the same field. The channels of one
+    session can differ, so it is read for each file.
+
+    Parameters
+    ----------
+    header : Mapping[str, str]
+        The file's header (:func:`read_lfp`).
+    path : str or path
+        The file, for messages.
+
+    Returns
+    -------
+    float
+        Multiplied by a stored value, the voltage at the input in microvolts.
+
+    Raises
+    ------
+    ValueError
+        If the header has no ``ADBitVolts``, or an ``InputInverted`` that is
+        neither True nor False.
+
+    Warns
+    -----
+    UserWarning
+        If the header has no ``InputInverted``: the sign is then the stored
+        one, and the channel's polarity is not known.
+
+    Examples
+    --------
+    >>> header = {"ADBitVolts": "1e-07", "InputInverted": "True"}
+    >>> round(microvolts_per_unit(header, "CSC1.ncs"), 6)
+    -0.1
+    """
+    name = Path(path).name
+    if "ADBitVolts" not in header:
+        msg = f"{name}: its header has no ADBitVolts, so its values have no scale"
+        raise ValueError(msg)
+    scale = float(header["ADBitVolts"]) * 1e6
+    inverted = header.get("InputInverted")
+    if inverted is None:
+        warnings.warn(
+            f"{name}: its header has no InputInverted, so whether the stored "
+            "values are the voltage or its negative is not known. They are "
+            "returned with the stored sign; do not compare this channel's phase "
+            "or polarity with another's.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return scale
+    if inverted.lower() not in ("true", "false"):
+        msg = f"{name}: InputInverted is {inverted!r}, neither True nor False"
+        raise ValueError(msg)
+    return -scale if inverted.lower() == "true" else scale
 
 
 def read_video_track(path: str | os.PathLike[str]) -> VideoTrack:

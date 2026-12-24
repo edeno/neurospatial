@@ -35,8 +35,11 @@ What the loader converts:
   mirrored. A frame with ``x`` or ``y`` 0 is the format's mark for no
   detection and is NaN (``LoadPos.m``, ``removeZeros``, drops them).
 - LFP: stored values x ``ADBitVolts``, microvolts, 2 kHz, each record's
-  timestamp plus the sample's place in it. Channels ``CSC*`` are tetrode
-  channels and ``HS*R*`` the reference channels.
+  timestamp plus the sample's place in it, negated where the file's header says
+  ``InputInverted True``, so every channel is the voltage at its input. Channels
+  ``CSC*`` are tetrode channels, inverted in the default session's files, and
+  ``HS*R*`` the reference channels, not inverted there. ``LoadCSC.m`` ignores
+  the field, so its tetrode channels have the opposite sign.
 - headings: none; the tracker's angle field does not follow movement.
 
 The declared environment is the T-maze as a graph of the authors' two drawn
@@ -79,6 +82,7 @@ from neurospatial.datasets._lfp import LFPSource
 from neurospatial.datasets._neuralynx import (
     _spike_words,
     is_64_bit,
+    microvolts_per_unit,
     read_events,
     read_lfp,
     read_spike_times,
@@ -316,7 +320,8 @@ def read_session_lfp(
     Returns
     -------
     samples : ndarray, shape (n_time, n_channels)
-        Microvolts: stored values times the header's ``ADBitVolts`` times 1e6.
+        Microvolts: stored values times each file's ``ADBitVolts`` times 1e6,
+        negated where its header says ``InputInverted True``.
     times : ndarray, shape (n_time,)
         Seconds on the acquisition clock.
 
@@ -333,7 +338,7 @@ def read_session_lfp(
             msg = f"{channel} does not share the times of {channels[0]}"
             raise ValueError(msg)
         times = clock
-        columns.append(stored * float(header["ADBitVolts"]) * 1e6)
+        columns.append(stored * microvolts_per_unit(header, files[channel]))
     assert times is not None  # fetch asks for at least one channel
     return np.column_stack(columns), times
 
@@ -608,10 +613,15 @@ def _lfp_source(entry: SessionEntry, keys: dict[str, Any], folder: Path) -> LFPS
         channels={name: described(name) for name in held},
         unit="uV",
         unit_basis=Conversion(
-            "LFP: stored int16 x the file's ADBitVolts x 1e6, in microvolts",
+            "LFP: stored int16 x the file's ADBitVolts x 1e6, in microvolts, "
+            "negated where the file's header says InputInverted True",
             "stated",
-            "each .ncs header's ADBitVolts, volts per stored unit; LoadCSC.m at "
-            "the commit the paper pins scales the same way",
+            "each .ncs header's ADBitVolts, volts per stored unit, and "
+            "InputInverted, of which Neuralynx's Cheetah Reference Guide says "
+            "'Cheetah will automatically invert incoming AD data before it is "
+            "processed'. LoadCSC.m at the commit the paper pins applies "
+            "ADBitVolts and not InputInverted, so its inverted channels have the "
+            "opposite sign",
         ),
         times_basis=Conversion(
             "LFP times: each record's timestamp in microseconds, plus k / 2000 s "
@@ -764,6 +774,12 @@ def _watch_outs(
         "clusters (units['quality']). The paper's code loads them, and its count "
         "of cells includes them; filter them if you want well-isolated units.",
         _heading_note(times, positions, angle),
+        "rec.lfp is the voltage at each channel's input: a channel whose .ncs "
+        "header says InputInverted True is negated. The lab's LoadCSC.m does not "
+        "do this, so its LFP, and the paper's, has the opposite sign on those "
+        "channels. In R050-2014-03-29 they are all the tetrode channels (CSC*) "
+        "and none of the reference channels (HS*R*). Power, and so ripple "
+        "detection, does not depend on the sign.",
     ]
     if gaps.size:
         notes.append(

@@ -79,7 +79,7 @@ the archive's `README.txt` and `datapackage.json`; the files; the paper's code
 | spike times: `.t` and `._t` big-endian `uint32` / 10,000, in s | stated | Each file's header: tenths of a millisecond. The two extensions are `units["quality"]`, `good` and `questionable` |
 | positions: pixels / `keys.m` `convFact`, in cm | stated | `keys.m`, and the authors' trajectories in pixels and cm differ by exactly these factors |
 | frames with x or y 0 are NaN | stated | 0 is the file's own mark for no detection, which the lab's `LoadPos.m` drops by default |
-| LFP: stored values x `ADBitVolts` x 1e6, in microvolts, 2 kHz | stated | Each `.ncs` header. On the default session the times equal the paper's candidate file |
+| LFP: stored values x `ADBitVolts` x 1e6, in microvolts, 2 kHz, negated where the header says `InputInverted True` | stated | Each `.ncs` header, and Neuralynx's [Cheetah Reference Guide](https://neuralynx.com/documents/CheetahReferenceGuide.pdf) on `-SetInputInverted`: "Cheetah will automatically invert incoming AD data before it is processed". On the default session the times equal the paper's candidate file |
 | environment: the T-maze from the authors' drawn left and right trajectories, 3 cm bins | stated | `metadata.coord`, against `keys.m`'s lengths |
 | `track_width`: twice the 99% quantile of trial samples' distance from the track | inferred | A placement tolerance, 54.7 cm on the default session, 38 to 118 cm over the sessions. No source states the track's width, and trials include moments off it |
 | 48 spike files of `R064-2015-04-23` read as 64-bit | inferred | Their headers do not say so, but every other 32-bit word is 0 |
@@ -110,6 +110,13 @@ cm, within 30%, since the head and the pedestals reach past the maze.
 - **The LFP lags the spikes by about 2 ms.** The headers state a 1984 us filter
   delay with compensation disabled. Neither the lab's code nor the loader
   removes it.
+- **LFP polarity differs from the lab's code.** In the default session all 16
+  tetrode channels (`CSC*`) were stored inverted and the 4 reference channels
+  (`HS*R*`, one of them `rec.params["theta_channel"]`) were not. The loader undoes
+  this for each file, so every channel is the voltage at its input and phases can
+  be compared between channels. The lab's `LoadCSC.m` ignores the field: its
+  tetrode LFP has the opposite sign, and its theta phase is half a cycle away.
+  Ripple detection uses power, which has no sign.
 - **R042's spikes are cut.** The spike files leave out the times the rat ate;
   `rec.epochs["spikes_kept"]` holds what is left, so a silence outside it is not
   silence. R042 was also recorded referenced to ground, and its stem is shorter.
