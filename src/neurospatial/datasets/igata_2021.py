@@ -116,6 +116,9 @@ MIN_SPEED = 5.0
 DT = 0.49
 #: The paper's LFP rate, Hz.
 LFP_HZ = 2000.0
+#: A file's LFP covers its frames when the two lengths agree to this many ms;
+#: they do within 1 ms, or the LFP stops seconds early.
+LFP_SPAN_TOLERANCE = 5.0
 #: Files with these names are the five rats' learning days.
 LEARNING_RATS = {"180912": 1, "180824": 2, "180208": 3, "180303": 4, "180107": 5}
 #: A gap between files beyond this many seconds is a file missing from the
@@ -185,6 +188,7 @@ class _File(NamedTuple):
     spikes: list[NDArray[np.float64]]
     string: str
     stimulation: NDArray[np.float64]
+    n_lfp: int
 
 
 def _latin1(text: str, encoding: str = "latin1") -> bytes:
@@ -275,6 +279,7 @@ def _read_file(path: Path) -> _File:
             if "trial_stim" in data.files
             else np.zeros(0)
         )
+        n_lfp = data["lfp"].size
     return _File(
         match["kind"],
         int(match["number"]),
@@ -282,6 +287,7 @@ def _read_file(path: Path) -> _File:
         _read_spikes(path),
         string,
         stimulation,
+        n_lfp,
     )
 
 
@@ -641,10 +647,8 @@ def read_lfp(
     samples : ndarray, shape (n_time, n_channels)
         As stored.
     times : ndarray, shape (n_time,)
-        Seconds. A file's ``n`` samples are spread evenly from its first frame
-        up to, but not reaching, its last, since a file's length is within 1 ms
-        of its span at 2 kHz but a step past the next file's first frame would
-        break the clock's order.
+        Seconds, 2 kHz from each file's first frame; see :func:`_lfp_clock`.
+        Where a file's LFP stops before its last frame, the rest is a gap.
 
     Raises
     ------
@@ -670,11 +674,44 @@ def read_lfp(
                     msg = f"{Path(path).name} holds no channel {channel!r}"
                     raise ValueError(msg)
         columns.append(np.stack(rows, axis=1).astype(np.float64))
-        clocks.append(
-            np.linspace(frames[0], frames[-1], columns[-1].shape[0], endpoint=False)
-            / 1e3
-        )
+        clocks.append(_lfp_clock(columns[-1].shape[0], frames[0], frames[-1]) / 1e3)
     return np.concatenate(columns), np.concatenate(clocks)
+
+
+def _lfp_shortfall(n_samples: int, first: float, last: float) -> float:
+    """How much of a file's span, ms, its LFP leaves uncovered at 2 kHz."""
+    return last - first - n_samples / LFP_HZ * 1e3
+
+
+def _lfp_clock(n_samples: int, first: float, last: float) -> NDArray[np.float64]:
+    """The times of a file's LFP samples: 2 kHz from its first frame.
+
+    Where the samples cover the file, they are fitted to its span, up to but not
+    reaching its last frame: the two lengths differ by up to 1 ms, and a step
+    past the next file's first frame would break the clock's order. Samples
+    that cover only part of the file keep their 2 kHz times.
+
+    Parameters
+    ----------
+    n_samples : int
+    first, last : float
+        The file's first and last frames, ms.
+
+    Returns
+    -------
+    ndarray, shape (n_samples,)
+        ms, on the frames' clock.
+
+    Examples
+    --------
+    >>> _lfp_clock(4, 100.0, 102.0).tolist()
+    [100.0, 100.5, 101.0, 101.5]
+    >>> _lfp_clock(4, 100.0, 5000.0).tolist()
+    [100.0, 100.5, 101.0, 101.5]
+    """
+    if abs(_lfp_shortfall(n_samples, first, last)) <= LFP_SPAN_TOLERANCE:
+        return np.linspace(first, last, n_samples, endpoint=False)
+    return first + np.arange(n_samples) / LFP_HZ * 1e3
 
 
 def _in_time_order(sources: Any) -> list[Path]:
@@ -743,11 +780,14 @@ def _lfp_source(
             "calls them only LFP",
         ),
         times_basis=Conversion(
-            "LFP times: each file's samples spread evenly over its span, from "
-            "its first frame, at the 2 kHz of the SI and the readme",
+            "LFP times: 2 kHz (the SI's and the readme's rate) from each file's "
+            "first frame, fitted to the span of its frames where the LFP covers it",
             "inferred",
             "each file's sample count over 2 kHz equals the span of its frames "
-            "within 1 ms, on every file of the five learning days",
+            "within 1 ms, on every file of the 40 sessions but three, whose LFP "
+            "is seconds shorter. In one of those, 190920_detourG01's return 61, "
+            "the artifact of its stimulation pulse is at the pulse's time on "
+            "this clock",
         ),
         reader=functools.partial(read_lfp),
         ripple_channels=(representative,),
@@ -796,6 +836,29 @@ def _gap_watch_out(gaps: NDArray[np.float64]) -> str | None:
         f"between files, up to {long.max():.1f} s: trial or return files are "
         "not in the archive there, so neither spikes nor LFP exist for that "
         "time, and the gaps stay gaps."
+    )
+
+
+def _short_lfp_watch_out(files: list[_File]) -> str | None:
+    """The files whose LFP stops before their frames do, and by how much."""
+    short = []
+    for file in files:
+        first, last = file.log[0, _TIME], file.log[-1, _TIME]
+        missing = _lfp_shortfall(file.n_lfp, first, last)
+        if missing > LFP_SPAN_TOLERANCE:
+            short.append(
+                f"{file.kind} {file.number} (the last {missing / 1e3:.1f} of "
+                f"{(last - first) / 1e3:.1f} s)"
+                if file.n_lfp
+                else f"{file.kind} {file.number} (all {(last - first) / 1e3:.1f} s)"
+            )
+    if not short:
+        return None
+    return (
+        f"The LFP is missing from {', '.join(short)}: the files hold "
+        "fewer samples than their frames span. rec.lfp.fetch() has a gap there. "
+        "The samples present are timed from the file's first frame, which is "
+        "inferred: no source says which part is missing."
     )
 
 
@@ -875,7 +938,11 @@ def load_session(
     if timeout.size:
         events["timeout"] = timeout[:, 0]
     watch_outs = [*WATCH_OUTS.get(entry.session, ()), *_GENERAL]
-    findings = (_led_watch_out(log[:, _LED], log), _gap_watch_out(stitched.gaps))
+    findings = (
+        _led_watch_out(log[:, _LED], log),
+        _gap_watch_out(stitched.gaps),
+        _short_lfp_watch_out(files),
+    )
     watch_outs.extend(finding for finding in findings if finding is not None)
     if stitched.stimulation.size:
         events["stimulation"] = stitched.stimulation

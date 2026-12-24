@@ -49,10 +49,15 @@ def _python2_pickle(trains):
     return pickle.dumps(array, protocol=2, fix_imports=True)
 
 
-def _write(path, log, trains, *, string="lUVa", stimulation=None, n_tetrodes=2):
-    """One ``.npz`` as the archive stores it, its ``spike`` pickled."""
+def _write(
+    path, log, trains, *, string="lUVa", stimulation=None, n_tetrodes=2, n_lfp=None
+):
+    """One ``.npz`` as the archive stores it, its ``spike`` pickled.
+
+    Its LFP covers its frames, unless ``n_lfp`` gives another number of samples.
+    """
     span_ms = log[-1, 0] - log[0, 0]
-    n_lfp = round(span_ms * 2)
+    n_lfp = round(span_ms * 2) if n_lfp is None else n_lfp
     lfps = np.vstack(
         [log[0, 0] + row * 1000.0 + np.arange(n_lfp) for row in range(n_tetrodes)]
     )
@@ -335,6 +340,38 @@ def test_lfp_is_read_on_request_in_the_order_asked(session):
     assert times[times < 1.16].size == 320
 
 
+def test_lfp_that_stops_early_keeps_its_times_and_leaves_a_gap(session):
+    """The samples a file has stay 0.5 ms apart; the rest of it has none."""
+    trial = _log(1000.0, 101)  # 4 s, with LFP for its first 1.5 s
+    returned = _log(5000.0, 51)  # 2 s, with no LFP
+    returned[0] = trial[-1]
+    second = _log(7040.0, 26)  # 1 s, whole
+    last = _log(8040.0, 2)
+    last[0] = second[-1]
+    _write(session / f"{SESSION}_trial001.npz", trial, [[], []], n_lfp=3000)
+    _write(session / f"{SESSION}_return001.npz", returned, [[], []], n_lfp=0)
+    _write(session / f"{SESSION}_trial002.npz", second, [[], []])
+    _write(session / f"{SESSION}_return002.npz", last, [[], []])
+
+    samples, times = read_lfp(tuple(session.glob("*.npz")), ("tet001",))
+
+    assert samples.shape == (3000 + 2000 + 80, 1)
+    np.testing.assert_allclose(times[:3000], 1.0 + np.arange(3000) / 2000)
+    np.testing.assert_allclose(times[3000:], 7.04 + np.arange(2080) / 2000)
+    (text,) = [w for w in _load(session).watch_outs if "LFP is missing" in w]
+    assert "trial 1 (the last 2.5 of 4.0 s), return 1 (all 2.0 s):" in text
+
+
+def test_lfp_covering_every_file_has_no_watch_out(session):
+    # The archive's lengths agree to 1 ms, not exactly.
+    trial = _log(1000.0, 5)
+    _write(session / f"{SESSION}_trial001.npz", trial, [[], []], n_lfp=322)
+    _write(session / f"{SESSION}_return001.npz", _log(1160.0, 3, x=104.0), [[], []])
+    assert not any("LFP is missing" in w for w in _load(session).watch_outs)
+    _, times = read_lfp(tuple(session.glob("*.npz")), ("tet001",))
+    assert np.all(np.diff(times) > 0)
+
+
 def test_lfp_rows_without_names_leave_only_the_representative(tmp_path):
     """Two files name five tetrodes over one row; which one is not said."""
     from neurospatial.datasets.igata_2021 import _representative
@@ -512,6 +549,18 @@ def test_trials_to_the_learning_point_match_the_paper():
     assert points.size == 5
     assert round(points.mean()) == 26
     assert round(points.std(ddof=1) / np.sqrt(points.size)) == 9
+
+
+@pytest.mark.realdata
+def test_lfp_that_stops_early_is_reported_and_not_stretched():
+    rec = load("igata_2021", "190827_detourS01")
+    (text,) = [w for w in rec.watch_outs if "LFP is missing" in w]
+    assert "trial 14 (the last 5.7 of 49.2 s)" in text
+    _, times = rec.lfp.fetch()
+    start = rec.trials.start[-1]
+    in_file = times[times >= start]
+    assert in_file.size == 87119
+    np.testing.assert_allclose(np.diff(in_file), 1 / 2000, atol=1e-6)
 
 
 @pytest.mark.realdata

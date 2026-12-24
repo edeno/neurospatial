@@ -77,7 +77,7 @@ The default is the session with the most units on a day the paper analysed.
 | epochs and events: runs of the `log` flags | stated | The readme names the columns. |
 | checkpoint: lattice `S` or `G` from the session's name | inferred | The flag rises in that lattice on every trial of the learning days. |
 | LFP: stored values, `unit="arbitrary"` | inferred | No source read gives a unit. They step by 0.25. |
-| LFP times: a file's samples spread evenly over its span | inferred | Sample count / 2 kHz equals the frames' span within 1 ms in the learning days' files. |
+| LFP times: 2 kHz from each file's first frame, fitted to the file's span where the LFP covers it | inferred | Sample count / 2 kHz equals the frames' span within 1 ms in every file of the 40 sessions but three, whose LFP is shorter. In one of them the stimulation artifact is at the pulse's time on this clock. |
 
 `spike` is a pickle written by Python 2. It goes through a restricted unpickler
 that lists its imports first and allows only the names a pickled float array
@@ -118,6 +118,11 @@ unevenly enough to lift the median by 1.2%.
 - **Candidates are not replay.** Most candidates here are not separated from
   chance by the detector alone (see [the attempt](https://github.com/edeno/neurospatial-reproductions/blob/main/docs/igata_2021.md)).
 - **No rest.** The rest-box recordings the SI mentions are not in the archive.
+- **LFP that stops early.** Three files hold less LFP than their frames span:
+  trial 14 of `190827_detourS01` (43.6 of 49.2 s), and return 61 (9.6 of 23.6 s)
+  and trial 62 (none of 32.9 s) of `190920_detourG01`. The samples keep their
+  2 kHz times from the file's first frame, the rest is a gap, and a watch-out
+  names the files.
 - **LFP files.** `rec.lfp.fetch()` reads the file's representative tetrode. In
   `190523_detourG01` and `190523_detourS01`, `lfps` has one row for five tetrode
   names and it is not `lfp`, so only the representative is offered.
