@@ -344,6 +344,39 @@ def test_region_outline_follows_the_zoom_after_shapes_are_added_or_deleted(
         handle.close()
 
 
+@pytest.mark.parametrize("added", ["before", "after"])
+def test_lines_keep_their_width_beside_a_layer_in_other_units(canvas_viewer, added):
+    """An image in micrometers makes napari's world, and its zoom, micrometers."""
+    viewer = canvas_viewer()
+    if not hasattr(viewer.layers.extent, "units"):
+        pytest.skip("this napari draws every layer in its own units")
+
+    def add_histology():
+        viewer.add_image(np.zeros((60, 40)), name="Histology", units="um")
+
+    if added == "before":
+        add_histology()
+    with line_scene("cm", 1.0) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        if added == "after":
+            add_histology()
+        assert str(viewer.layers.extent.units[-1]) == "micrometer"
+
+        def assert_widths(world_units_per_cm):
+            pixels_per_cm = scene_camera(viewer).zoom * world_units_per_cm
+            for name, widths in LINE_WIDTHS.items():
+                drawn = np.unique(viewer.layers[name].edge_width) * pixels_per_cm
+                np.testing.assert_allclose(drawn, sorted(widths), atol=1e-9)
+
+        handle.seek(0.1)
+        assert_widths(1e4)
+        scene_camera(viewer).zoom *= 3
+        assert_widths(1e4)
+        viewer.layers.remove("Histology")
+        assert_widths(1)
+        handle.close()
+
+
 @pytest.mark.parametrize("bin_size", [2.0, 10.0, 0.02])
 def test_bin_center_markers_nearly_fill_their_bins(canvas_viewer, bin_size):
     """A field without grid cells is drawn as one marker per bin."""

@@ -72,6 +72,27 @@ def spatial_unit_label(units: str | None) -> str | None:
     return units
 
 
+def pixels_per_unit(viewer: Any, units: str | None) -> float:
+    """Logical canvas pixels per unit of a layer measured in ``units``.
+
+    The camera counts pixels per unit of napari's world. From napari 0.7 that is
+    the smallest unit of any layer, held in ``viewer.dims.units``. The world has
+    no unit of its own in older viewers, or when the units of the layers cannot
+    be converted to each other.
+    """
+    zoom = float(scene_camera(viewer).zoom)
+    label = spatial_unit_label(units)
+    world_units = getattr(viewer.dims, "units", None)
+    if label is None or world_units is None:
+        return zoom
+    from pint import Unit
+
+    layer_unit = Unit(label)
+    if not layer_unit.is_compatible_with(world_units[-1]):
+        return zoom
+    return zoom * float((1 * layer_unit).to(world_units[-1]).magnitude)
+
+
 def qt_window(viewer: Any) -> Any:
     """Access the native window solely for accepted-close lifecycle handling.
 

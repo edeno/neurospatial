@@ -31,6 +31,7 @@ from neurospatial.animation.backends._napari_compat import (
     canvas_grid,
     canvas_overlay,
     orient_to_environment,
+    pixels_per_unit,
     qt_window,
     scene_camera,
     screen_point_options,
@@ -299,8 +300,11 @@ class NapariScene:
         self._connections: list[tuple[Any, str, Any]] = []
         self._line_layers: list[Any] = []
         # Logical canvas pixels per environment unit, as the line widths have it.
-        self._pixels_per_unit = scene_camera(self.viewer).zoom
+        self._pixels_per_unit = pixels_per_unit(self.viewer, scene.env.units)
         self._connect(scene_camera(self.viewer).events, "zoom", self._scale_lines)
+        if hasattr(self.viewer.dims.events, "units"):
+            # A layer added in a smaller unit changes the unit of the zoom.
+            self._connect(self.viewer.dims.events, "units", self._scale_lines)
         self.field_layers: dict[str, Any] = {}
         try:
             self._executor = ThreadPoolExecutor(
@@ -472,13 +476,13 @@ class NapariScene:
         return apply
 
     def _scale_lines(self, _event: Any = None) -> None:
-        """Give every line the width on the canvas it had before a zoom.
+        """Give every line the width on the canvas it had before the zoom changed.
 
         The widths are scaled rather than set again, so that shapes the user
         added, deleted or restyled in these layers keep theirs too.
         """
         before = self._pixels_per_unit
-        self._pixels_per_unit = scene_camera(self.viewer).zoom
+        self._pixels_per_unit = pixels_per_unit(self.viewer, self.scene.env.units)
         factor = before / self._pixels_per_unit
         if factor == 1:
             return
