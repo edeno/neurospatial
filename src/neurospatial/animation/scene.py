@@ -93,6 +93,7 @@ class AnimationField:
 
     values: Any
     times: np.ndarray
+    time_bins: np.ndarray | None
     n_bins: int = dataclass_field(init=False)
     cmap: str
     vmin: float | None
@@ -184,10 +185,14 @@ class AnimationField:
         object.__setattr__(
             self, "epochs", None if windows is None else read_only_copy(windows)
         )
-        if time_bins is not None:
-            self._show_time_bins(_checked_time_bins(time_bins, self.times))
-        else:
+        if time_bins is None:
+            object.__setattr__(self, "time_bins", None)
             self._hold_rows()
+        else:
+            roundoff = _spacing(times, self.times)
+            bins = read_only_copy(_checked_time_bins(time_bins, self.times, roundoff))
+            object.__setattr__(self, "time_bins", bins)
+            self._show_time_bins(bins)
         object.__setattr__(self, "_extremes", {})
 
     def _set_shown(
@@ -354,8 +359,23 @@ class AnimationField:
         return self._extremes[key]
 
 
-def _checked_time_bins(time_bins: Any, times: np.ndarray) -> np.ndarray:
-    """``time_bins`` as ``(n_samples, 2)`` rows in order, each holding its time."""
+def _spacing(given: Any, values: np.ndarray) -> np.ndarray:
+    """The step between numbers at ``values`` in the float type ``given`` has."""
+    dtype = getattr(given, "dtype", None)
+    if dtype is None or not np.issubdtype(dtype, np.floating):
+        dtype = np.dtype(np.float64)
+    return np.asarray(np.spacing(np.abs(values).astype(dtype)), dtype=np.float64)
+
+
+def _checked_time_bins(
+    time_bins: Any, times: np.ndarray, times_roundoff: np.ndarray
+) -> np.ndarray:
+    """``time_bins`` as ``(n_samples, 2)`` rows in order, each holding its time.
+
+    Neighbors computed as center ± width / 2 miss each other by roundoff, so
+    edges within four float steps of the type they or ``times`` were given in,
+    and within half a bin, are made to meet.
+    """
     bins = np.array(time_bins, dtype=np.float64)
     problems = []
     if bins.shape != (len(times), 2):
@@ -363,24 +383,24 @@ def _checked_time_bins(time_bins: Any, times: np.ndarray) -> np.ndarray:
     elif not np.isfinite(bins).all():
         problems.append("a start or stop is not finite")
     else:
-        # Edges computed as center ± width / 2 miss each other by roundoff.
-        off = np.abs(bins[1:, 0] - bins[:-1, 1])
-        roundoff = np.maximum(
-            1e-6 * np.abs(np.diff(bins[1:], axis=1)[:, 0]),
-            4 * np.spacing(np.abs(bins[1:, 0])),
-        )
-        bins[1:, 0] = np.where(off <= roundoff, bins[:-1, 1], bins[1:, 0])
-        for bad, what in (
-            (bins[:, 0] > bins[:, 1], "stops before it starts"),
-            (np.r_[False, bins[1:, 0] < bins[:-1, 1]], "starts before the last stops"),
-            ((times < bins[:, 0]) | (times > bins[:, 1]), "does not hold its time"),
+        steps = np.maximum(_spacing(time_bins, bins[:, 0]), times_roundoff)[1:]
+        roundoff = np.minimum(4 * steps, np.diff(bins[1:], axis=1)[:, 0] / 2)
+        meet = np.abs(bins[1:, 0] - bins[:-1, 1]) <= roundoff
+        bins[1:, 0] = np.where(meet, bins[:-1, 1], bins[1:, 0])
+        overlap = np.r_[0.0, bins[:-1, 1] - bins[1:, 0]]
+        outside = np.maximum(bins[:, 0] - times, times - bins[:, 1])
+        for by, what in (
+            (bins[:, 0] - bins[:, 1], "stops {} s before it starts"),
+            (overlap, "starts {} s before the bin before it stops"),
+            (outside, "misses its own time by {} s"),
         ):
+            bad = by > 0
             if bad.any():
                 row = int(np.flatnonzero(bad)[0])
                 problems.append(
                     f"{int(bad.sum())} bin(s) with a start or stop out of place; "
-                    f"bin {row}, [{bins[row, 0]:.6g}, {bins[row, 1]:.6g}) at time "
-                    f"{times[row]:.6g}, {what}"
+                    f"bin {row}, [{bins[row, 0]:.10g}, {bins[row, 1]:.10g}) at time "
+                    f"{times[row]:.10g}, {what.format(f'{by[row]:.3g}')}"
                 )
     if problems:
         msg = _format_error(
@@ -388,8 +408,9 @@ def _checked_time_bins(time_bins: Any, times: np.ndarray) -> np.ndarray:
             + "\n- ".join(problems),
             why="each row is shown over its own bin, and one time shows one row.",
             fix="pass one half-open [start, stop) row per sample, in seconds and "
-            "in order; a decoding result's own bins come from "
-            "Animation.from_decoding(result).",
+            "in order. For overlapping bins, such as decoding bins with a step "
+            "shorter than dt, let neighbors meet halfway between their times, as "
+            "Animation.from_decoding(result) does.",
         )
         raise ValueError(msg)
     return bins
@@ -434,8 +455,20 @@ def _decoded_time_bins(
         linked &= steps <= 1.5 * dt * (1 + 1e-9)
         before = after = np.full(len(times), dt / 2)
     else:
+        spikes = result.spike_window if support is None else None
+        linked &= interval_valid_mask(
+            times,
+            max_gap=max_gap,
+            epochs=recorded_windows(spikes, name="spike_window"),
+            break_before=break_before,
+        )
         inward = np.where(linked, steps / 2, 0.0)
         before, after = np.r_[inward, 0.0], np.r_[0.0, inward]
+        if support is not None:
+            alone = np.bincount(window, minlength=len(support))[window] == 1
+            if max_gap is not None:
+                alone &= last - first <= max_gap
+            before[alone] = after[alone] = np.inf
     middles = times[:-1] + steps / 2
     starts, stops = np.maximum(first, times - before), np.minimum(last, times + after)
     starts[1:] = np.where(linked, middles, np.maximum(starts[1:], middles))
@@ -455,20 +488,8 @@ class Animation:
     def __init__(
         self,
         env: Any,
-        spikes = result.spike_window if support is None else None
-        linked &= interval_valid_mask(
-            times,
-            max_gap=max_gap,
-            epochs=recorded_windows(spikes, name="spike_window"),
-            break_before=break_before,
-        )
         fields: Any,
         *,
-        if support is not None:
-            alone = np.bincount(window, minlength=len(support))[window] == 1
-            if max_gap is not None:
-                alone &= last - first <= max_gap
-            before[alone] = after[alone] = np.inf
         frame_times: Any = None,
         overlays: Any = None,
         title: str | None = None,

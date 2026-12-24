@@ -308,7 +308,8 @@ session, so clips from different times share one scale.
 from neurospatial.animation import Animation, AnimationField
 
 # Save once, then reopen without reading it into memory. For a decoding
-# result, save result.posterior and give its bins of width dt too:
+# result, save result.posterior and give its bins of width dt too, if they do
+# not overlap (no step= shorter than dt):
 # time_bins=np.column_stack([result.times - dt / 2, result.times + dt / 2])
 np.save("posterior.npy", posterior)
 on_disk = np.load("posterior.npy", mmap_mode="r")
@@ -757,8 +758,10 @@ centers. Its scene clock still runs from the first bin center to the last.
 Field sources remain lazy and caller-owned. Do not modify a source while a
 scene is using it; close any caller-opened file after the scene.
 Field metadata is immutable. To change a field's clock, support or color
-settings, create a new `AnimationField`; scenes snapshot this metadata without
-copying the spatial values. Track panels use each field's own observed
+settings, make a changed copy, for example
+`dataclasses.replace(field, vmax=0.2)`, which keeps everything else, its
+`time_bins` included; scenes snapshot this metadata without copying the spatial
+values. Track panels use each field's own observed
 intervals even when `frame_times` selects a coarser scene clock.
 Both scene and native-view exports correct floating-point timing roundoff
 against field and overlay clocks. An export frame landing within four float64

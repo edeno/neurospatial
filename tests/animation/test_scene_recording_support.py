@@ -2,7 +2,7 @@
 
 import copy
 import pickle
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import FrozenInstanceError, dataclass, replace
 
 import numpy as np
 import pytest
@@ -328,6 +328,36 @@ class TestFieldTimeBins:
         field = AnimationField(np.zeros((200, 1)), times, time_bins=bins)
         assert field.interval_valid.all()
 
+    @pytest.mark.parametrize("wide_bins", [False, True])
+    def test_single_precision_times_give_bins_that_meet(self, wide_bins):
+        times = np.float32(3000 + 0.0125) + np.arange(200, dtype=np.float32) * 0.025
+        times = times.astype(np.float32)
+        centers = times.astype(np.float64) if wide_bins else times
+        bins = np.column_stack([centers - 0.0125, centers + 0.0125])
+        assert bins.dtype == (np.float64 if wide_bins else np.float32)
+        field = AnimationField(np.zeros((200, 1)), times, time_bins=bins)
+        assert field.interval_valid.all()
+
+    def test_overlapping_bins_are_refused_with_the_overlap(self):
+        """Bins 0.2 s wide every 0.05 s, as a decode with a short step has."""
+        times = 1.7e9 + 0.05 * np.arange(20)
+        bins = np.column_stack([times - 0.1, times + 0.1])
+        with pytest.raises(ValueError, match=r"starts 0\.15 s before") as error:
+            AnimationField(np.zeros((20, 1)), times, time_bins=bins)
+        assert "19 bin(s)" in str(error.value)
+        assert "meet halfway" in str(error.value)
+
+    def test_the_bins_can_be_read_and_kept_in_a_changed_field(self):
+        bins = np.array([[0.5, 1.5], [1.5, 3.0], [4.0, 4.0]])
+        field = AnimationField(self.VALUES, self.TIMES, time_bins=bins)
+        np.testing.assert_array_equal(field.time_bins, bins)
+        assert not field.time_bins.flags.writeable
+        changed = replace(field, vmax=5.0)
+        np.testing.assert_array_equal(changed.time_bins, bins)
+        for time in (0.6, 1.49, 2.9, 3.5, 4.0):
+            np.testing.assert_array_equal(changed.sample(time), field.sample(time))
+        assert AnimationField(self.VALUES, self.TIMES, max_gap=None).time_bins is None
+
     def test_epochs_that_exclude_every_bin_show_nothing(self):
         field = AnimationField(
             self.VALUES,
@@ -343,9 +373,12 @@ class TestFieldTimeBins:
         [
             ([[0, 1], [1, 2]], r"shape \(2, 2\), expected \(3, 2\)"),
             ([[0, 1], [1, 2], [3, np.inf]], "not finite"),
-            ([[0, 1], [3, 2], [3, 5]], "bin 1.*stops before it starts"),
-            ([[0, 2], [1, 3], [3, 5]], "bin 1.*starts before the last stops"),
-            ([[0, 1], [1, 2], [2, 3]], "bin 2.*does not hold its time"),
+            ([[0, 1], [3, 2], [3, 5]], "bin 1.*stops 1 s before it starts"),
+            (
+                [[0, 2], [1, 3], [3, 5]],
+                "bin 1.*starts 1 s before the bin before it stops",
+            ),
+            ([[0, 1], [1, 2], [2, 3]], "bin 2.*misses its own time by 1 s"),
         ],
     )
     def test_bins_that_do_not_fit_the_rows_are_refused(self, bins, match):
