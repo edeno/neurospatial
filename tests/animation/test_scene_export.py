@@ -76,6 +76,35 @@ def test_gif_holds_every_frame(scene, tmp_path):
     assert frames.shape[:3] == (N_FRAMES, *scene.render_frame(0.0, dpi=30).shape[:2])
 
 
+def _gif_starts_ms(path: Path) -> np.ndarray:
+    """When each frame of a GIF starts, and when the last one ends."""
+    with Image.open(path) as image:
+        delays = []
+        for index in range(image.n_frames):
+            image.seek(index)
+            delays.append(image.info["duration"])
+    return np.concatenate([[0], np.cumsum(delays)])
+
+
+@pytest.mark.parametrize("fps", [7, 15, 24, 30, 50])
+def test_gif_plays_at_the_requested_rate(scene, tmp_path, fps):
+    path = scene.export(tmp_path / "movie.gif", fps=fps, speed=0.25, dpi=15)
+    starts = _gif_starts_ms(path)
+    # GIF holds hundredths of a second: every frame is within half of one.
+    np.testing.assert_allclose(
+        starts, 1000 * np.arange(len(starts)) / fps, atol=5 + 1e-9
+    )
+    assert starts[-1] > 1000
+
+
+def test_gif_faster_than_the_format_holds_warns(scene, tmp_path):
+    with pytest.warns(UserWarning, match="50 fps") as record:
+        path = scene.export(tmp_path / "movie.gif", fps=60, speed=0.25, dpi=15)
+    assert record[0].filename == __file__
+    starts = _gif_starts_ms(path)
+    assert starts[-1] == pytest.approx(1000 * (len(starts) - 1) / 60, abs=5)
+
+
 @pytest.mark.parametrize(
     ("suffix", "options", "expected"),
     [

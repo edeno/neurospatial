@@ -102,7 +102,7 @@ def test_native_export_preserves_edits_and_restores_clock(
 ):
     with _view(scene) as view:
         view.select_time(100.1, 100.3)
-        path = view.export(tmp_path / "view.gif", fps=10)
+        path = view.export(tmp_path / "view.mp4", fps=10)
         assert path.exists()
         np.testing.assert_allclose(view.native.captures, [100.1, 100.2])
         assert view.time == 100.25
@@ -190,7 +190,7 @@ def test_encoding_failure_restores_time_and_removes_partial_file(
     monkeypatch.setattr(imageio, "get_writer", lambda *args, **kw: BrokenWriter())
     with _view(scene) as view:
         with pytest.raises(RuntimeError, match="encoder unavailable"):
-            view.export(tmp_path / "failed.gif")
+            view.export(tmp_path / "failed.mp4")
         assert view.time == 100.25
         assert view.native.playing
         assert not list(tmp_path.iterdir())
@@ -210,7 +210,7 @@ def test_widget_export_retains_display_resolution_and_restores_playback(
         play, _ = view.native.children[1].children
         play.playing = True
         view.select_time(100.1, 100.3)
-        view.export(tmp_path / "widget.gif", fps=10)
+        view.export(tmp_path / "widget.mp4", fps=10)
         np.testing.assert_array_equal(encoded_frames[0], expected)
         assert view.time == 100.1
         assert play.playing

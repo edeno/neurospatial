@@ -153,6 +153,11 @@ rate would exceed `max_playback_fps` (default 60), the file is written at
 `max_playback_fps` with the same `speed`, skipping rows between output frames.
 Raise `max_playback_fps` or lower `speed` to keep every row.
 
+A GIF stores the time between frames in hundredths of a second, so at 30
+frames/s its frames last 30 or 40 ms and the clip as a whole keeps the rate. A
+GIF above 50 frames/s warns, because many viewers slow it down: write an `.mp4`,
+or lower `fps` (`max_playback_fps` in `animate_fields`).
+
 Output frame *k* is at `start + k * speed / fps`. An export of the whole
 recording runs from the first to the last time in `frame_times`, so the last
 row is shown. A selected window, `time_range=(start, stop)` or
