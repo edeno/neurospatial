@@ -576,7 +576,7 @@ SPEC: dict[str, tuple[type, dict[str, Any]]] = {
                 "max_speed": 5000.0,
                 "min_speed": 100.0,
                 "off_track": "zero",
-                "min_on_track": 1 / 3,
+                "min_on_track_fraction": 1 / 3,
                 "zero_rows": "zero",
             },
             "nulls": ("place_field_circular",),

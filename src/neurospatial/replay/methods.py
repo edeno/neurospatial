@@ -5339,7 +5339,7 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "max_speed": 5000.0,
         "min_speed": 100.0,
         "off_track": "zero",
-        "min_on_track": 1 / 3,
+        "min_on_track_fraction": 1 / 3,
         "zero_rows": "zero",
     },
     alpha=0.2,
@@ -5366,7 +5366,7 @@ OLAFSDOTTIR_2016 = dataclasses.replace(
         "off_track='zero', where Davidson et al. give the median band mass. "
         "Lines whose centre lies on the track for fewer than a third of the "
         "event's time bins are dropped (lineTraj_decode.m:109 and 173, "
-        "minLgth = size(pMat, 2) / 3), min_on_track=1/3.",
+        "minLgth = size(pMat, 2) / 3), min_on_track_fraction=1/3.",
         "Time bins without spikes have a posterior of 0 "
         "(decode_calcPosterior.m:84) and the best band mass is divided by "
         "the summed probability (lineTraj_decode.m:187), the number of time "

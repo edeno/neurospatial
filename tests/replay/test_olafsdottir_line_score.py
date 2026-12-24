@@ -2,7 +2,7 @@
 
 ``lineTraj_decode.m`` pads the posterior with zeros beyond the track
 (``off_track="zero"``), drops lines whose centre is on the track for fewer
-than a third of the time bins (``min_on_track=1/3``), and works on a
+than a third of the time bins (``min_on_track_fraction=1/3``), and works on a
 posterior whose time bins without spikes are 0 (``zero_rows="zero"``).
 ``OLAFSDOTTIR_2016`` puts them together.
 """
@@ -18,7 +18,7 @@ from neurospatial.replay import detect_trajectory_radon
 from neurospatial.replay.methods import OLAFSDOTTIR_2016
 
 DT = 0.01
-OPTIONS = {"off_track": "zero", "min_on_track": 1 / 3, "zero_rows": "zero"}
+OPTIONS = {"off_track": "zero", "min_on_track_fraction": 1 / 3, "zero_rows": "zero"}
 
 
 @pytest.fixture(scope="module")
@@ -38,7 +38,7 @@ def event(track):
     return posterior, np.arange(7) * DT
 
 
-def _by_hand(track, posterior, times, speed, start, band, min_on_track):
+def _by_hand(track, posterior, times, speed, start, band, min_on_track_fraction):
     """The code's score of one line, written out: zero beyond the track.
 
     Mass within ``band`` of the line at each time bin, posterior mass spread
@@ -59,7 +59,7 @@ def _by_hand(track, posterior, times, speed, start, band, min_on_track):
             np.minimum(edges[1:], high) - np.maximum(edges[:-1], low), 0, None
         )
         total += np.sum(row * overlap / 2.0)
-    if on_track < min_on_track * len(times) - 1e-9:
+    if on_track < min_on_track_fraction * len(times) - 1e-9:
         return np.nan
     return total / len(times)
 
@@ -128,16 +128,16 @@ def test_rows_without_spikes_rank_lines_as_dropping_them(track, event):
 
 
 @pytest.mark.parametrize("value", [-0.1, 1.5, np.nan])
-def test_min_on_track_outside_0_to_1_is_refused(track, event, value):
+def test_min_on_track_fraction_outside_0_to_1_is_refused(track, event, value):
     posterior, times = event
-    with pytest.raises(ValueError, match="min_on_track between 0 and 1"):
+    with pytest.raises(ValueError, match="min_on_track_fraction between 0 and 1"):
         detect_trajectory_radon(
-            track, posterior, times, zero_rows="zero", min_on_track=value
+            track, posterior, times, zero_rows="zero", min_on_track_fraction=value
         )
 
 
 class TestNoLineIsSlowEnough:
-    """Every line at min_speed crosses the 40 cm track before min_on_track.
+    """Every line at min_speed crosses the 40 cm track before min_on_track_fraction.
 
     The event lasts 60 ms, so a line at 2000 cm/s travels 120 cm and is on the
     track for at most 3 of the 7 time bins, 20 cm apart (0, 20 and 40 cm).
@@ -148,14 +148,15 @@ class TestNoLineIsSlowEnough:
     def test_refused_with_the_speed_that_is_too_fast(self, track, event):
         with pytest.raises(
             ValueError,
-            match=r"no line to score[\s\S]*min_on_track 0.5[\s\S]*travels 12\d",
+            match=r"no line to score[\s\S]*min_on_track_fraction 0.5"
+            r"[\s\S]*travels 12\d",
         ):
             detect_trajectory_radon(
                 track,
                 *event,
                 min_speed=2000.0,
                 max_speed=3000.0,
-                min_on_track=0.5,
+                min_on_track_fraction=0.5,
                 **self.OPTIONS,
             )
 
@@ -165,29 +166,32 @@ class TestNoLineIsSlowEnough:
             *event,
             min_speed=1000.0,
             max_speed=3000.0,
-            min_on_track=0.5,
+            min_on_track_fraction=0.5,
             **self.OPTIONS,
         )
         # On the track for at least 3.5 time bins: 3 steps of 10 ms in 40 cm.
         assert 1000.0 - 1e-6 <= abs(result.speed) <= 40.0 / 0.03 + 1e-6
 
-    def test_random_lines_name_min_on_track(self, track, event):
+    def test_random_lines_name_min_on_track_fraction(self, track, event):
         with pytest.raises(
-            ValueError, match=r"min_on_track 0.5[\s\S]*lower min_on_track"
+            ValueError,
+            match=r"min_on_track_fraction 0.5[\s\S]*lower min_on_track_fraction",
         ):
             detect_trajectory_radon(
                 track,
                 *event,
                 min_speed=2000.0,
                 max_speed=3000.0,
-                min_on_track=0.5,
+                min_on_track_fraction=0.5,
                 n_lines=500,
                 rng=0,
                 **self.OPTIONS,
             )
 
 
-@pytest.mark.parametrize("option", [{"off_track": "zero"}, {"min_on_track": 0.5}])
+@pytest.mark.parametrize(
+    "option", [{"off_track": "zero"}, {"min_on_track_fraction": 0.5}]
+)
 def test_options_for_lines_leaving_the_track_need_lines_that_can(track, event, option):
     posterior, times = event
     with pytest.raises(ValueError, match="would change nothing"):

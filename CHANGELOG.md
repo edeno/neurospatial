@@ -148,7 +148,7 @@
 
 - `detect_trajectory_radon` (and its `score_options` in a `ReplayMethod`)
   takes `off_track="zero"`, nothing where a line leaves the track;
-  `min_on_track`, the smallest share of the time bins a line must lie on the
+  `min_on_track_fraction`, the smallest share of the time bins a line must lie on the
   track to be searched; and `zero_rows="zero"`, time bins without spikes
   scored 0 and kept in the mean. These are the choices of Ólafsdóttir et al.'s
   (2016) Supplementary Software, `lineTraj_decode.m`.
