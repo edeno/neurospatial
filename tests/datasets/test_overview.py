@@ -609,6 +609,53 @@ def test_time_panel_skips_leading_nan_positions(square_recording):
     assert rec.animation().frame_times[0] == pytest.approx(start)
 
 
+def _drawn_steps(line):
+    """The start and stop time of each segment a line draws, shape (n, 2)."""
+    x, y = (np.asarray(data, dtype=float) for data in line.get_data())
+    drawn = np.isfinite(x) & np.isfinite(y)
+    both = drawn[:-1] & drawn[1:]
+    return np.column_stack([x[:-1][both], x[1:][both]])
+
+
+@pytest.mark.parametrize("missing_as", ["removed samples", "NaN positions"])
+@pytest.mark.parametrize(("max_gap", "breaks"), [(1.0, 1), (0.25, 2), (None, 0)])
+def test_time_panel_breaks_its_line_where_tracking_is_missing(
+    square_recording, missing_as, max_gap, breaks
+):
+    """No line crosses a gap longer than max_gap, however the file marks it.
+
+    Samples are missing for 20 s and for 0.5 s; ``max_gap=None`` bridges
+    every gap between the samples there are.
+    """
+    times = square_recording.times
+    lost = ((times > 10.0) & (times < 30.0)) | ((times > 40.0) & (times < 40.5))
+    if missing_as == "removed samples":
+        fields = {"times": times[~lost], "positions": square_recording.positions[~lost]}
+        gaps = np.array([[10.0, 30.0], [40.0, 40.5]])[:breaks]
+    else:
+        positions = np.array(square_recording.positions)
+        positions[lost] = np.nan
+        fields = {"positions": positions}
+        gaps = np.array([[10.0, 30.0], [40.0, 40.5]])
+    rec = dataclasses.replace(
+        square_recording,
+        **fields,
+        headings=None,
+        heading_source="",
+        params={"max_gap": max_gap},
+    )
+    top = _titled(rec.plot_overview(), "First 60 s").child_axes[0]
+    tracked = np.isfinite(rec.positions[:, 0])
+    start = min(train[0] for train in rec.spike_times if train.size)
+    n_shown = int(np.sum(tracked & (rec.times >= start)))
+    for line in top.lines:
+        steps = _drawn_steps(line)
+        for a, b in gaps:
+            assert not np.any((steps[:, 0] < b) & (steps[:, 1] > a))
+        # Every other pair of neighbouring samples is still joined.
+        assert len(steps) == n_shown - 1 - len(gaps)
+
+
 def test_animation_shows_regions_when_the_environment_has_them(square_recording):
     from neurospatial.regions import Region
 

@@ -418,8 +418,15 @@ def _panel_time(rec: Recording, ax: Axes) -> None:
     top = ax.inset_axes((0.0, 0.55, 1.0, 0.4))
     bottom = ax.inset_axes((0.0, 0.0, 1.0, 0.5), sharex=top)
     mask = (rec.times >= start) & (rec.times < stop)
-    for dim, name in enumerate("xyz"[: rec.positions.shape[1]]):
-        top.plot(rec.times[mask], rec.positions[mask, dim], lw=0.8, label=name)
+    times, positions = rec.times[mask], rec.positions[mask]
+    if rec._max_gap is not None:
+        # A line joins neighbouring samples. Where the file leaves out the
+        # samples of lost tracking, a NaN row breaks it, as a NaN sample does.
+        gaps = np.flatnonzero(np.diff(times) > rec._max_gap) + 1
+        times = np.insert(times, gaps, np.nan)
+        positions = np.insert(positions, gaps, np.nan, axis=0)
+    for dim, name in enumerate("xyz"[: positions.shape[1]]):
+        top.plot(times, positions[:, dim], lw=0.8, label=name)
     top.set_ylabel(rec.position_units or "", fontsize=8)
     top.legend(frameon=False, fontsize=7, ncols=3, loc="upper right")
     top.tick_params(labelbottom=False)
