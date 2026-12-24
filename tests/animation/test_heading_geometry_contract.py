@@ -29,6 +29,8 @@ def napari_heading(scene):
     handle = NapariScene.__new__(NapariScene)
     handle.scene, handle._helper, handle._updates = scene, PreparedScene(scene), []
     handle._panel_stacks = {None: []}
+    handle._bin_size, handle._line_widths = 1.0, []
+    handle.viewer = SimpleNamespace(camera=SimpleNamespace(zoom=1.0))
     layers = []
 
     def add(kind, values, **options):

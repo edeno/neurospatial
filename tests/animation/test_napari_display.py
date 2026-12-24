@@ -12,9 +12,18 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import shapely.affinity
+from scipy.spatial.distance import cdist
 
-from neurospatial import Environment
-from neurospatial.animation import Animation, PositionOverlay
+from neurospatial import Environment, Regions
+from neurospatial.animation import (
+    Animation,
+    BodypartOverlay,
+    HeadDirectionOverlay,
+    ObjectVectorOverlay,
+    PositionOverlay,
+    Skeleton,
+)
 from neurospatial.animation.backends._napari_compat import scene_camera
 from neurospatial.animation.backends._napari_scene import NapariScene
 
@@ -158,3 +167,100 @@ def test_captured_frame_shows_a_high_y_position_near_its_top(sizes):
     assert red_row == pytest.approx(green_row, abs=2)
     assert red_column < green_column - 50
     assert red_column == pytest.approx(blue_column, abs=2)
+
+
+def line_scene(units, scale):
+    """The same 40 x 60 cm arena and overlays in ``units``."""
+    ring = shapely.Polygon(
+        [(5, 5), (35, 5), (35, 25), (5, 25)],
+        holes=[[(10, 10), (30, 10), (30, 20), (10, 20)]],
+    )
+    regions = Regions()
+    regions.add("box", polygon=shapely.box(*np.array([5, 30, 15, 50]) * scale))
+    regions.add(
+        "ring", polygon=shapely.affinity.scale(ring, scale, scale, origin=(0, 0))
+    )
+    env = Environment.from_grid_mask(
+        np.ones((4, 6), dtype=bool),
+        (np.linspace(0, 40, 5) * scale, np.linspace(0, 60, 7) * scale),
+        units=units,
+    ).with_regions(regions)
+    track = np.array([[10.0, 20.0], [15.0, 25.0], [20.0, 35.0]]) * scale
+    return Animation(
+        env,
+        np.zeros((3, env.n_bins)),
+        frame_times=TIMES,
+        overlays=[
+            PositionOverlay(track, TIMES, trail_length=3),
+            BodypartOverlay(
+                {"nose": track, "tail": track - 5 * scale},
+                TIMES,
+                skeleton=Skeleton(
+                    name="mouse",
+                    nodes=("nose", "tail"),
+                    edges=(("nose", "tail"),),
+                    edge_width=4,
+                ),
+            ),
+            HeadDirectionOverlay(np.zeros(3), TIMES, length=10 * scale, width=5),
+            ObjectVectorOverlay(track[:1], track + 5 * scale, TIMES, linewidth=6),
+        ],
+        show_regions=True,
+    )
+
+
+#: Requested widths in screen pixels; a holed region's fill has no edges.
+LINE_WIDTHS = {
+    "Position trail 1": {2},
+    "Skeleton 1": {4},
+    "Head direction 1": {5},
+    "Object vectors 1": {6},
+    "Region: box": {1},
+    "Region: ring": {0, 1},
+}
+
+
+@pytest.mark.parametrize(("units", "scale"), [("cm", 1.0), ("m", 0.01)])
+def test_lines_keep_their_width_in_pixels_in_every_unit_and_zoom(
+    canvas_viewer, units, scale
+):
+    viewer = canvas_viewer()
+
+    def canvas_widths():
+        camera = scene_camera(viewer)
+        return {
+            name: set(
+                np.round(np.unique(viewer.layers[name].edge_width) * camera.zoom, 6)
+            )
+            for name in LINE_WIDTHS
+        }
+
+    with line_scene(units, scale) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        handle.seek(0.1)
+        assert canvas_widths() == LINE_WIDTHS
+        # Marker sizes in pixels must not widen the view fitted to the layers.
+        low, high = viewer.layers.extent.world
+        assert np.all(high - low < np.array([80, 60]) * scale)
+        # New shapes at a later time, then a closer view of the same shapes.
+        handle.seek(0.2)
+        assert canvas_widths() == LINE_WIDTHS
+        scene_camera(viewer).zoom *= 3
+        assert canvas_widths() == LINE_WIDTHS
+        handle.close()
+
+
+@pytest.mark.parametrize("bin_size", [2.0, 10.0, 0.02])
+def test_bin_center_markers_nearly_fill_their_bins(canvas_viewer, bin_size):
+    """A field without grid cells is drawn as one marker per bin."""
+    positions = np.random.default_rng(0).uniform(0, 12 * bin_size, (4000, 2))
+    env = Environment.from_samples(positions, bin_size=bin_size, layout="hexagonal")
+    viewer = canvas_viewer()
+    with Animation(env, np.ones((3, env.n_bins)), frame_times=TIMES) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        (layer,) = handle.field_layers.values()
+        distances = cdist(env.bin_centers, env.bin_centers)
+        nearest = distances[distances > 0].min()
+        assert np.all(layer.size > 0.8 * nearest)
+        assert np.all(layer.size <= nearest)
+        handle.close()

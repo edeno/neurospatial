@@ -80,13 +80,14 @@ def qt_window(viewer: Any) -> Any:
     return getattr(getattr(viewer, "window", None), "_qt_window", None)
 
 
-def screen_point_options(size: float) -> dict[str, Any]:
-    """Clamp marker diameter in logical canvas pixels, independent of zoom.
+def screen_point_options(pixels: float, size: float) -> dict[str, Any]:
+    """Draw markers ``pixels`` wide on the canvas, independent of zoom.
 
-    ``size`` alone is in data coordinates; the canvas limits hold it.
+    ``size`` is their diameter in data coordinates, which napari still uses to
+    fit the view to the layers and to find the marker under the cursor.
     Scientific bin-cell layers must not use this display-marker helper.
     """
-    return {"size": size, "canvas_size_limits": (size, size)}
+    return {"size": size, "canvas_size_limits": (pixels, pixels)}
 
 
 def set_spatial_units(layer: Any, units: str | None, spatial_ndim: int) -> None:

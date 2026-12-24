@@ -435,6 +435,8 @@ Position and event `size`, and object-vector `object_size`, specify marker
 diameters in logical screen pixels. They stay independent of environment units
 and camera zoom. Export renderers convert this diameter to their native sizing
 units; HiDPI screens may use several physical pixels per logical pixel.
+In napari, trails, skeletons, headings, object vectors and region outlines also
+keep their width in logical screen pixels at every zoom.
 
 ## Napari view
 
@@ -479,7 +481,9 @@ readers; closing the scene waits for pending reads. Held field rows and
 overlapping track windows use bounded caches.
 
 Uniform 3-D grids become native napari volumes, including grids with affine
-coordinate transforms; other 3-D layouts show values at bin centers.
+coordinate transforms. Hexagonal, triangular and track layouts, and other 3-D
+layouts, are drawn as one marker per bin center, nearly as wide as the bin
+spacing.
 
 ## Fastplotlib backend (GPU, local or remote)
 

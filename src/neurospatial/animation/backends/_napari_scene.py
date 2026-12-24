@@ -27,6 +27,7 @@ from neurospatial.animation.backends._napari_compat import (
     canvas_overlay,
     orient_to_environment,
     qt_window,
+    scene_camera,
     screen_point_options,
     set_orientation,
     set_spatial_units,
@@ -268,6 +269,8 @@ class NapariScene:
         # again. The signal is looked up on its owner at release: a closed
         # window may already have deleted the owner, which then raises.
         self._connections: list[tuple[Any, str, Any]] = []
+        self._line_widths: list[Callable[[], None]] = []
+        self._connect(scene_camera(self.viewer).events, "zoom", self._scale_lines)
         self.field_layers: dict[str, Any] = {}
         try:
             self._executor = ThreadPoolExecutor(
@@ -322,8 +325,7 @@ class NapariScene:
                 (self.play_button, "clicked", self._toggle_play),
                 (self.time_control, "valueChanged", self._request_seek),
             ):
-                getattr(owner, name).connect(slot)
-                self._connections.append((owner, name, slot))
+                self._connect(owner, name, slot)
 
             class PreparedBridge(QObject):  # type: ignore[misc, unused-ignore]
                 ready = Signal(object)
@@ -403,6 +405,38 @@ class NapariScene:
             copies.append(layer)
         return _PanelLayers(copies)
 
+    def _connect(self, owner: Any, name: str, slot: Any) -> None:
+        getattr(owner, name).connect(slot)
+        self._connections.append((owner, name, slot))
+
+    def _hold_line_width(
+        self, layers: _PanelLayers, pixels: float | list[float]
+    ) -> Callable[[], None]:
+        """Keep a layer's lines ``pixels`` wide on the canvas at every zoom.
+
+        Napari measures line widths in data coordinates and has no counterpart
+        of the points' ``canvas_size_limits``, so the width follows the camera.
+        Call the returned function after assigning shapes: napari gives new
+        shapes a width of its own.
+        """
+
+        def apply() -> None:
+            # Logical canvas pixels per environment unit.
+            zoom = scene_camera(self.viewer).zoom
+            layers.edge_width = (
+                [width / zoom for width in pixels]
+                if isinstance(pixels, list)
+                else pixels / zoom
+            )
+
+        apply()
+        self._line_widths.append(apply)
+        return apply
+
+    def _scale_lines(self, _event: Any = None) -> None:
+        for apply in self._line_widths:
+            apply()
+
     def _arrange_panels(self, layout: str) -> None:
         """Group each field with its overlay copies in one native grid panel.
 
@@ -429,6 +463,10 @@ class NapariScene:
     def _build_fields(self, *, split: bool = False) -> None:
         from napari.utils.colormaps import Colormap
 
+        from neurospatial.environment._fastplotlib import bin_spacing
+
+        # The diameter of a marker nearly as wide as a bin.
+        self._bin_size = 0.9 * bin_spacing(self.scene.env)
         native = _native_grid(self.scene.env)
         # Keep owned initial samples serialized with other views, then release
         # the lock before creating GUI layers. The prepared scene read the
@@ -470,7 +508,7 @@ class NapariScene:
                     face_colormap=cmap,
                     face_contrast_limits=limits,
                     border_width=0,
-                    size=5,
+                    size=self._bin_size,
                 )
 
                 def assign(
@@ -529,7 +567,7 @@ class NapariScene:
                 empty,
                 ndim=dims,
                 name=f"Position {i + 1}",
-                **screen_point_options(position.size),
+                **screen_point_options(position.size, self._bin_size),
                 face_color=_rgba(position.color),
             )
             trail = (
@@ -540,12 +578,13 @@ class NapariScene:
                     shape_type="line",
                     name=f"Position trail {i + 1}",
                     edge_color=_rgba(position.color),
-                    edge_width=2,
                     face_color="transparent",
                 )
                 if position.trail_length
                 else None
             )
+
+            widen = self._hold_line_width(trail, 2) if trail is not None else None
 
             def prepare_position(time: float, p: Any = position) -> Any:
                 marker = points(helper.sample(p, p.data, time))
@@ -559,13 +598,17 @@ class NapariScene:
                 return marker, (shown, colors)
 
             def apply_position(
-                prepared: Any, layer: Any = layer, trail: Any = trail
+                prepared: Any,
+                layer: Any = layer,
+                trail: Any = trail,
+                widen: Any = widen,
             ) -> None:
                 marker, segments = prepared
                 layer.data = marker
                 if trail is not None:
                     shown, colors = segments
                     trail.data = shown
+                    widen()
                     if len(colors):
                         trail.edge_color = colors
 
@@ -579,7 +622,7 @@ class NapariScene:
                     ndim=dims,
                     name=f"Body {i + 1}: {name}",
                     face_color=_rgba(body.colors[name]),
-                    **screen_point_options(8),
+                    **screen_point_options(8, self._bin_size),
                 )
                 for name in names
             }
@@ -591,9 +634,14 @@ class NapariScene:
                     shape_type="line",
                     name=f"Skeleton {i + 1}",
                     edge_color=_rgba(body.skeleton.edge_color),
-                    edge_width=body.skeleton.edge_width,
                 )
                 if body.skeleton
+                else None
+            )
+
+            widen = (
+                self._hold_line_width(skeleton, body.skeleton.edge_width)
+                if skeleton is not None
                 else None
             )
 
@@ -602,13 +650,17 @@ class NapariScene:
                 return [points(point) for point in pose.points], paths(pose.skeleton)[0]
 
             def apply_body(
-                prepared: Any, layers: Any = layers, skeleton: Any = skeleton
+                prepared: Any,
+                layers: Any = layers,
+                skeleton: Any = skeleton,
+                widen: Any = widen,
             ) -> None:
                 parts, edges = prepared
                 for layer, part in zip(layers.values(), parts, strict=True):
                     layer.data = part
                 if skeleton is not None:
                     skeleton.data = edges
+                    widen()
 
             self._updates.append(_LayerUpdate(prepare_body, apply_body))
         for i, heading in enumerate(data.head_directions):
@@ -619,9 +671,10 @@ class NapariScene:
                 ndim=dims,
                 name=f"Head direction {i + 1}",
                 edge_color=color,
-                edge_width=heading.width,
                 length=1,
+                vector_style="arrow",
             )
+            self._hold_line_width(layer, heading.width)
 
             def prepare_heading(time: float, h: Any = heading) -> Any:
                 arrow = helper.heading_arrow(h, time)
@@ -649,16 +702,17 @@ class NapariScene:
                 ndim=dims,
                 name=f"Object vectors {i + 1}",
                 edge_color=_rgba(vector.color),
-                edge_width=vector.linewidth,
                 length=1,
+                vector_style="line",
             )
+            self._hold_line_width(layer, vector.linewidth)
             objects = (
                 self._add_overlay(
                     "points",
                     empty,
                     ndim=dims,
                     name=f"Objects {i + 1}",
-                    **screen_point_options(vector.object_size),
+                    **screen_point_options(vector.object_size, self._bin_size),
                     symbol=_symbol(vector.object_marker),
                     face_color=_rgba(vector.color),
                 )
@@ -705,7 +759,7 @@ class NapariScene:
                     ndim=dims,
                     name=f"Events {i + 1}: {name}",
                     face_color=_rgba(events.colors[name]),
-                    **screen_point_options(events.size),
+                    **screen_point_options(events.size, self._bin_size),
                     symbol=_symbol(events.markers[name]),
                     border_width=events.border_width,
                     border_color=_rgba(events.border_color),
@@ -788,12 +842,12 @@ class NapariScene:
                     "points",
                     np.asarray(region.data).reshape(1, dims)[:, ::-1],
                     name=f"Region: {name}",
-                    **screen_point_options(10),
+                    **screen_point_options(10, self._bin_size),
                     face_color="white",
                     opacity=scene.region_alpha,
                 )
             elif not region.data.interiors:
-                self._add_overlay(
+                layer = self._add_overlay(
                     "shapes",
                     [np.asarray(region.data.exterior.coords)[:, ::-1]],
                     shape_type="polygon",
@@ -801,6 +855,7 @@ class NapariScene:
                     face_color="white",
                     opacity=scene.region_alpha,
                 )
+                self._hold_line_width(layer, 1)
             else:
                 # A napari polygon is one ring, so a polygon with holes is
                 # filled by its triangles, without edges, and outlined by its
@@ -811,15 +866,15 @@ class NapariScene:
                     np.asarray(ring.coords)[:, ::-1]
                     for ring in (region.data.exterior, *region.data.interiors)
                 ]
-                self._add_overlay(
+                layer = self._add_overlay(
                     "shapes",
                     faces + rings,
                     shape_type=["polygon"] * len(faces) + ["path"] * len(rings),
-                    edge_width=[0] * len(faces) + [1] * len(rings),
                     name=f"Region: {name}",
                     face_color="white",
                     opacity=scene.region_alpha,
                 )
+                self._hold_line_width(layer, [0.0] * len(faces) + [1.0] * len(rings))
 
     def _validate_time(self, time: float) -> float:
         if self._closed:
@@ -1054,6 +1109,7 @@ class NapariScene:
         self.last_error = None
         self._panels = None
         self._updates.clear()
+        self._line_widths.clear()
         self._layers.clear()
         self.field_layers.clear()
         yield self._close_notification.notify

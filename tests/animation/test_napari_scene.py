@@ -7,6 +7,7 @@ import pytest
 
 from neurospatial import Environment
 from neurospatial.animation._prepared import PreparedScene
+from neurospatial.animation.backends._napari_compat import canvas_overlay
 from neurospatial.animation.backends._napari_scene import (
     NapariScene,
     _image,
@@ -24,42 +25,19 @@ from neurospatial.animation.skeleton import Skeleton
 pytestmark = pytest.mark.napari
 
 
-class ModelViewer:
-    """Use real napari layers without requiring a Qt viewer or a display."""
-
-    def __init__(self):
-        self.layers = []
-        self.text_overlay = SimpleNamespace(visible=False, text="")
-
-    def __getattr__(self, name):
-        if not name.startswith("add_"):
-            raise AttributeError(name)
-        from napari import layers
-
-        classes = {
-            "image": layers.Image,
-            "points": layers.Points,
-            "shapes": layers.Shapes,
-            "vectors": layers.Vectors,
-        }
-
-        def add(data, **kwargs):
-            layer = classes[name[4:]](data, **kwargs)
-            self.layers.append(layer)
-            return layer
-
-        return add
-
-
 def model_handle(scene):
+    """A scene on real napari layers and camera, without a Qt viewer or display."""
+    from napari.components import ViewerModel
+
     handle = NapariScene.__new__(NapariScene)
     handle.scene = scene
-    handle.viewer = ModelViewer()
+    handle.viewer = ViewerModel()
     handle._closed = False
     handle._time = float(scene.frame_times[0])
     handle._helper = PreparedScene(scene)
     handle._panels = None
     handle._layers, handle._updates, handle.field_layers = [], [], {}
+    handle._line_widths = []
     handle.time_control = SimpleNamespace(
         blockSignals=lambda _: None, setValue=lambda _: None
     )
@@ -112,7 +90,7 @@ def test_native_fields_sample_independent_clocks_and_keep_native_edits():
     np.testing.assert_allclose(layer.contrast_limits, [0, 2])
     assert layer.colormap.name == "magma"
     assert layer.name == "first (Rate (Hz))"
-    assert handle.viewer.text_overlay.text == "t = 101.000 s"
+    assert canvas_overlay(handle.viewer, "text").text == "t = 101.000 s"
     grid, affine = _native_grid(env)
     np.testing.assert_allclose(affine @ [0.0, 0.0, 1.0], [21.5, 11.0, 1.0])
     np.testing.assert_allclose(
@@ -159,7 +137,7 @@ def test_native_3d_overlays_keep_z_and_persistent_layers():
     event = next(layer for layer in layers if layer.name.startswith("Events"))
     np.testing.assert_allclose(event.data, [[7.0, 2.0, 1.0]])
     handle.seek(5.3)
-    assert handle.viewer.layers == layers
+    assert list(handle.viewer.layers) == layers
     np.testing.assert_allclose(names["Position 1"].data, [[7.5, 5.0, 2.5]])
     scene.close()
 
@@ -379,32 +357,13 @@ def test_native_video_uses_custom_mapping_and_hides_missing_rows(mapping):
                 times=self.times,
             )
 
-    class Layers(list):
-        def move(self, old, new):
-            self.insert(new, self.pop(old))
-
     env = Environment.from_grid_mask(
         np.ones((2, 2), dtype=bool), (np.arange(3.0), np.arange(3.0))
     )
     scene = Animation(
         env, np.ones((2, env.n_bins)), frame_times=[0.0, 0.2], overlays=[MappedVideo()]
     )
-    handle = NapariScene.__new__(NapariScene)
-    handle.scene = scene
-    handle.viewer = ModelViewer()
-    handle.viewer.layers = Layers()
-    handle._closed = False
-    handle._time = 0.0
-    handle._helper = PreparedScene(scene)
-    handle._panels = None
-    handle._layers, handle._updates, handle.field_layers = [], [], {}
-    handle.time_control = SimpleNamespace(
-        blockSignals=lambda _: None, setValue=lambda _: None
-    )
-    handle.timer = SimpleNamespace(isActive=lambda: False)
-    handle._generation, handle._pending = 0, None
-    handle._build_fields()
-    handle._build_overlays()
+    handle = model_handle(scene)
     video = next(layer for layer in handle.viewer.layers if layer.name == "Video 1")
     for time, mapped in zip(
         [0.0, 0.1, 0.2, 0.1, 0.0],

@@ -108,6 +108,7 @@ def test_napari_scene_events_show_only_located_points(located_events, decay):
         handle = NapariScene.__new__(NapariScene)
         handle.scene, handle._helper, handle._updates = scene, PreparedScene(scene), []
         handle._panel_stacks = {None: []}
+        handle._bin_size = 1.0
         layers = []
 
         def add(kind, values, **options):
