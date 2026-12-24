@@ -463,7 +463,8 @@ Three coordinate systems are involved:
 
 The calibration transform handles the coordinate conversion, including:
 
-1. **Y-axis flip**: Video origin (top-left) → Environment origin (bottom-left)
+1. **Y-axis flip**: Video rows run down; the environment's y usually points up.
+   `flip_y=False`, or landmarks whose y increases down the image, leaves out the flip
 2. **Scale**: Pixels → centimeters → environment metric units
 3. **Rotation/Translation**: If camera and arena are not perfectly aligned
 
@@ -517,9 +518,9 @@ corners_px = np.array([
 
 # Same corners in environment coordinates (this example uses env.units="cm")
 corners_env = np.array([
-    [0, 80],     # Environment top-left (high Y)
-    [100, 80],   # Environment top-right
-    [100, 0],    # Environment bottom-right (low Y)
+    [0, 76],     # Environment top-left (high Y)
+    [108, 76],   # Environment top-right
+    [108, 0],    # Environment bottom-right (low Y)
     [0, 0],      # Environment bottom-left
 ])
 
@@ -531,7 +532,31 @@ calibration = calibrate_video(
 )
 ```
 
-**Best for:** Cameras at angles, non-uniform scaling, or complex arena geometries.
+The fit is a similarity transform: one scale, a rotation and a translation. The
+landmarks also decide which way the environment's y axis points. If your
+coordinates increase down the image, such as tracked pixels multiplied by a
+scale, pass them as they are.
+
+A warning reports the residual, in centimeters, when it is larger than 5% of the
+landmarks' spread, or when the landmarks lie too close to one line to show the
+direction of y. To see the error of each landmark:
+
+```python
+errors_cm = np.linalg.norm(
+    calibration.transform_px_to_cm(corners_px) - corners_env, axis=1
+)
+```
+
+Corners listed in the wrong order can give an exact but mirrored fit. Check a
+point you did not use, or draw the video under the animal's positions.
+
+**Best for:** Cameras that look straight down but are rotated or offset from the
+environment's axes.
+
+**Limitations:** A camera at an angle to the floor sees it in perspective, which
+no landmark fit here represents: correct the video first, or accept the reported
+residual. For pixels that are not square, build the calibration with
+`calibrate_from_landmarks(..., kind="affine")` and `VideoCalibration`.
 
 #### Method 3: Direct Scale Factor
 
@@ -555,7 +580,7 @@ calibration = calibrate_video(
 | Method | Accuracy | Ease of Use | Best For |
 |--------|----------|-------------|----------|
 | **Scale bar** | Medium | Easiest | Quick setup, overhead cameras |
-| **Landmarks** | Highest | More work | Angled cameras, precise alignment |
+| **Landmarks** | Highest | More work | Rotated or offset overhead cameras, precise alignment |
 | **cm_per_px** | Low-Medium | Easy | Known camera setup |
 
 ### Troubleshooting Spatial Misalignment
@@ -564,7 +589,8 @@ calibration = calibrate_video(
 
 1. **Check coordinate order**: Video landmarks use `(x_px, y_px)` = `(column, row)`
 2. **Verify Y-axis direction**: Environment Y increases upward, video Y increases downward
-3. **Use more landmarks**: 4+ points give better transforms than 3
+3. **Check the landmark residual**: a misplaced or swapped landmark moves the whole video
+4. **Use more landmarks**: 4+ points give better transforms than 3
 
 #### Video appears rotated
 

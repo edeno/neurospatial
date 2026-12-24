@@ -196,6 +196,26 @@ class TestCalibrateVideoLandmarks:
             calibration.transform_px_to_cm(landmarks_px), landmarks_env, atol=1e-10
         )
 
+    def test_landmarks_with_y_down_match_the_scale_factor_without_a_flip(
+        self, tiny_video_path: Path, simple_env_16cm: Environment
+    ):
+        """Tracked pixels times a scale are not mirrored by their landmarks."""
+        from neurospatial.animation import calibrate_video
+
+        landmarks_px = np.array([[0.0, 0.0], [16.0, 0.0], [16.0, 9.0], [0.0, 9.0]])
+        fitted = calibrate_video(
+            simple_env_16cm,
+            tiny_video_path,
+            landmarks_px=landmarks_px,
+            landmarks_env=landmarks_px * 1.0,
+        )
+        scaled = calibrate_video(
+            simple_env_16cm, tiny_video_path, cm_per_px=1.0, flip_y=False
+        )
+        assert_allclose(
+            fitted.transform_px_to_cm.A, scaled.transform_px_to_cm.A, atol=1e-10
+        )
+
 
 class TestCalibrateVideoCmPerPx:
     """Tests for calibrate_video() with direct cm_per_px method."""

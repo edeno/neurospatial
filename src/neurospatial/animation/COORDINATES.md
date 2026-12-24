@@ -17,8 +17,10 @@ maps original video pixel centers into centimeters. It includes the fitted
 translation, rotation, scaling and any reflection. Scale-bar calibration
 composes `scale_2d(cm_per_px) @ flip_y_transform(frame_height)`: the pixel-space
 reflection acts before scaling its translation into centimeters. Landmark
-calibration fits the supplied correspondence; do not assume every calibration
-has a particular reflection or an origin at an environment corner.
+calibration fits a similarity both with and without the reflection and keeps the
+fit with the smaller residual (y up when the landmarks lie too close to one line
+to tell); do not assume every calibration has a particular reflection or an
+origin at an environment corner.
 
 Environment coordinates use the environment's declared units and coordinate
 frame. They are not necessarily centimeters or anchored at the bottom-left

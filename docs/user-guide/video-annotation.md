@@ -592,9 +592,9 @@ landmarks_px = np.array([
 ])
 # Environment y points up, so the top of the image has the largest y
 landmarks_cm = np.array([
-    [0, 80],     # Top-left in cm
-    [100, 80],   # Top-right in cm
-    [100, 0],    # Bottom-right in cm
+    [0, 76],     # Top-left in cm
+    [108, 76],   # Top-right in cm
+    [108, 0],    # Bottom-right in cm
     [0, 0],      # Bottom-left in cm
 ])
 
@@ -609,6 +609,13 @@ result = annotate_video(
     bin_size=2.0,
 )
 ```
+
+The landmarks also decide which way y points. If your coordinates increase down
+the image, such as tracked pixels multiplied by a scale, list them as they are:
+the fit that leaves the smaller residual is used, with y up or with y down. A
+warning reports a residual larger than 5% of the landmarks' spread, or landmarks
+too close to one line to show the direction. Corners listed in the wrong order
+can still give an exact but mirrored fit, so check a point you did not use.
 
 ## Simplifying Hand-Drawn Polygons
 
