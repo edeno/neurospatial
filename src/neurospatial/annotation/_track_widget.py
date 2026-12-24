@@ -849,6 +849,7 @@ class TrackGraphWidget:
         # Edge order list widget
         self._edge_order_list = QListWidget()
         self._edge_order_list.setMaximumHeight(80)  # Compact
+        self._edge_order_list.currentRowChanged.connect(self._show_selected_gap)
         edge_order_layout.addWidget(self._edge_order_list)
 
         # Move buttons
@@ -879,7 +880,8 @@ class TrackGraphWidget:
 
         # Edge spacing input
         spacing_layout = QHBoxLayout()
-        spacing_layout.addWidget(QLabel("Spacing:"))
+        self._spacing_label = QLabel()
+        spacing_layout.addWidget(self._spacing_label)
 
         self._edge_spacing_spin = QDoubleSpinBox()
         self._edge_spacing_spin.setRange(0.0, 1000.0)
@@ -1122,12 +1124,41 @@ class TrackGraphWidget:
         # Update state with manual override
         self._state.set_edge_order(current_order)
         self.sync_from_state()
+        self._edge_order_list.setCurrentRow(to_idx)
 
     def _get_current_edge_order(self) -> list[tuple[int, int]]:
         """Get current edge order (from override or computed)."""
         if self._state.edge_order_override is not None:
             return list(self._state.edge_order_override)
         return self._state.compute_edge_order()
+
+    def _get_current_edge_spacing(self) -> list[float]:
+        """Get the gaps between edges (from override or computed)."""
+        if self._state.edge_spacing_override is not None:
+            return list(self._state.edge_spacing_override)
+        gaps: list[float] = self._state.compute_edge_spacing().tolist()
+        return gaps
+
+    def _selected_gap(self) -> int | None:
+        """Index of the gap that the selected row of the order list sets.
+
+        Row k sets the gap after edge k. The last edge has none after it, so its
+        row sets the gap before it. None without a selected row or a gap.
+        """
+        row = self._edge_order_list.currentRow()
+        n_gaps = self._edge_order_list.count() - 1
+        return min(row, n_gaps - 1) if row >= 0 and n_gaps > 0 else None
+
+    def _show_selected_gap(self, _row: int = -1) -> None:
+        """Name the selected gap beside the spacing box and show its value."""
+        gap = self._selected_gap()
+        self._edge_spacing_spin.setEnabled(gap is not None)
+        self._apply_spacing_btn.setEnabled(gap is not None)
+        if gap is None:
+            self._spacing_label.setText("Select an edge to set its gap:")
+            return
+        self._spacing_label.setText(f"Gap between {gap + 1} and {gap + 2}:")
+        self._edge_spacing_spin.setValue(self._get_current_edge_spacing()[gap])
 
     def _on_reset_to_auto(self) -> None:
         """Handle Reset to Auto button click."""
@@ -1137,34 +1168,11 @@ class TrackGraphWidget:
 
     def _on_apply_spacing(self) -> None:
         """Handle Apply edge spacing button click."""
-        # Get the selected edge index in the order list
-        idx = self._edge_order_list.currentRow()
-        if idx < 0:
+        gap = self._selected_gap()
+        if gap is None:
             return
-
-        # Get current edge spacing (n_edges - 1 values)
-        current_order = self._get_current_edge_order()
-        n_spacing = max(0, len(current_order) - 1)
-
-        if n_spacing == 0:
-            return
-
-        # Get current spacing values (from override or computed)
-        if self._state.edge_spacing_override is not None:
-            spacing = list(self._state.edge_spacing_override)
-        else:
-            spacing = list(self._state.compute_edge_spacing())
-
-        # Ensure spacing list has correct length
-        while len(spacing) < n_spacing:
-            spacing.append(0.0)
-
-        # Update spacing for the gap before the selected edge
-        # (spacing[i] is the gap between edge[i] and edge[i+1])
-        spacing_idx = min(idx, n_spacing - 1)
-        if spacing_idx >= 0:
-            spacing[spacing_idx] = self._edge_spacing_spin.value()
-
+        spacing = self._get_current_edge_spacing()
+        spacing[gap] = self._edge_spacing_spin.value()
         self._state.set_edge_spacing(spacing)
         self.sync_from_state()
 
@@ -1244,11 +1252,20 @@ class TrackGraphWidget:
             self._edge_combo.addItem(f"Edge {i}: {edge[0]} → {edge[1]}")
         self._edge_combo.blockSignals(False)
 
-        # Update edge order list
+        # Update edge order list, keeping the selected row
+        selected_row = self._edge_order_list.currentRow()
         self._edge_order_list.clear()
         edge_order = self._get_current_edge_order()
+        gaps = self._get_current_edge_spacing()
+        unit = self._edge_spacing_spin.suffix()
         for i, edge in enumerate(edge_order):
-            self._edge_order_list.addItem(f"{i + 1}. ({edge[0]}, {edge[1]})")
+            gap = gaps[i] if i < len(gaps) else 0.0
+            self._edge_order_list.addItem(
+                f"{i + 1}. ({edge[0]}, {edge[1]})"
+                + (f", then a gap of {gap:.1f}{unit}" if gap else "")
+            )
+        self._edge_order_list.setCurrentRow(min(selected_row, len(edge_order) - 1))
+        self._show_selected_gap()
 
         # Update validation status
         _is_valid, errors, cautions = self.get_validation_status()

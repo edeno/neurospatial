@@ -514,6 +514,8 @@ class TrackBuilderState:
     def is_valid_for_save(self) -> tuple[bool, list[str], list[str]]:
         """Check if state is valid for saving.
 
+        A valid state gives a result that ``to_environment()`` accepts.
+
         Returns
         -------
         tuple[bool, list[str], list[str]]
@@ -530,6 +532,13 @@ class TrackBuilderState:
             errors.append("Need at least 2 nodes")
         if len(self.edges) < 1:
             errors.append("Need at least 1 edge")
+        if not errors:
+            from neurospatial.annotation._track_helpers import build_track_graph_result
+
+            try:
+                build_track_graph_result(self, calibration=None)
+            except ValueError as error:
+                errors.append(str(error))
         warnings.extend(self.connection_warnings())
         if self.start_node is None and len(self.nodes) > 0:
             warnings.append("No start node set. Defaulting to Node 0.")

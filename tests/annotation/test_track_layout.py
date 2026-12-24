@@ -7,7 +7,10 @@ from itertools import pairwise
 import numpy as np
 import pytest
 
-from neurospatial.annotation._track_helpers import build_track_graph_result
+from neurospatial.annotation._track_helpers import (
+    build_track_graph_result,
+    prepare_track_graph_result,
+)
 from neurospatial.annotation._track_state import TrackBuilderState
 
 RING_ANGLES = np.linspace(0, 2 * np.pi, 12, endpoint=False)
@@ -216,3 +219,50 @@ def test_reordering_edges_discards_the_gaps_between_the_old_neighbors():
     np.testing.assert_array_equal(result.edge_spacing, [0.0, 15.0])
     assert result.to_environment(bin_size=5.0).n_bins == 60
     assert "gaps" in state.layout_notice
+
+
+def _zero_gap(state):
+    state.set_edge_spacing([0.0, 0.0])
+
+
+def _coincident_nodes(state):
+    state.nodes[1] = state.nodes[0]
+
+
+def _wrong_length(state):
+    state.set_edge_spacing([15.0])
+
+
+@pytest.mark.parametrize("spoil", [_zero_gap, _coincident_nodes, _wrong_length])
+def test_a_layout_no_environment_can_have_is_not_valid(spoil):
+    """What to_environment() would refuse, the editor refuses first."""
+    state = _t_maze_drawn_from_the_junction()
+    state.set_start_node(0)
+    assert state.is_valid_for_save() == (True, [], [])
+    spoil(state)
+
+    is_valid, errors, _warnings = state.is_valid_for_save()
+
+    assert not is_valid
+    assert len(errors) == 1
+    with pytest.raises(ValueError, match="Cannot save track graph"):
+        prepare_track_graph_result(state, None)
+
+
+def test_zero_gap_error_names_the_edges_and_the_editor_control():
+    """The message is for someone in the editor, not calling from_graph."""
+    state = _t_maze_drawn_from_the_junction()
+    state.set_edge_spacing([0.0, 0.0])
+    _valid, (error,), _warnings = state.is_valid_for_save()
+    assert "(0, 1)" in error
+    assert "(0, 2)" in error
+    assert "Auto" in error
+
+
+def test_zero_gap_between_edges_that_meet_is_valid():
+    """Only edges that do not meet need a gap."""
+    state = _t_maze_drawn_from_the_junction()
+    state.set_edge_spacing([15.0, 0.0])
+    assert state.is_valid_for_save()[0]
+    result = build_track_graph_result(state, None)
+    assert result.to_environment(bin_size=5.0).n_bins == 60

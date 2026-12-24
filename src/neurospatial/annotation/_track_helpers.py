@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 from neurospatial.annotation._track_layout import (
     resolve_track_layout,
     validate_edge_coverage,
-    validate_edge_spacing,
 )
 from neurospatial.annotation._track_state import TrackBuilderState
 
@@ -230,7 +229,9 @@ class TrackGraphResult(NamedTuple):
         Raises
         ------
         ValueError
-            If track_graph is None (insufficient nodes/edges).
+            If track_graph is None (insufficient nodes/edges), or the gaps are
+            not valid for edge_order: a gap must be positive where an edge does
+            not start where the previous one ends.
 
         Examples
         --------
@@ -268,8 +269,6 @@ class TrackGraphResult(NamedTuple):
 
         # Use provided edge_spacing or fall back to inferred spacing
         spacing = edge_spacing if edge_spacing is not None else self.edge_spacing
-
-        validate_edge_spacing(spacing, len(self.edge_order))
 
         # Convert numpy array to list for type compatibility with from_graph
         if isinstance(spacing, np.ndarray):

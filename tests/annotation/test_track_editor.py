@@ -356,3 +356,78 @@ def test_user_is_told_when_a_layout_set_by_hand_is_dropped(monkeypatch):
         assert told == []
 
     run_track_editor(monkeypatch, use, **T_MAZE)
+
+
+def test_zero_gap_between_arms_is_refused_before_the_window_closes(monkeypatch):
+    """A gap that no environment can have is reported while it can be fixed."""
+    from qtpy.QtWidgets import QMessageBox
+
+    refused = []
+
+    def use(editor):
+        monkeypatch.setattr(QMessageBox, "warning", lambda *a: refused.append(a[-1]))
+        editor.state.set_start_node(0)
+        editor.widget.sync_from_state()
+        editor.open_edge_order()
+        assert editor.panel_status == "✓ Valid"
+        editor.select_order_row(1)
+        editor.set_gap(0.0)
+        assert "(1, 2)" in editor.panel_status
+        assert "Valid" not in editor.panel_status
+        assert not editor.widget.try_save()
+        assert len(refused) == 1
+        # The gap being mended is still the selected one.
+        editor.set_gap(20.0)
+        assert editor.panel_status == "✓ Valid"
+
+    result = run_track_editor(monkeypatch, use, **T_MAZE)
+    np.testing.assert_array_equal(result.edge_spacing, [0.0, 20.0])
+    assert result.to_environment(bin_size=5.0).n_bins == 80
+
+
+def test_spacing_box_shows_the_gap_it_sets(monkeypatch):
+    """Pressing Set without changing the number changes nothing."""
+
+    def use(editor):
+        widget, state = editor.widget, editor.state
+        state.set_start_node(0)
+        widget.sync_from_state()
+        editor.open_edge_order()
+        rows = [widget._edge_order_list.item(i).text() for i in range(3)]
+        assert rows == [
+            "1. (0, 1)",
+            "2. (1, 2), then a gap of 15.0 pixels",
+            "3. (1, 3)",
+        ]
+        # No row, no gap to set.
+        assert not widget._apply_spacing_btn.isEnabled()
+        # The last edge has no gap after it, so its row sets the one before it.
+        for row, gap, between in [
+            (0, 0.0, "1 and 2"),
+            (1, 15.0, "2 and 3"),
+            (2, 15.0, "2 and 3"),
+        ]:
+            editor.select_order_row(row)
+            assert widget._edge_spacing_spin.value() == gap
+            assert between in widget._spacing_label.text()
+            widget._apply_spacing_btn.click()
+            assert state.compute_edge_spacing().tolist() == [0.0, 15.0]
+            assert widget._edge_order_list.currentRow() == row
+
+    run_track_editor(monkeypatch, use, **T_MAZE)
+
+
+def test_a_moved_edge_stays_selected(monkeypatch):
+    """Pressing the arrow twice moves one edge two places."""
+
+    def use(editor):
+        editor.state.set_start_node(0)
+        editor.widget.sync_from_state()
+        editor.open_edge_order()
+        editor.select_order_row(2)
+        editor.widget._move_up_btn.click()
+        editor.widget._move_up_btn.click()
+        assert editor.state.edge_order_override == [(1, 3), (0, 1), (1, 2)]
+        assert editor.widget._edge_order_list.currentRow() == 0
+
+    run_track_editor(monkeypatch, use, **T_MAZE)

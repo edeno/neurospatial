@@ -512,6 +512,12 @@ returned, for example two mazes in one image, but a missed connection looks the
 same: the panel and the **Check Annotations** dialog name the pieces and any
 nodes without an edge, so you can join them.
 
+To set a gap by hand, open **Edge Order (Advanced)**, select an edge and enter
+the gap after it; the list shows every gap. A gap may be 0 only where an edge
+begins at the node where the previous one ends. Elsewhere two places on the track
+would share one linear position, so the panel reports an error and the track
+cannot be saved until the gap is positive.
+
 Adding or moving a node, or confirming the start node already in use, keeps an
 edge order and gaps you set by hand. Adding or deleting edges, deleting nodes, or
 choosing another start node returns to the automatic layout. Moving an edge in
