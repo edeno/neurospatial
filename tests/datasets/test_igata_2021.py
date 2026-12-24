@@ -154,7 +154,8 @@ def session(tmp_path):
     folder.mkdir(parents=True)
     trial = _log(1000.0, 5)
     trial[1:3, 4] = 1.0  # trial flag
-    trial[2, 8] = 1.0  # checkpoint
+    trial[2, 8] = 1.0  # checkpoint, inside its lattice G
+    trial[2, 1:3] = 300.0
     returned = _log(1160.0, 3)
     returned[0] = trial[-1]
     second = _log(1280.0, 4)
@@ -278,6 +279,32 @@ def test_flags_become_epochs_and_events(session):
     # A run from a file's first frame ends at the next frame off.
     np.testing.assert_allclose(rec.events["nose_poke"], [[1.28, 1.36]])
     np.testing.assert_allclose(rec.epochs["return"], [[1.16, 1.24], [1.4, 1.44]])
+
+
+def test_a_checkpoint_flag_on_elsewhere_is_no_arrival(session):
+    """The flag is on in the start area as trial 2 begins, and on the way back."""
+    second = _log(1280.0, 10, x=-130.0, y=680.0)
+    second[:2, 8] = 1.0
+    second[6:, 1:3] = 300.0
+    second[6:, 8] = 1.0
+    last = _log(1640.0, 4, x=1160.0, y=180.0)
+    last[0] = second[-1]
+    last[2, 8] = 1.0
+    _write(session / f"{SESSION}_trial002.npz", second, [[], []])
+    _write(session / f"{SESSION}_return002.npz", last, [[], []])
+
+    rec = _load(session)
+
+    np.testing.assert_allclose(rec.events["checkpoint"], [1.08, 1.52])
+    (text,) = [w for w in rec.watch_outs if "checkpoint flag (column 8)" in w]
+    assert "2 times with the rat outside" in text
+    assert "(1 in the start area)" in text
+    assert "no arrival" not in text
+
+
+def test_a_trial_without_an_arrival_is_named(session):
+    (text,) = [w for w in _load(session).watch_outs if "no arrival" in w]
+    assert text.startswith("Trial 2 has no arrival")
 
 
 def test_flag_at_a_gap_closes_on_its_last_frame():
@@ -558,15 +585,18 @@ def test_spike_clock_is_the_frames_clock():
 
 @pytest.mark.realdata
 def test_checkpoint_flag_rises_in_the_lattice_the_session_names(session_entry):
-    """The session's S or G is the checkpoint lattice, on every trial."""
+    """The session's S or G is the checkpoint lattice, once on every trial."""
     env_letters = {"S": (60.0, 60.0), "G": (20.0, 20.0)}
-    for session in ("180912_detourG01", "180912_detourS01"):
-        rec = load("igata_2021", session)
-        letter = session[len("180912_detour")]
-        low = np.array(env_letters[letter])
-        where = rec.positions[np.searchsorted(rec.times, rec.events["checkpoint"])]
-        assert len(where) == len(rec.trials)
-        assert np.all((where >= low) & (where <= low + 20.0))
+    for day in igata_2021.LEARNING_RATS:
+        for letter, session in (("S", f"{day}_detourS01"), ("G", f"{day}_detourG01")):
+            rec = load("igata_2021", session)
+            low = np.array(env_letters[letter])
+            arrivals = rec.events["checkpoint"]
+            where = rec.positions[np.searchsorted(rec.times, arrivals)]
+            assert np.all((where >= low) & (where <= low + 20.0)), session
+            assert len(arrivals) == len(rec.trials), session
+            assert np.all(arrivals > rec.trials.start), session
+            assert np.all(arrivals <= rec.trials.stop), session
 
 
 @pytest.mark.realdata

@@ -54,7 +54,10 @@ What the loader converts:
   :class:`~neurospatial.datasets._pickled.SpikeUnpickler` and the two
   latin-1 helpers such a pickle needs. It matches ``spike_hist`` exactly, while
   keeping the 30 kHz times that ``spike_hist`` bins to 1 ms.
-- epochs and events: runs of the ``log`` flags the readme names.
+- epochs and events: runs of the ``log`` flags the readme names. The
+  arrive-check-point flag is also on at times with the rat elsewhere, most often
+  in the start area as a trial begins, so ``events['checkpoint']`` keeps only its
+  rises inside the checkpoint lattice, and a watch-out counts the others.
 - ``trials``: one row per trial file, with the file's ``locus_string_list``, the
   lattices the rat passed (``virtual_maze_field.py``).
 - ``params['learning_point']``: the paper's rule on those strings, on the five
@@ -503,6 +506,11 @@ def _lattice_square(letter: str) -> Any:
     )
 
 
+def _start_area() -> Any:
+    """The start area as a polygon, cm."""
+    return _rectangle(-AREA_WIDTH, FIELD - START_AREA, 0.0, FIELD)
+
+
 def _maze(session: str) -> Any:
     """The apparatus: the field, start and goal areas and the L-shaped return path.
 
@@ -523,7 +531,7 @@ def _maze(session: str) -> Any:
     from neurospatial.regions import Region
 
     field = _rectangle(0.0, 0.0, FIELD, FIELD)
-    start = _rectangle(-AREA_WIDTH, FIELD - START_AREA, 0.0, FIELD)
+    start = _start_area()
     goal = _rectangle(FIELD, 0.0, FIELD + AREA_WIDTH, GOAL_AREA)
     alley = unary_union(
         [
@@ -854,6 +862,64 @@ def _gap_watch_out(gaps: NDArray[np.float64]) -> str | None:
     )
 
 
+def _inside(positions: NDArray[np.float64], rectangle: Any) -> NDArray[np.bool_]:
+    """Whether each position, cm, is in ``rectangle``, a polygon, or on its edge.
+
+    Examples
+    --------
+    >>> _inside(np.array([[30.0, 25.0], [-13.0, 68.0]]), _lattice_square("G")).tolist()
+    [True, False]
+    """
+    import shapely
+
+    inside: NDArray[np.bool_] = shapely.intersects_xy(rectangle, positions)
+    return inside
+
+
+def _checkpoint_watch_out(
+    elsewhere: NDArray[np.float64],
+    arrivals: NDArray[np.float64],
+    trials: NDArray[np.float64],
+    numbers: list[int],
+    letter: str,
+) -> str | None:
+    """Rises of the checkpoint flag left out, and trials without an arrival.
+
+    Parameters
+    ----------
+    elsewhere : ndarray, shape (n_left_out, 2)
+        The rat's position at each rise outside the checkpoint lattice, cm.
+    arrivals : ndarray, shape (n_arrivals,)
+        Seconds.
+    trials : ndarray, shape (n_trials, 2)
+        Seconds.
+    numbers : list of int
+        Each trial's number.
+    letter : str
+        The file's letter of the checkpoint lattice.
+    """
+    notes = []
+    if n := len(elsewhere):
+        in_start = _inside(elsewhere, _start_area()).sum()
+        notes.append(
+            f"The checkpoint flag (column 8) also came on {n} "
+            f"{'time' if n == 1 else 'times'} with the rat outside the checkpoint "
+            f"lattice {letter} ({in_start} in the start area). No source says why. "
+            f"{'It is' if n == 1 else 'They are'} not in events['checkpoint'], "
+            "which holds arrivals."
+        )
+    counts = np.diff(np.searchsorted(arrivals, trials), axis=1).ravel()
+    if missing := [
+        str(number) for number, k in zip(numbers, counts, strict=True) if k == 0
+    ]:
+        notes.append(
+            f"{'Trial' if len(missing) == 1 else 'Trials'} {', '.join(missing)} "
+            f"{'has' if len(missing) == 1 else 'have'} no arrival in "
+            "events['checkpoint'], so the events do not match the trials one to one."
+        )
+    return " ".join(notes) or None
+
+
 def _short_lfp_watch_out(files: list[_File]) -> str | None:
     """The files whose LFP stops before their frames do, and by how much."""
     short = []
@@ -944,10 +1010,13 @@ def load_session(
         ]
     ).reshape(-1, 2)
     strings = [file.string for file in trial_files]
+    rises = _flag_rows(times, log[:, _CHECKPOINT] > 0)[:, 0]
+    at_rise = positions[np.searchsorted(times, rises)]
+    arrived = _inside(at_rise, _lattice_square(checkpoint))
     events: dict[str, NDArray[np.float64]] = {
         "nose_poke": _flag_rows(times, log[:, _POKE] > 0),
         "reward_port": _flag_rows(times, log[:, _REWARD_PORT] > 0),
-        "checkpoint": _flag_rows(times, log[:, _CHECKPOINT] > 0)[:, 0],
+        "checkpoint": rises[arrived],
     }
     timeout = _flag_rows(times, log[:, _TIMEOUT] > 0)
     if timeout.size:
@@ -957,6 +1026,13 @@ def load_session(
         _led_watch_out(log[:, _LED], log),
         _gap_watch_out(stitched.gaps),
         _short_lfp_watch_out(files),
+        _checkpoint_watch_out(
+            at_rise[~arrived],
+            rises[arrived],
+            trial_rows,
+            [file.number for file in trial_files],
+            checkpoint,
+        ),
     )
     watch_outs.extend(finding for finding in findings if finding is not None)
     if stitched.stimulation.size:
@@ -1051,15 +1127,17 @@ def load_session(
             ),
             Conversion(
                 "events: runs of log columns 5 (nose_poke), 10 (reward_port); "
-                "rising edges of 8 (checkpoint) and 9 (timeout)",
+                "rising edges of 8 (checkpoint, those inside the checkpoint "
+                "lattice) and 9 (timeout)",
                 "stated",
                 f"{_README} names these columns",
             ),
             Conversion(
                 f"checkpoint: lattice {checkpoint} from the session's name",
                 "inferred",
-                "column 8 rises inside that lattice on every trial of the five "
-                "learning days' S and G sessions",
+                "column 8 rises inside that lattice exactly once in every trial "
+                "file of the 40 sessions but one (190719_detourG01's trial 4, "
+                "where it never rises)",
             ),
             Conversion(
                 f"regions S, C1, C2, G: the file's lattices {_S}, {_C1}, {_C2}, {_G}",

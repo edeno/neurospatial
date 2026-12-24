@@ -75,7 +75,8 @@ The default is the session with the most units on a day the paper analysed.
 | spike times: `spike` / 1000 + the file's first frame time | inferred | The readme says only "spike timestamps (ms)". The values run from 0 to the file's span, are whole ticks of 30 kHz, bin exactly into `spike_hist` from the file's start in every file of the default session, and on that clock the per-frame `cell` counts are the spikes around each frame, at no lag. |
 | stitching: a return run's first frame, identical to its trial's last, is dropped | inferred | All 61 such pairs in the default session are identical rows. |
 | epochs and events: runs of the `log` flags | stated | The readme names the columns. |
-| checkpoint: lattice `S` or `G` from the session's name | inferred | The flag rises in that lattice on every trial of the learning days. |
+| checkpoint: lattice `S` or `G` from the session's name | inferred | The flag rises in that lattice exactly once in every trial file of the 40 sessions but one, where it never rises. |
+| `events["checkpoint"]`: the flag's rises inside that lattice | inferred | In 8 sessions the flag is also on with the rat elsewhere, most often in the start area as a trial begins. A watch-out counts the rises left out. |
 | LFP: stored values, `unit="arbitrary"` | inferred | No source read gives a unit. They step by 0.25. |
 | LFP times: 2 kHz from each file's first frame, fitted to the file's span where the LFP covers it | inferred | Sample count / 2 kHz equals the frames' span within 1 ms in every file of the 40 sessions but three, whose LFP is shorter. In one of them the stimulation artifact is at the pulse's time on this clock. |
 
@@ -115,6 +116,10 @@ unevenly enough to lift the median by 1.2%.
 - **The LED flag.** Column 3 marks 3% to 29% of frames as LED undetected, yet the
   positions keep moving there. No source says what the tracker reports, and the
   positions are kept.
+- **The checkpoint flag.** The rises outside the checkpoint lattice are left
+  out, on two learning days too: two in `180208_detourS01` and one in
+  `180824_detourG01`. Trial 4 of `190719_detourG01` has no arrival, so there the
+  events do not match the trials one to one.
 - **Doors.** The apparatus has automatic doors, and no file says when each was
   open. `rec.env` leaves them open.
 - **Candidates are not replay.** Most candidates here are not separated from
