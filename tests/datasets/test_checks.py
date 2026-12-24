@@ -791,6 +791,20 @@ def test_outside_a_track_sized_from_its_samples_holds_by_construction(
     assert "stopped (below 4 cm/s)" in finding
 
 
+@pytest.mark.parametrize(
+    ("quantile", "left_out"), [(0.99, -0.1), (0.99, 1.0), (None, 0.04)]
+)
+def test_track_width_left_out_is_a_share_beside_a_quantile(
+    quantile, left_out, track_recording
+):
+    with pytest.raises(InputError, match="track_width_left_out"):
+        dataclasses.replace(
+            track_recording,
+            track_width_quantile=quantile,
+            track_width_left_out=left_out,
+        )
+
+
 @pytest.mark.parametrize("quantile", [0.0, 1.0, 1.5])
 def test_track_width_quantile_must_be_a_quantile(quantile, track_recording):
     with pytest.raises(InputError, match="track_width_quantile"):

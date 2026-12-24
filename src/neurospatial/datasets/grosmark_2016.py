@@ -468,6 +468,7 @@ def _dandi_session(
         env_kind="declared",
         env_source=environment.source,
         track_width_quantile=environment.width_quantile,
+        track_width_left_out=environment.left_out,
         positions=positions,
         position_units="cm",
         tracking=(
@@ -547,8 +548,11 @@ class _Track:
     tolerance : float
         ``track_width``, cm.
     width_quantile : float or None
-        The quantile of every tracked sample's distance from the track that
+        The quantile of the tracked samples' distance from the track that
         half of ``tolerance`` is; None where the one-bin floor set it instead.
+    left_out : float
+        The share of the tracked samples left out of that quantile, the rat
+        being off the track.
     centre : ndarray, shape (2,)
         The circle's centre, or the stem's midpoint, cm.
     axis : ndarray, shape (2,)
@@ -563,6 +567,7 @@ class _Track:
     conversions: tuple[Conversion, ...]
     tolerance: float
     width_quantile: float | None
+    left_out: float
     centre: NDArray[np.float64]
     axis: NDArray[np.float64]
     slope: float
@@ -726,6 +731,7 @@ def _declared_linear(
         ),
         tolerance=width,
         width_quantile=width_quantile,
+        left_out=0.0,
         centre=middle,
         axis=axis,
         slope=scale,
@@ -830,6 +836,7 @@ def _declared_circle(
         ),
         tolerance=width,
         width_quantile=width_quantile,
+        left_out=0.0 if width_quantile is None else float(np.mean(away)),
         centre=centre,
         axis=np.zeros(2),
         slope=float("nan"),

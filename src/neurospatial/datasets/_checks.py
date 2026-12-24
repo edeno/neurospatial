@@ -780,9 +780,11 @@ def _outside_finding(rec: Recording) -> str | None:
     edge, a raised head projects outward), so there the share is tracking
     spread, unless the track's width was sized from these samples
     (``rec.track_width_quantile``): then the share holds by construction and
-    measures nothing, and the finding says so. Either way the share is split into stopped and moving samples at
-    ``params["min_speed"]`` where it is set, and the samples are kept;
-    analyses count them in no bin.
+    measures nothing, and the finding says so, and gives the share of samples
+    left out of that sizing with the animal off the track
+    (``rec.track_width_left_out``). Either way the share is split into stopped
+    and moving samples at ``params["min_speed"]`` where it is set, and the
+    samples are kept; analyses count them in no bin.
     """
     if rec.env is None or rec.positions is None:
         return None
@@ -811,10 +813,20 @@ def _outside_finding(rec: Recording) -> str | None:
             f"or sized wrong{split}. {kept}"
         )
     if (quantile := rec.track_width_quantile) is not None:
-        return (
-            f"{counted}: about {1 - quantile:.0%} by construction, since the "
+        left_out = rec.track_width_left_out
+        sized = (
+            f"about {1 - quantile:.0%} of the samples taken on the track by "
+            "construction, since the track's width was set from their "
+            f"{quantile:.0%} quantile distance from the track; the other "
+            f"{left_out:.1%} of all the samples were taken with the animal off "
+            "the track and did not set the width. So the share"
+            if left_out
+            else f"about {1 - quantile:.0%} by construction, since the "
             "track's width was set from these samples' "
-            f"{quantile:.0%} quantile distance from the track, so the share "
+            f"{quantile:.0%} quantile distance from the track, so the share"
+        )
+        return (
+            f"{counted}: {sized} "
             f"measures neither the tracking nor the fit; {_by_speed(rec, outside)}. "
             f"{kept}"
         )
