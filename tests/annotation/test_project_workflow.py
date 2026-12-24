@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from numpy.testing import assert_array_equal
+from numpy.testing import assert_allclose, assert_array_equal
 
 from neurospatial.annotation._polygon_outline import polygon_outline
 from neurospatial.annotation.project import AnnotationProject
@@ -777,3 +777,130 @@ def test_resumed_ellipse_boundary_is_estimated_and_exported_as_drawn(tmp_path):
     finally:
         session.dispose()
         viewer.close()
+
+
+@pytest.fixture
+def annotate(monkeypatch):
+    """Call the public entry points with a real viewer that is never shown.
+
+    ``annotate.edit`` runs on the session just before Done.
+    """
+    import functools
+    from types import SimpleNamespace
+
+    napari = pytest.importorskip("napari")
+
+    from neurospatial.annotation import _session, _workflow, core
+
+    monkeypatch.setattr(napari, "Viewer", functools.partial(napari.Viewer, show=False))
+    monkeypatch.setattr(
+        core, "_load_video_frame", lambda *args: np.zeros((100, 200, 3), dtype=np.uint8)
+    )
+    calls = SimpleNamespace(
+        edit=lambda session: None,
+        video=functools.partial(core.annotate_video, "unused.mp4"),
+        project=core.annotate_project,
+    )
+    sessions = []
+    original_init = _workflow.AnnotationProjectSession.__init__
+
+    def init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        sessions.append(self)
+
+    def run(viewer, prepare):
+        try:
+            calls.edit(sessions[-1])
+            return prepare()
+        finally:
+            viewer.close()
+
+    monkeypatch.setattr(_workflow.AnnotationProjectSession, "__init__", init)
+    monkeypatch.setattr(_session, "run_annotation_session", run)
+    return calls
+
+
+def _cm_calibration(cm_per_px):
+    return VideoCalibration(
+        calibrate_from_scale_bar(
+            (0, 0), (100, 0), 100 * cm_per_px, frame_size_px=(200, 100)
+        ),
+        (200, 100),
+    )
+
+
+def test_point_regions_are_returned_with_the_drawn_ones(annotate, tmp_path):
+    from shapely.geometry import box
+
+    from neurospatial.regions import Region, Regions
+
+    regions = Regions(
+        [
+            Region("goal", "point", [20.0, 12.5], {"role": "reward"}),
+            Region("zone", "polygon", box(30, 10, 40, 20), {"role": "reward"}),
+        ]
+    )
+    path = tmp_path / "arena.annotation.npz"
+    first = annotate.video(
+        initial_regions=regions,
+        initial_boundary=box(5, 5, 90, 45),
+        calibration=_cm_calibration(0.5),
+        bin_size=2.0,
+        project_path=path,
+    )
+    resumed = annotate.project(path)
+    for result in (first, resumed):
+        for found in (result.regions, result.environment.regions):
+            assert set(found) == {"goal", "zone"}
+            assert found["goal"].kind == "point"
+            assert_allclose(found["goal"].data, [20.0, 12.5])
+            assert dict(found["goal"].metadata) == {"role": "reward"}
+            assert found["zone"].metadata["role"] == "reward"
+
+    # A corrected scale moves points and polygons together.
+    annotate.edit = lambda session: session.set_calibration(_cm_calibration(1.0))
+    recalibrated = annotate.project(path)
+    assert_allclose(recalibrated.regions["goal"].data, [40.0, 25.0])
+    assert_allclose(recalibrated.regions["zone"].data.bounds, [60, 20, 80, 40])
+
+
+def test_a_drawn_region_cannot_take_a_point_regions_name(annotate):
+    from shapely.geometry import box
+
+    from neurospatial.regions import Region, Regions
+
+    def draw(session):
+        session.controls.role_selector.value = "region"
+        session.controls.name_input.value = "goal"
+        _draw_region(
+            session.layer, session.controls, [[10, 10], [10, 20], [20, 20], [20, 10]]
+        )
+
+    annotate.edit = draw
+    goal = Regions([Region("goal", "point", [20.0, 12.0])])
+    with pytest.raises(ValueError, match=r"\['goal'\] are already used.*Rename"):
+        annotate.video(
+            initial_regions=goal, initial_boundary=box(5, 5, 90, 45), bin_size=2.0
+        )
+
+
+def test_point_regions_are_returned_when_nothing_is_drawn(annotate):
+    from neurospatial.regions import Region, Regions
+
+    with pytest.warns(UserWarning, match="No annotations were drawn"):
+        result = annotate.video(
+            initial_regions=Regions([Region("goal", "point", [20.0, 12.0])]),
+            mode="regions",
+        )
+    assert_array_equal(result.regions["goal"].data, [20.0, 12.0])
+
+
+def test_a_point_region_outside_the_image_plane_is_refused_before_opening(annotate):
+    from neurospatial.regions import Region, Regions
+
+    annotate.edit = lambda session: pytest.fail("Must reject before opening a viewer")
+    with pytest.raises(ValueError, match=r"'perch' has 3 coordinate\(s\)"):
+        annotate.video(
+            initial_regions=Regions([Region("perch", "point", [1.0, 2.0, 3.0])]),
+            mode="regions",
+        )

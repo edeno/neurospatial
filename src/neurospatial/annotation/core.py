@@ -25,7 +25,7 @@ from neurospatial.annotation._types import (
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     import napari
     from numpy.typing import NDArray
@@ -54,7 +54,8 @@ class AnnotationResult(NamedTuple):
         holds the regions, the walls (clipped to the boundary) and the
         landmarks.
     regions : Regions
-        All annotated regions (excluding environment boundary).
+        All annotated regions (excluding environment boundary), and the point
+        regions the session was started with.
     walls : dict of str to LineString
         Each drawn wall by name, as drawn. Pass them to
         ``OpenArena(polygon, walls=walls)`` to build another environment.
@@ -122,7 +123,9 @@ def annotate_video(
         polygon whose ``metadata["role"]`` is ``"environment"`` or ``"hole"``
         opens as that part of the boundary; any other polygon opens as a
         region and keeps its own metadata, including a role such as
-        ``"reward"``.
+        ``"reward"``. Point regions cannot be edited or seen here; they are
+        returned as given, next to the drawn regions. A region drawn with the
+        name of a point region is refused until it is renamed.
     calibration : VideoCalibration, optional
         Pixel-to-cm transform. If provided, output coordinates are in cm.
         If None, coordinates remain in pixels.
@@ -337,6 +340,10 @@ def annotate_video(
     # Handle conflict: initial_boundary takes precedence over env regions in initial_regions
     if boundary_polygon is not None and initial_regions is not None:
         initial_regions = _filter_environment_regions(initial_regions)
+    if initial_regions is not None:
+        project = project._replace(
+            point_regions=_point_regions_px(initial_regions, calibration)
+        )
 
     return _run_annotation_editor(
         project,
@@ -546,6 +553,7 @@ def _run_annotation_editor(
             session.calibration,
             session.simplify_tolerance,
             project.multiple_boundaries,
+            point_regions=project.point_regions,
         )
         try:
             session.save_if_path()
@@ -565,6 +573,54 @@ def _run_annotation_editor(
         return run_annotation_session(viewer, prepare_result)
     finally:
         session.dispose()
+
+
+def _point_regions_px(
+    regions: Mapping[str, Region], calibration: VideoCalibration | None
+) -> list[Region]:
+    """The point regions among ``regions``, moved to video pixels.
+
+    Napari shapes cannot be points, so a project carries these beside its
+    shapes, in pixels like them.
+    """
+    points = {name: r for name, r in regions.items() if r.kind == "point"}
+    for name, region in points.items():
+        if region.n_dims != 2:
+            msg = (
+                f"initial_regions: point region '{name}' has {region.n_dims} "
+                "coordinate(s), but video annotation is 2-D. Pass its (x, y) "
+                "position, or leave it out."
+            )
+            raise ValueError(msg)
+    return [
+        _moved_point(
+            region,
+            name,
+            None if calibration is None else calibration.transform_cm_to_px,
+        )
+        for name, region in points.items()
+    ]
+
+
+def _moved_point(
+    region: Region,
+    name: str,
+    transform: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+    coord_system: str = "pixels",
+) -> Region:
+    """Return a point region in another frame, keeping its own metadata.
+
+    Only a recorded ``coord_system`` is updated, since the numbers change.
+    """
+    from neurospatial.regions import Region
+
+    point = np.asarray(region.data, dtype=np.float64)
+    if transform is not None:
+        point = transform(point[np.newaxis])[0]
+    metadata = dict(region.metadata)
+    if "coord_system" in metadata:
+        metadata["coord_system"] = coord_system
+    return Region(name, "point", point, metadata)
 
 
 def _editor_role(region: Region) -> RegionType:
@@ -596,16 +652,15 @@ def _add_initial_regions(
         The shapes layer to add regions to. Must be an initialized napari
         Shapes layer.
     regions : Regions
-        Existing regions to display. Only polygon regions are added; point
-        regions are skipped.
+        Existing regions to display. Only polygon regions are added; the
+        project carries point regions to the result (``_point_regions_px``).
     calibration : VideoCalibration or None
         If provided, transforms cm coordinates back to pixels for display.
         The inverse of the calibration transform is used.
 
     Notes
     -----
-    This function modifies the shapes_layer in place. Non-polygon regions
-    (points) are silently skipped as they cannot be represented as shapes.
+    This function modifies the shapes_layer in place.
 
     """
     from neurospatial.annotation._draft import add_polygons
@@ -1010,6 +1065,8 @@ def _process_annotation_results(
     calibration: VideoCalibration | None,
     simplify_tolerance: float | None,
     multiple_boundaries: MultipleBoundaryStrategy,
+    *,
+    point_regions: Sequence[Region] = (),
 ) -> AnnotationResult:
     """Convert napari shapes to AnnotationResult.
 
@@ -1027,11 +1084,19 @@ def _process_annotation_results(
         Polygon simplification tolerance.
     multiple_boundaries : MultipleBoundaryStrategy
         How to handle multiple environment boundaries.
+    point_regions : sequence of Region
+        Point regions in pixels that the result holds beside the drawn ones.
 
     Returns
     -------
     AnnotationResult
         Result containing environment and regions.
+
+    Raises
+    ------
+    ValueError
+        If a drawn shape is invalid, or a drawn region has the name of a
+        point region.
 
     """
     from neurospatial.annotation._napari_widget import get_annotation_data
@@ -1042,6 +1107,16 @@ def _process_annotation_results(
     )
     from neurospatial.landmarks import Landmarks
     from neurospatial.regions import Regions
+
+    points = [
+        _moved_point(
+            region,
+            region.name,
+            None if calibration is None else calibration.transform_px_to_cm,
+            "pixels" if calibration is None else "cm",
+        )
+        for region in point_regions
+    ]
 
     # Get annotation data from shapes layer
     shapes_data, names, roles, shape_types = get_annotation_data(shapes)
@@ -1062,7 +1137,7 @@ def _process_annotation_results(
         )
         return AnnotationResult(
             environment=None,
-            regions=Regions([]),
+            regions=Regions(points),
             walls={},
             landmarks=Landmarks(),
             calibration=calibration,
@@ -1082,6 +1157,16 @@ def _process_annotation_results(
         simplify_tolerance=simplify_tolerance,
         multiple_boundaries=multiple_boundaries,
     )
+
+    taken = [point.name for point in points if point.name in regions]
+    if taken:
+        msg = (
+            f"Region name(s) {taken} are already used by point regions passed in "
+            "initial_regions, which the result keeps. Rename the drawn regions: "
+            "select one, edit its name and press Enter."
+        )
+        raise ValueError(msg)
+    regions = Regions([*regions.values(), *points])
 
     # Warn about mode mismatch: environment boundary drawn but mode="regions"
     if mode == "regions" and env_boundary is not None:

@@ -147,7 +147,9 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
         def dispose(self):
             order.append("dispose")
 
-    def process(actual_shapes, mode, bin_size, calibration, tolerance, multiple):
+    def process(
+        actual_shapes, mode, bin_size, calibration, tolerance, multiple, **settings
+    ):
         order.append("export")
         assert actual_shapes is shapes
         assert mode == "regions"
@@ -202,7 +204,7 @@ def test_failed_export_does_not_trigger_final_save_and_disposes_session(monkeypa
         def dispose(self):
             calls.append("dispose")
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         msg = "Repair invalid boundary"
         raise ValueError(msg)
 
@@ -493,7 +495,9 @@ def test_failed_final_draft_save_still_returns_the_valid_result(monkeypatch):
             SimpleNamespace(flush_pending=lambda: None),
         ),
     )
-    monkeypatch.setattr(core, "_process_annotation_results", lambda *args: "result")
+    monkeypatch.setattr(
+        core, "_process_annotation_results", lambda *args, **kwargs: "result"
+    )
     monkeypatch.setattr(
         _session, "run_annotation_session", lambda viewer, prepare: prepare()
     )

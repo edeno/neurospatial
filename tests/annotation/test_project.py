@@ -8,9 +8,11 @@ from dataclasses import FrozenInstanceError
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
+from shapely.geometry import box
 
 from neurospatial.annotation.project import AnnotationProject, AnnotationShape
 from neurospatial.ops.transforms import AffineND, VideoCalibration
+from neurospatial.regions import Region
 
 
 def test_roundtrip_is_self_contained_and_preserves_pixel_geometry(tmp_path):
@@ -207,7 +209,7 @@ def _rewrite_archive(path, change):
         np.savez(stream, **arrays)
 
 
-@pytest.mark.parametrize("version", [0, 2, True, "1", None])
+@pytest.mark.parametrize("version", [0, 1, 3, True, "2", None])
 def test_unknown_schema_version_is_explicit(tmp_path, version):
     path = tmp_path / "draft"
     AnnotationProject(np.zeros((2, 2, 3), dtype=np.uint8)).save(path)
@@ -329,6 +331,33 @@ def test_display_preflight_allows_native_incomplete_and_complete_cardinalities()
             _validate_shapes_for_display(
                 [AnnotationShape(np.zeros((count, 2)), shape_type=shape_type)]
             )
+
+
+def test_point_regions_survive_save_load_and_copy(tmp_path):
+    goal = Region("goal", "point", [3.25, 7.5], {"role": "reward", "wells": [1, 2]})
+    project = AnnotationProject(
+        np.zeros((8, 8, 3), dtype=np.uint8), point_regions=[goal]
+    )
+    path = tmp_path / "draft"
+    project.save(path)
+    for restored in (AnnotationProject.load(path), deepcopy(project)):
+        (point,) = restored.point_regions
+        assert point.name == "goal"
+        assert_array_equal(point.data, [3.25, 7.5])
+        assert dict(point.metadata) == {"role": "reward", "wells": (1, 2)}
+
+
+@pytest.mark.parametrize(
+    ("regions", "match"),
+    [
+        ([Region("zone", "polygon", box(0, 0, 1, 1))], "kind='point'"),
+        ([Region("goal", "point", [1.0, 2.0, 3.0])], "kind='point'"),
+        ([Region("goal", "point", [1.0, 2.0])] * 2, "unique names"),
+    ],
+)
+def test_point_regions_are_named_pixel_points(regions, match):
+    with pytest.raises(ValueError, match=match):
+        AnnotationProject(np.zeros((8, 8, 3), dtype=np.uint8), point_regions=regions)
 
 
 def test_video_path_of_another_type_is_refused():

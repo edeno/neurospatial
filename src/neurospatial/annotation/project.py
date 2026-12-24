@@ -34,6 +34,7 @@ from neurospatial.annotation._types import (
     RegionType,
 )
 from neurospatial.ops.transforms import VideoCalibration
+from neurospatial.regions import Region
 from neurospatial.regions.core import (
     _freeze_metadata,
     _require_json_metadata,
@@ -43,7 +44,7 @@ from neurospatial.regions.core import (
 __all__ = ["AnnotationProject", "AnnotationShape"]
 
 _SHAPE_TYPES = frozenset({"polygon", "path", "line", "rectangle", "ellipse"})
-_VERSION = 1
+_VERSION = 2
 _FORMAT = "neurospatial.annotation"
 
 
@@ -214,6 +215,10 @@ class AnnotationProject:
         Nonnegative simplification tolerance used during export.
     multiple_boundaries : {"last", "first", "error"}
         Export policy when multiple environment boundaries are drawn.
+    point_regions : sequence of Region
+        Uniquely named ``kind="point"`` regions in pixel ``(x, y)``
+        coordinates, such as goal locations. The editor neither shows nor
+        changes them; exports hold them next to the drawn regions.
 
     Notes
     -----
@@ -229,6 +234,7 @@ class AnnotationProject:
     bin_size: float | None
     simplify_tolerance: float | None
     multiple_boundaries: MultipleBoundaryStrategy
+    point_regions: tuple[Region, ...]
     _calibration: VideoCalibration | None = field(repr=False)
 
     def __init__(
@@ -243,6 +249,7 @@ class AnnotationProject:
         bin_size: float | None = None,
         simplify_tolerance: float | None = None,
         multiple_boundaries: MultipleBoundaryStrategy = "last",
+        point_regions: Sequence[Region] = (),
     ) -> None:
         """Validate a structurally complete snapshot of an editable draft."""
         frame = read_only_copy(frame)
@@ -303,6 +310,24 @@ class AnnotationProject:
                 ):
                     msg = "Interior rings must be polygons with the same role as their parent."
                     raise ValueError(msg)
+        point_regions = tuple(point_regions)
+        for region in point_regions:
+            validate_instance(
+                region,
+                Region,
+                name="point_regions",
+                owner="AnnotationProject",
+                hint="give regions with kind='point'",
+            )
+            if region.kind != "point" or region.n_dims != 2:
+                msg = (
+                    "point_regions must hold regions with kind='point' and one "
+                    f"(x, y) pixel position each, got {region!r}."
+                )
+                raise ValueError(msg)
+        if len({region.name for region in point_regions}) != len(point_regions):
+            msg = "point_regions must have unique names."
+            raise ValueError(msg)
         owned_calibration = (
             None
             if calibration is None
@@ -320,6 +345,7 @@ class AnnotationProject:
                 None if simplify_tolerance is None else float(simplify_tolerance),
             ),
             ("multiple_boundaries", multiple_boundaries),
+            ("point_regions", point_regions),
             ("_calibration", owned_calibration),
         ):
             object.__setattr__(self, name, stored_value)
@@ -340,6 +366,7 @@ class AnnotationProject:
             "bin_size": self.bin_size,
             "simplify_tolerance": self.simplify_tolerance,
             "multiple_boundaries": self.multiple_boundaries,
+            "point_regions": self.point_regions,
         }
         return AnnotationProject(self.frame, **(settings | changes))
 
@@ -385,6 +412,14 @@ class AnnotationProject:
                     "metadata": _thaw_metadata(shape.metadata),
                 }
                 for shape in self.shapes
+            ],
+            "point_regions": [
+                {
+                    "name": region.name,
+                    "data": np.asarray(region.data).tolist(),
+                    "metadata": _thaw_metadata(region.metadata),
+                }
+                for region in self.point_regions
             ],
         }
         metadata = np.frombuffer(json.dumps(document).encode("utf-8"), dtype=np.uint8)
@@ -439,7 +474,12 @@ class AnnotationProject:
                         raise ValueError(msg)
                     version = document.get("version")
                     if type(version) is not int or version != _VERSION:
-                        msg = f"Unsupported annotation project version {version!r}; supported version is {_VERSION}."
+                        msg = (
+                            f"Unsupported annotation project version {version!r}; "
+                            f"supported version is {_VERSION}. Another version of "
+                            "neurospatial saved this file: open it with that "
+                            "version, or annotate the video again."
+                        )
                         raise _UnsupportedVersionError(msg)
                     _require_keys(
                         document,
@@ -454,6 +494,7 @@ class AnnotationProject:
                             "simplify_tolerance",
                             "multiple_boundaries",
                             "shapes",
+                            "point_regions",
                         },
                     )
                     rows = document["shapes"]
@@ -484,6 +525,12 @@ class AnnotationProject:
                             },
                         )
                         shapes.append(AnnotationShape(archive[f"shape_{i}"], **row))
+                    points = []
+                    for row in document["point_regions"]:
+                        _require_keys(row, {"name", "data", "metadata"})
+                        points.append(
+                            Region(row["name"], "point", row["data"], row["metadata"])
+                        )
                     calibration = document["calibration"]
                     if calibration is not None:
                         _require_keys(
@@ -502,6 +549,7 @@ class AnnotationProject:
                         multiple_boundaries=cast(
                             "MultipleBoundaryStrategy", document["multiple_boundaries"]
                         ),
+                        point_regions=points,
                     )
             except _UnsupportedVersionError:
                 raise
@@ -533,6 +581,7 @@ class AnnotationProject:
                     "bin_size": self.bin_size,
                     "simplify_tolerance": self.simplify_tolerance,
                     "multiple_boundaries": self.multiple_boundaries,
+                    "point_regions": self.point_regions,
                 },
             ),
         )

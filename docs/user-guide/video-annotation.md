@@ -704,9 +704,13 @@ result = annotate_video(
 )
 ```
 
-A region's own metadata comes back unchanged: a zone with
+A region keeps its own metadata entries: a zone with
 `metadata={"role": "reward"}` opens as a region and keeps that role. Only the
 roles `"environment"` and `"hole"` say that a polygon is part of the boundary.
+
+Point regions, such as goal locations, cannot be edited or seen in the viewer.
+They are returned next to the drawn regions, and a saved project keeps them. If
+you draw a region with the name of a point region, Done asks you to rename it.
 
 ## Importing from External Tools
 
