@@ -8,7 +8,10 @@ from matplotlib.colors import to_rgba
 
 from neurospatial import Environment
 from neurospatial.animation._prepared import PreparedScene
-from neurospatial.animation.backends._napari_compat import canvas_overlay
+from neurospatial.animation.backends._napari_compat import (
+    canvas_overlay,
+    scene_camera,
+)
 from neurospatial.animation.backends._napari_scene import (
     NapariScene,
     _image,
@@ -38,7 +41,8 @@ def model_handle(scene):
     handle._helper = PreparedScene(scene)
     handle._panels = None
     handle._layers, handle._updates, handle.field_layers = [], [], {}
-    handle._line_layers, handle._pixels_per_unit = [], handle.viewer.scene.camera.zoom
+    handle._line_layers = []
+    handle._pixels_per_unit = scene_camera(handle.viewer).zoom
     handle.time_control = SimpleNamespace(
         blockSignals=lambda _: None, setValue=lambda _: None
     )
