@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import itertools
 import zipfile
 
 import numpy as np
@@ -205,9 +206,61 @@ def test_an_unlisted_session_or_another_wideband_rate_is_refused(spikes_only, tm
 def test_laps_run_from_one_platform_to_the_other():
     times = np.arange(12.0)
     along = np.array([0, 5, 50, 95, 100, 98, 60, 2, 1, 40, 3, 0], dtype=float)
-    laps = diba_2007._laps(times, along, 10.0, 90.0)
+    fast = np.full(12, 50.0)
+    laps = diba_2007._laps(times, along, fast, 10.0, 90.0)
     np.testing.assert_array_equal(laps["increasing"], [[1.0, 3.0]])
     np.testing.assert_array_equal(laps["decreasing"], [[5.0, 7.0]])
+
+
+def _shuttle(x_low, x_high, *, n_laps=4, wait=20.0, run=4.0, rate=60.0):
+    """Waits of ``wait`` s at each end and straight runs of ``run`` s between.
+
+    Returns the positions along the track and each run's start time.
+    """
+    n_wait, n_run = round(wait * rate), round(run * rate)
+    ends = [x_low, x_high] * n_laps
+    parts, starts, n = [], [], 0
+    for here, there in itertools.pairwise(ends):
+        parts += [
+            np.full(n_wait, here),
+            np.linspace(here, there, n_run, endpoint=False),
+        ]
+        starts.append((n + n_wait) / rate)
+        n += n_wait + n_run
+    return np.concatenate(parts), np.array(starts)
+
+
+def test_waiting_just_inside_a_platforms_edge_is_no_part_of_a_lap():
+    """The rat waits 8 cm past the high edge, toward the track: laps start as it runs.
+
+    Its head reaches over the platform's far edge at times, so the platform
+    counts as left long before the run starts.
+    """
+    x, runs = _shuttle(5.0, 172.0)  # edges at 21 and 180 cm
+    times = np.arange(x.size) / 60.0
+    # In each wait at the high end the head dips onto the platform for 0.1 s.
+    for start in runs[1::2]:
+        x[(times > start - 15.0) & (times < start - 14.9)] = 185.0
+    from neurospatial.datasets._recording import session_speed
+
+    speed = session_speed(times, np.column_stack([x, np.zeros_like(x)]))
+    laps = diba_2007._laps(times, x, speed, 21.0, 180.0)
+    # Decreasing laps start with the run, not 15 s before it, and last a run.
+    assert len(laps["decreasing"]) == 3
+    np.testing.assert_allclose(laps["decreasing"][:, 0], runs[1::2], atol=0.1)
+    # Increasing laps stop where the rat stops, not when its head next dips.
+    assert len(laps["increasing"]) == 3
+    np.testing.assert_allclose(laps["increasing"][:, 1], runs[:-1:2] + 4.0, atol=0.1)
+    for rows in laps.values():
+        assert np.all(rows[:, 1] - rows[:, 0] < 4.2)
+
+
+def test_a_pause_mid_track_stays_in_the_lap():
+    times = np.arange(9.0)
+    along = np.array([0, 30, 60, 100, 100, 100, 150, 195, 200], dtype=float)
+    speed = np.array([0, 50, 50, 0, 0, 0, 50, 50, 0], dtype=float)
+    laps = diba_2007._laps(times, along, speed, 21.0, 179.0)
+    np.testing.assert_array_equal(laps["increasing"], [[0.0, 7.0]])
 
 
 # ---- a fig1.nel in Maboudi et al.'s layout --------------------------------
@@ -302,6 +355,20 @@ def test_default_session(rec):
         "short_track_laps_increasing": 19,
         "short_track_laps_decreasing": 20,
     }
+    # Laps are runs: the paper's immobility is at most mid-track pauses.
+    speed = rec._speed
+    for name, most in (
+        ("long_track_laps_increasing", 0.01),
+        ("long_track_laps_decreasing", 0.2),
+        ("short_track_laps_increasing", 0.05),
+        ("short_track_laps_decreasing", 0.01),
+    ):
+        rows = rec.epochs[name]
+        inside = np.zeros(rec.times.size, dtype=bool)
+        for start, stop in rows:
+            inside |= (rec.times >= start) & (rec.times < stop)
+        assert np.mean(speed[inside] <= diba_2007.MAX_SPEED) < most, name
+        assert np.max(rows[:, 1] - rows[:, 0]) < 13.0, name
     np.testing.assert_allclose(rec.epochs["long_track"], [[0.0, 1180.0]])
     np.testing.assert_allclose(rec.epochs["short_track"], [[1250.0, 2580.0]])
     assert "'long_track' spans 254 cm" in " ".join(rec.watch_outs)

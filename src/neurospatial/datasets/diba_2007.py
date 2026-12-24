@@ -49,6 +49,11 @@ What the loader converts:
 - ``2006-6-7_16-40-19``'s positions: the file's ``pos2d`` (x and y, cm), the
   position Maboudi et al. used for place fields, as stored. Its unit is
   inferred (see ``rec.conversions``).
+- ``2006-6-7_16-40-19``'s laps, by direction (``rec.epochs``): runs from one
+  end platform to the other, the paper's trajectories. No source states where
+  the platforms lay, and the rat's head waits up to about 20 cm over the edge
+  of the place inferred for one of them, so a lap starts when the rat last
+  leaves immobility (``max_speed``) there, not when its head crosses the edge.
 - LFP (on request, ``rec.lfp.fetch``): the ``.eeg`` member of the session's
   archive, int16 interleaved over every channel at 1,252 Hz, times
   ``k / 1252`` s, in µV (the ``.xml``'s 20 V range over 16 bits, gain 1,000:
@@ -91,7 +96,12 @@ from neurospatial.datasets._pickled import (
     nelpy_support,
     read_dill_pickle,
 )
-from neurospatial.datasets._recording import Conversion, Recording, tracked_mask
+from neurospatial.datasets._recording import (
+    Conversion,
+    Recording,
+    session_speed,
+    tracked_mask,
+)
 from neurospatial.datasets._tracks import (
     end_to_end_runs,
     nearest_segment,
@@ -652,17 +662,25 @@ def _with_positions(
         "short_track": short_rows,
     }
     lap_text = []
+    speed = session_speed(times, positions, max_gap=MAX_GAP)
+    assert speed is not None  # 60 Hz samples, so steps are within max_gap
     for name, rows in (("long_track", long_rows), ("short_track", short_rows)):
         inside = (times >= rows[0, 0]) & (times <= rows[0, 1])
         along = track.along(positions[inside])
         low, high = np.quantile(along[np.isfinite(along)], END_QUANTILES)
-        laps = _laps(times[inside], along, low + PLATFORM, high - PLATFORM)
+        laps = _laps(
+            times[inside], along, speed[inside], low + PLATFORM, high - PLATFORM
+        )
+        described = []
         for direction, intervals in laps.items():
             epochs[f"{name}_laps_{direction}"] = intervals
+            described.append(
+                f"{len(intervals)} laps of {direction} position"
+                + _lap_durations(times, speed, intervals)
+            )
         lap_text.append(
             f"{name}: the samples span {high - low:.1f} cm along the track, "
-            f"{len(laps['increasing'])} laps of increasing and "
-            f"{len(laps['decreasing'])} of decreasing position"
+            + " and ".join(described)
         )
     train, test = alternating_blocks(float(times[0]), float(times[-1]), BLOCK)
     gap = float(short_rows[0, 0] - long_rows[0, 1])
@@ -729,11 +747,18 @@ def _with_positions(
                 "epochs '<segment>_laps_<direction>': from leaving one end "
                 f"platform ({PLATFORM:g} cm from the samples' 0.5% or 99.5% "
                 "quantile along the track) to entering the other, by the sign of "
-                "the change in position along the track",
+                "the change in position along the track; a lap starts at the last "
+                f"sample at or below {MAX_SPEED:g} cm/s within {PLATFORM:g} cm of the "
+                "platform left, and stops at the first within that distance of "
+                "the one entered, where there is one",
                 "inferred",
                 f"{_SUPPLEMENT}: 'A trajectory was marked when the animal left one "
                 "reward area platform, traversed the track, and entered the other "
-                f"reward area platform', platforms 21 x 21 cm. {'; '.join(lap_text)}",
+                "reward area platform', platforms 21 x 21 cm, and immobility at "
+                f"{MAX_SPEED:g} cm/s or less. No source read states where the "
+                "platforms lay, and the head of the waiting rat reaches over the "
+                "inferred edges, so the edges alone would count the wait as "
+                f"running. {'; '.join(lap_text)}",
             ),
             *track.conversions,
         ),
@@ -865,15 +890,62 @@ def _track(
 def _laps(
     times: NDArray[np.float64],
     along: NDArray[np.float64],
+    speed: NDArray[np.float64],
     low_edge: float,
     high_edge: float,
 ) -> dict[str, NDArray[np.float64]]:
     """Runs from one platform to the other, [leave, enter) rows by direction.
 
-    A lap starts at the last sample on one platform (``along`` at or below
+    A crossing goes from the last sample on one platform (``along`` at or below
     ``low_edge``, or at or above ``high_edge``) before the rat next reaches the
-    other platform, and ends at the first sample on the other (``end_to_end_runs``).
+    other platform to the first sample on the other (``end_to_end_runs``). The
+    edges are inferred, and the head of a rat waiting on a platform reaches
+    over them, so a crossing can hold the wait at either end. Its lap is the
+    run between: from the last sample at or below ``MAX_SPEED`` within
+    ``PLATFORM`` cm of the platform left to the first one after it that near
+    the platform entered. A pause farther along the track stays in the lap.
+
+    Parameters
+    ----------
+    times, along, speed : ndarray, shape (n_time,)
+        Seconds, cm along the track and cm/s.
+    low_edge, high_edge : float
+        The platforms' inner edges, cm along the track.
+
+    Returns
+    -------
+    dict of str to ndarray, shape (n_laps, 2)
+        ``"increasing"`` and ``"decreasing"`` rows, seconds.
     """
     low = along <= low_edge
     rows, increasing = end_to_end_runs(times, low, (along >= high_edge) & ~low)
+    slow = speed <= MAX_SPEED
+    near_low = slow & (along <= low_edge + PLATFORM)
+    near_high = slow & (along >= high_edge - PLATFORM)
+    for row, up in zip(rows, increasing, strict=True):
+        first, last = np.searchsorted(times, row)
+        leaving, entering = (near_low, near_high) if up else (near_high, near_low)
+        waits = np.flatnonzero(leaving[first:last])
+        start = first + waits[-1] if waits.size else first
+        arrivals = np.flatnonzero(entering[start + 1 : last])
+        stop = start + 1 + arrivals[0] if arrivals.size else last
+        row[:] = times[start], times[stop]
     return {"increasing": rows[increasing], "decreasing": rows[~increasing]}
+
+
+def _lap_durations(
+    times: NDArray[np.float64],
+    speed: NDArray[np.float64],
+    laps: NDArray[np.float64],
+) -> str:
+    """How long the laps last and how much of them is slow; empty without laps."""
+    if not len(laps):
+        return ""
+    lasted = laps[:, 1] - laps[:, 0]
+    first, stop = np.searchsorted(times, laps).T
+    running = np.concatenate([speed[a:b] for a, b in zip(first, stop, strict=True)])
+    return (
+        f" ({lasted.sum():.0f} s in all, median {np.median(lasted):.1f} s, longest "
+        f"{lasted.max():.1f} s; {np.mean(running <= MAX_SPEED):.0%} of it at or "
+        f"below {MAX_SPEED:g} cm/s)"
+    )
