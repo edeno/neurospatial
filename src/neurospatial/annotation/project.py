@@ -166,7 +166,10 @@ def _restore_shape(
 
 
 def _checked_calibration(
-    calibration: VideoCalibration, frame_size: tuple[int, int]
+    calibration: VideoCalibration,
+    frame_size: tuple[int, int],
+    *,
+    owner: str = "AnnotationProject",
 ) -> VideoCalibration:
     """Return ``calibration`` after checking it was measured on this frame size.
 
@@ -177,7 +180,7 @@ def _checked_calibration(
         calibration,
         VideoCalibration,
         name="calibration",
-        owner="AnnotationProject",
+        owner=owner,
         hint="pass a VideoCalibration or None",
     )
     if calibration.frame_size_px != frame_size:

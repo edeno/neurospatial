@@ -44,6 +44,7 @@ from neurospatial.annotation._track_widget import (
     edge_paths,
     setup_track_layers,
 )
+from neurospatial.annotation.project import _checked_calibration
 
 if TYPE_CHECKING:
     from napari.utils.events import Event
@@ -139,7 +140,9 @@ def annotate_track_graph(
     frame_index : int, default=0
         Which frame to extract from video (ignored if image provided).
     calibration : VideoCalibration, optional
-        Pixel-to-cm transform. If provided, output coordinates are in cm.
+        Pixel-to-cm transform. If provided, output coordinates are in cm. It
+        must have been measured on frames of this size: its ``frame_size_px``
+        is the (width, height) of the video frame or ``image``.
     initial_nodes : NDArray, optional
         Pre-existing node positions to display for editing.
         Shape: (n_nodes, 2) with (x, y) coordinates.
@@ -159,8 +162,9 @@ def annotate_track_graph(
     Raises
     ------
     ValueError
-        If neither video_path nor image is provided, or if an entry of
-        ``initial_edges`` is invalid.
+        If neither video_path nor image is provided, if ``calibration`` was
+        measured on another frame size, or if an entry of ``initial_edges`` is
+        invalid.
     IndexError
         If frame_index is out of range for the video.
     ImportError
@@ -268,6 +272,13 @@ def annotate_track_graph(
         # image must be non-None since we validated at function start
         assert image is not None  # Help mypy understand the validation
         frame = image
+
+    if calibration is not None:
+        _checked_calibration(
+            calibration,
+            (frame.shape[1], frame.shape[0]),
+            owner="annotate_track_graph",
+        )
 
     # 4. Create napari viewer with video frame as bottom layer
     viewer = napari.Viewer(title="Track Graph Builder")

@@ -264,3 +264,39 @@ def test_panel_shows_every_warning(monkeypatch):
         editor.state.set_start_node(0)
 
     run_track_editor(monkeypatch, use, **TWO_PIECES)
+
+
+def _calibration(frame_size_px):
+    from neurospatial.ops.transforms import VideoCalibration, calibrate_from_scale_bar
+
+    return VideoCalibration(
+        calibrate_from_scale_bar((0, 0), (100, 0), 50.0, frame_size_px=frame_size_px),
+        frame_size_px=frame_size_px,
+    )
+
+
+def test_calibration_of_another_frame_size_is_refused(monkeypatch):
+    """The y flip uses the calibrated frame height, so the sizes must agree."""
+    opened = []
+
+    def use(editor):
+        opened.append(editor)
+        editor.state.set_start_node(0)
+
+    two_nodes = {
+        "initial_nodes": np.array([[100, 240], [300, 240]], float),
+        "initial_edges": [(0, 1)],
+    }
+    # The image is 640 pixels wide and 480 high.
+    with pytest.raises(ValueError, match=r"frame_size_px must match .*\(640, 480\)"):
+        run_track_editor(
+            monkeypatch, use, calibration=_calibration((640, 960)), **two_nodes
+        )
+    with pytest.raises(TypeError, match=r"annotate_track_graph.*VideoCalibration"):
+        run_track_editor(monkeypatch, use, calibration=0.5, **two_nodes)
+    assert not opened
+
+    result = run_track_editor(
+        monkeypatch, use, calibration=_calibration((640, 480)), **two_nodes
+    )
+    np.testing.assert_allclose(result.node_positions, [(50, 120), (150, 120)])
