@@ -120,8 +120,8 @@ Each day is read from four members of its `PhyOutput/OldData` folder:
   and one each in `m4609_2022-05-23`, `m4602_2022-03-23` and
   `m4098_2020-10-30`. The environment's `Conversion` names them. In
   `m4609_2022-05-23` the arm next to the skipped one rests on just over 100
-  samples. A day whose placed arms are not about 45 degrees apart gets a
-  watch-out; no offered day has one.
+  samples. A day whose placed arms are not about 45 degrees apart, or whose
+  placement does not settle, gets a watch-out; no offered day has one.
 - **Rebuilt position times.** Within a trial the times are a straight line:
   dropped frames, if any, are not located. The summary gives each day's
   fitted rates and residuals.
