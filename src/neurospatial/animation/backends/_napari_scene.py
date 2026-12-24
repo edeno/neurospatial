@@ -25,8 +25,10 @@ from neurospatial.animation._style import _head_direction_color, _rate_opacity
 from neurospatial.animation.backends._napari_compat import (
     canvas_grid,
     canvas_overlay,
+    orient_to_environment,
     qt_window,
     screen_point_options,
+    set_orientation,
     set_spatial_units,
 )
 from neurospatial.geometry import polygon_triangles
@@ -256,6 +258,8 @@ class NapariScene:
                 ndisplay=options.get("ndisplay", scene.env.n_dims),
                 show=options.get("show", True),
             )
+        # Before any layer, so the first view already has y pointing up.
+        self._previous_orientation = orient_to_environment(self.viewer)
         self._layers: list[Any] = []
         self._updates: list[_LayerUpdate] = []
         # Each (owner, signal name, slot) as connected. A profiler such as
@@ -1043,6 +1047,9 @@ class NapariScene:
             if widget is not None:
                 yield partial(widget.setParent, None)
                 yield widget.deleteLater
+        if not self._owns_viewer:
+            # The caller's own layers go back to the view they had.
+            yield partial(set_orientation, self.viewer, self._previous_orientation)
         yield self._helper.clear_cache
         self.last_error = None
         self._panels = None

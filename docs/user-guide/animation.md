@@ -424,7 +424,9 @@ view.close()  # scene remains available
 playback and waits for pending frame reads before releasing owned readers.
 Use `with Animation(...) as scene:` to give these resources a shared lifetime.
 Closing one view leaves the scene available for another view or export. A
-caller-supplied napari viewer keeps its unrelated layers and controls.
+caller-supplied napari viewer keeps its unrelated layers and controls. It draws
+them with y pointing up while the scene is open, and closing the scene restores
+the direction they had.
 Closing a native window also closes and unregisters its `AnimationView`.
 `env.animate_fields` builds a scene for each call: it closes the scene after
 writing a file, and closes it with the view it returns.
@@ -438,9 +440,9 @@ units; HiDPI screens may use several physical pixels per logical pixel.
 
 `backend="napari"` (or `scene.show(backend="napari")`) opens a napari viewer
 for 2-D and 3-D environments. Each field is an image layer with its own
-colormap and limits, drawn in environment coordinates and units, and each
-overlay is a points, shapes, vectors or image layer that can be styled or
-hidden from the layer list. Two docks sit below the canvas:
+colormap and limits, drawn in environment coordinates and units with y pointing
+up, as in the other views, and each overlay is a points, shapes, vectors or
+image layer that can be styled or hidden from the layer list. Two docks sit below the canvas:
 
 - **Recording time**: a Play/Pause button and the current time in seconds.
   Type a time or use the arrows to step by `speed / fps` seconds, where `fps`

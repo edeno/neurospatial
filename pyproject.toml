@@ -63,7 +63,7 @@ video = [
 ]
 # Interactive visualization
 animation = [
-    "napari[all]>=0.5,<0.10",  # GPU-accelerated interactive viewer
+    "napari[all]>=0.6.2,<0.10",  # GPU-accelerated interactive viewer
     "ipywidgets>=8.0,<9.0",      # Jupyter notebook widget backend
     "pillow>=10.0.0",            # JPEG format support for smaller HTML files
     # Video files are encoded with the ffmpeg bundled by imageio-ffmpeg

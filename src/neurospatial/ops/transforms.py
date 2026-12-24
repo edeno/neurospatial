@@ -549,8 +549,8 @@ def calibrate_from_scale_bar(
         env_cm (y-up, in centimeters)
 
     **Y-FLIP POLICY**: The Y-flip happens ONCE here in calibration.
-    All downstream code (matplotlib imshow, napari) should use ``origin="lower"``
-    or equivalent to preserve this orientation. Do NOT add another Y-flip elsewhere.
+    Every view draws environment coordinates with y pointing up, so do NOT add
+    another Y-flip elsewhere.
 
     Examples
     --------

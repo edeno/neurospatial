@@ -96,6 +96,16 @@ The video layer's affine is `S @ T @ S`: the input swap converts napari
 environment `(x, y)` to native `(y, x)`. This path does not apply a fixed
 vertical reflection.
 
+Napari draws its first displayed axis down the canvas by default. The scene sets
+the camera's `orientation` to `("towards", "up", "right")`, so y points up, x
+points right and, in 3-D, z points toward the viewer at the default angles
+(right-handed axes). Only the camera changes: layer data and affines stay in
+environment coordinates, so the cursor position napari reports is an
+environment `(y, x)`. A viewer passed as `viewer=` shows its other layers in the
+same orientation until the scene closes, which restores the one it had. The
+annotation editor is a separate viewer in video pixels and keeps rows running
+down.
+
 ## Uncalibrated fallback
 
 Without calibration, renderers fit video to `env_bounds` and preparation warns

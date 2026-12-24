@@ -463,7 +463,7 @@ Three coordinate systems are involved:
 |-------|--------|--------|--------|-------|
 | **Video Pixel** | Top-left | Right (columns) | Down (rows) | Pixels |
 | **Environment** | Bottom-left | Right | Up | cm (or your units) |
-| **Napari Display** | Top-left | Right (columns) | Down (rows) | Pixels |
+| **Napari Display** | Environment origin | Right | Up | cm (or your units) |
 
 The calibration transform handles the coordinate conversion, including:
 
