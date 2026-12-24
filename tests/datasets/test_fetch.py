@@ -242,6 +242,26 @@ def test_cache_root_precedence(tmp_path, monkeypatch):
     assert not (tmp_path / "env").exists()
 
 
+@pytest.mark.parametrize("given_as", ["argument", "environment"])
+def test_cache_root_expands_the_home_directory(tmp_path, monkeypatch, given_as):
+    """``~`` is the user's home, not a folder of that name where Python runs."""
+    home, cwd = tmp_path / "home", tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
+    monkeypatch.chdir(cwd)
+    if given_as == "argument":
+        monkeypatch.delenv("NEUROSPATIAL_DATA_DIR", raising=False)
+        root = _fetch.cache_root(Path("~/data"))
+    else:
+        monkeypatch.setenv("NEUROSPATIAL_DATA_DIR", "~/data")
+        root = _fetch.cache_root()
+    assert root == home / "data"
+    assert root.is_dir()
+    assert list(cwd.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("platform", "expected"),
     [

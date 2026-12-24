@@ -63,12 +63,13 @@ def cache_root(cache: Path | None = None) -> Path:
 
     The first of ``cache``, ``$NEUROSPATIAL_DATA_DIR`` and the per-user
     default: ``%LOCALAPPDATA%\\neurospatial\\datasets`` on Windows,
-    ``~/.cache/neurospatial/datasets`` elsewhere.
+    ``~/.cache/neurospatial/datasets`` elsewhere. A leading ``~`` in the
+    first two is the user's home directory.
     """
     if cache is not None:
-        root = Path(cache)
+        root = Path(cache).expanduser()
     elif env := os.environ.get("NEUROSPATIAL_DATA_DIR"):
-        root = Path(env)
+        root = Path(env).expanduser()
     else:
         root = _default_cache()
     root.mkdir(parents=True, exist_ok=True)
