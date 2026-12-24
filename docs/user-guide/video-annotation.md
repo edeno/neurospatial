@@ -638,12 +638,13 @@ result = annotate_video(
 )
 ```
 
-The landmarks also decide which way y points. If your coordinates increase down
-the image, such as tracked pixels multiplied by a scale, list them as they are:
-the fit that leaves the smaller residual is used, with y up or with y down. A
-warning reports a residual larger than 5% of the landmarks' spread, or landmarks
-too close to one line to show the direction. Corners listed in the wrong order
-can still give an exact but mirrored fit, so check a point you did not use.
+If your coordinates increase down the image, such as tracked pixels multiplied by
+a scale, pass `flip_y=False`. An error says so when the landmarks fit only the
+other direction of y: either `flip_y` does not match your coordinates, or the two
+arrays list the corners in different orders, such as clockwise in one and
+counter-clockwise in the other. A warning reports a residual larger than 5% of
+the landmarks' spread. Some wrong orders still fit exactly, such as the corners of
+a square shifted by one place, so check a point you did not use.
 
 ## Simplifying Hand-Drawn Polygons
 
@@ -867,7 +868,9 @@ Check that:
 
 ### Viewer closes unexpectedly
 
-The viewer blocks until closed, including in IPython with `%gui qt`. If it
+The viewer blocks until closed, including in IPython with `%gui qt`. In a
+script, the call also waits until every other Qt window, such as a second napari
+viewer, is closed. If it
 closes without saving, check for Python errors in the console.
 
 ## See Also

@@ -780,7 +780,8 @@ def _video_overlay(rec: Recording, overlay: type[Any]) -> Any:
                 fix="call rec.animation() without video=True; to draw the video, "
                 "measure landmarks on a frame (rec.video.fetch() gives the "
                 "file) and pass a VideoOverlay with calibrate_video(env, path, "
-                "landmarks_px=..., landmarks_env=...) to your own Animation.",
+                "landmarks_px=..., landmarks_env=...) to your own Animation; add "
+                "flip_y=False if the positions' y increases down the frame.",
             )
         )
     from neurospatial._optional import require_optional

@@ -474,7 +474,7 @@ Three coordinate systems are involved:
 The calibration transform handles the coordinate conversion, including:
 
 1. **Y-axis flip**: Video rows run down; the environment's y usually points up.
-   `flip_y=False`, or landmarks whose y increases down the image, leaves out the flip
+   `flip_y=False` leaves out the flip, for coordinates whose y increases down the image
 2. **Scale**: Pixels → centimeters → environment metric units
 3. **Rotation/Translation**: If camera and arena are not perfectly aligned
 
@@ -548,13 +548,17 @@ calibration = calibrate_video(
 ```
 
 The fit is a similarity transform: one scale, a rotation and a translation. The
-landmarks also decide which way the environment's y axis points. If your
-coordinates increase down the image, such as tracked pixels multiplied by a
-scale, pass them as they are.
+environment's y is taken to increase up the image. If your coordinates increase
+down the image, such as tracked pixels multiplied by a scale, pass
+`flip_y=False`.
+
+An error says so when the landmarks fit only the other direction of y. There are
+two possible causes, and the landmarks cannot tell them apart: `flip_y` does not
+match your coordinates, or the two arrays list the corners in different orders,
+such as clockwise in one and counter-clockwise in the other.
 
 A warning reports the residual, in centimeters, when it is larger than 5% of the
-landmarks' spread, or when the landmarks lie too close to one line to show the
-direction of y. To see the error of each landmark:
+landmarks' spread. To see the error of each landmark:
 
 ```python
 errors_cm = np.linalg.norm(
@@ -562,8 +566,9 @@ errors_cm = np.linalg.norm(
 )
 ```
 
-Corners listed in the wrong order can give an exact but mirrored fit. Check a
-point you did not use, or draw the video under the animal's positions.
+Some wrong orders still fit exactly: the corners of a square shifted by one
+place turn the video by 90°. Check a point you did not use, or draw the video
+under the animal's positions.
 
 **Best for:** Cameras that look straight down but are rotated or offset from the
 environment's axes.
@@ -603,7 +608,8 @@ calibration = calibrate_video(
 #### Video and field don't align
 
 1. **Check coordinate order**: Video landmarks use `(x_px, y_px)` = `(column, row)`
-2. **Verify Y-axis direction**: Environment Y increases upward, video Y increases downward
+2. **Verify Y-axis direction**: Video Y increases downward. Environment Y is taken to
+   increase upward; pass `flip_y=False` if yours increases downward
 3. **Check the landmark residual**: a misplaced or swapped landmark moves the whole video
 4. **Use more landmarks**: 4+ points give better transforms than 3
 

@@ -5,7 +5,7 @@ import re
 import numpy as np
 import pytest
 from shapely import contains_xy, prepare
-from shapely.geometry import Polygon, box
+from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
 _ARM = 8.0
@@ -338,6 +338,36 @@ class TestAlphaShape:
         joined = boundary_from_positions(positions, alpha=float(advised[1]))
         assert joined.area > split.area
 
+    @pytest.mark.parametrize("buffer_fraction", [0.0, 0.02])
+    def test_disconnected_warning_states_what_the_boundary_leaves_out(
+        self, buffer_fraction
+    ):
+        """The share, checked against membership point by point."""
+        from neurospatial.annotation import boundary_from_positions
+
+        rng = np.random.default_rng(0)
+        wide = rng.uniform(0, 30, (300, 2))
+        dense = rng.uniform([100, 0], [115, 15], (900, 2))
+        lost = np.full((50, 2), np.nan)  # Lost tracking is not a sample.
+        with pytest.warns(UserWarning, match="2 disconnected regions") as record:
+            boundary = boundary_from_positions(
+                np.vstack([wide, lost, dense]), buffer_fraction=buffer_fraction
+            )
+        message = str(record[0].message)
+        # The larger square is returned, although it holds fewer samples.
+        assert boundary.bounds[2] < 50
+        stated = re.search(
+            r"([\d.]+)% of the position samples \((\d+) of 1,200", message
+        )
+        assert stated is not None
+        n_outside = 900 + sum(not boundary.intersects(Point(xy)) for xy in wide)
+        assert int(stated[2]) == n_outside
+        assert float(stated[1]) == pytest.approx(100 * n_outside / 1200, abs=0.05)
+        # 3% of the bounding box diagonal of about (115, 30).
+        radius = re.search(r"radius was ([\d.]+)", message)
+        assert radius is not None
+        assert float(radius[1]) == pytest.approx(0.03 * np.hypot(115, 30), rel=0.02)
+
     @pytest.mark.parametrize("unit", [0.01, 10.0, 5.3], ids=["m", "mm", "px"])
     @pytest.mark.parametrize("shape", ["open field", "U", "W", "plus"])
     def test_default_outline_does_not_depend_on_the_unit(self, shape, unit):
@@ -451,7 +481,7 @@ class TestAlphaShape:
         rng = np.random.default_rng(0)
         positions = rng.uniform(20.0, 80.0, (500, 2)).astype(np.float64)
 
-        boundary = _alpha_shape_boundary(positions, alpha=0.05)
+        boundary, _n_pieces = _alpha_shape_boundary(positions, alpha=0.05)
 
         assert isinstance(boundary, Polygon)
         assert not boundary.is_empty

@@ -112,7 +112,9 @@ returns, the loader checks the session:
   the analysed epochs are described in "Watch out" with their numbers. Where a
   track's width was set from the samples themselves
   (`rec.track_width_quantile`), the share outside holds by construction (about
-  1 % at the 99th percentile), and the finding says so. No array is
+  1 % at the 99th percentile), and the finding says so. It also gives the share
+  of samples taken with the animal off the track, which the width leaves out
+  (`rec.track_width_left_out`). No array is
   changed: positions stay as the file stores them, and an untracked sample
   stays NaN.
 

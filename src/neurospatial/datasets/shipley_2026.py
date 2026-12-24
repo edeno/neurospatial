@@ -110,7 +110,8 @@ platform, and the centre is the point nearest those axes in least squares.
 This is repeated around each new centre until the centre settles, because the
 first centre, the middle of the samples' extent, is off the maze's where the
 mouse skipped neighbouring arms. Neighbouring arms that do not come out about
-45 degrees apart have a watch-out. The track's width is a placement tolerance measured from the
+45 degrees apart have a watch-out, and so does a centre that does not settle.
+The track's width is a placement tolerance measured from the
 samples, at least the stated 10 cm arm width.
 
 Analysis choices (``params``):
@@ -191,7 +192,8 @@ PLATFORM_MARGIN = 5.0
 #: whose samples fit an arm.
 SECTOR = 0.5
 #: The placement repeats until the centre moves less than ``SETTLED`` cm, for
-#: at most ``MAX_PASSES`` passes. The offered days settle within 7.
+#: at most ``MAX_PASSES`` passes, after which a watch-out says it did not
+#: settle. The offered days settle within 7.
 SETTLED = 0.05
 MAX_PASSES = 25
 #: Neighbouring arms whose angle apart differs from the octagon's 45 degrees by
@@ -344,7 +346,7 @@ def load_session(
     in_maze = np.zeros(len(times), dtype=bool)
     for start, stop in zip(starts[~rest], ends[~rest], strict=True):
         in_maze[start:stop] = True
-    graph, placement_evidence, uneven = star_graph(positions[in_maze])
+    graph, placement_evidence, doubts = star_graph(positions[in_maze])
     env, placement = _declared_star(graph, positions, placement_evidence, entry.session)
     table = unit_table(rows, good)
     mouse = entry.session.split("_")[0]
@@ -440,7 +442,7 @@ def load_session(
             *WATCH_OUTS.get(entry.session, ()),
             fit.watch_out,
             *fit.slow_watch_outs,
-            *uneven,
+            *doubts,
             *_genotype_watch_out(mouse),
             _direction_watch_out(dirs, displacement),
             _PROCESSED,
@@ -682,8 +684,9 @@ def star_graph(
         The placement's evidence: the arms' directions, how far the fitted
         axes pass from the centre and how far the samples reach along each
         arm.
-    uneven : tuple of str
-        A watch-out where two neighbouring arms lie more than
+    doubts : tuple of str
+        A watch-out where the centre still moved ``SETTLED`` cm or more in
+        the last pass, and one where two neighbouring arms lie more than
         ``SPACING_TOLERANCE`` degrees off the octagon's 45 degrees apart;
         else empty.
 
@@ -710,7 +713,8 @@ def star_graph(
         projector = sum(np.eye(2) - np.outer(u, u) for _, u in lines)
         target = sum((np.eye(2) - np.outer(u, u)) @ m for m, u in lines)
         previous, centre = centre, np.linalg.solve(projector, target)
-        if np.linalg.norm(centre - previous) < SETTLED:
+        moved = float(np.linalg.norm(centre - previous))
+        if moved < SETTLED:
             break
     radius = PLATFORM / 2
     graph = nx.Graph()
@@ -753,7 +757,20 @@ def star_graph(
         f"stated {radius + ARM_LENGTH:.2f} cm ({ARM_LENGTH:g} cm arms from a "
         f"{PLATFORM:g} cm platform)"
     )
-    return graph, evidence, _uneven_arms(units)
+    return graph, evidence, (*_unsettled(moved), *_uneven_arms(units))
+
+
+def _unsettled(moved: float) -> tuple[str, ...]:
+    """A watch-out where the last pass still moved the centre, by ``moved`` cm."""
+    if moved < SETTLED:
+        return ()
+    return (
+        f"The maze's placement did not settle: its centre still moved {moved:.3g} cm "
+        f"in the last of {MAX_PASSES} fits to the samples (under {SETTLED:g} cm is "
+        f"settled; rec.env's bins are {BIN_SIZE:g} cm). The maze may lie off by "
+        "that much or more: plot rec.positions over rec.env before using rate "
+        "maps, linear positions or arm labels.",
+    )
 
 
 def _uneven_arms(units: list[NDArray[np.float64]]) -> tuple[str, ...]:

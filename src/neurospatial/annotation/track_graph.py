@@ -205,6 +205,10 @@ def annotate_track_graph(
     in the same Python process, and the function returns only after the user
     closes it (via the "Save and Close" button or window close).
 
+    In a script, the call also waits for any other Qt window that is still
+    open, such as another napari viewer: Qt's event loop ends with the last one.
+    With ``%gui qt`` in IPython it waits only for its own window.
+
     Keyboard Shortcuts
     ^^^^^^^^^^^^^^^^^^
     Uses napari's default Points layer keybindings plus custom additions:

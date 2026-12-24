@@ -117,16 +117,15 @@ ax.set(xlabel="x (cm)", ylabel="y (cm)", zlabel="z (cm)")
 - **Held azimuths.** 3.1% of the default session's headings repeat the sample
   before, in runs of up to 0.8 s while the head moves along its path. The
   summary counts them.
-- **Heading frames not verified.** In 9 of the 56 sessions that load, the
+- **Heading frames not verified.** In 10 of the 57 sessions, the
   turned azimuth does not follow the direction of movement (circular mean
   within 0.2 rad of 0 and median absolute deviation under 45 deg), checked on
   the headings that are not NaN. In 8 of them the 2-D positions hold still
   for more than half of their steps, so their map to the 3-D frame is
-  undetermined (52% to 99% of their headings are NaN); in the other,
-  `852_22032017`, the mean is 1 deg from 0 but the spread is 54 deg. The
-  refused session `951_13092018`, loaded with
-  `accept_failed_checks=("units",)`, is not verified either: its mean is
-  180 deg. Those sessions keep the azimuth and say the frame is not
+  undetermined (52% to 99% of their headings are NaN). In `852_22032017` the
+  mean is 1 deg from 0 but the spread is 54 deg. In `951_13092018` the mean is
+  180 deg (spread 35 deg), so its headings point against the movement. Those
+  sessions keep the azimuth and say the frame is not
   verified.
 - **The head beyond the bars.** 24.9% of the default session's samples lie
   outside the lattice's cube, up to 33 cm beyond a face: the tracked head of a

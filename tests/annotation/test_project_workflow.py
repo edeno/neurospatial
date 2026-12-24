@@ -884,15 +884,38 @@ def test_a_drawn_region_cannot_take_a_point_regions_name(annotate):
         )
 
 
-def test_point_regions_are_returned_when_nothing_is_drawn(annotate):
+@pytest.mark.parametrize(
+    ("n_points", "received"),
+    [(2, "only the 2 point region(s) you started with"), (0, "empty result")],
+)
+def test_done_says_what_is_returned_when_nothing_is_drawn(
+    annotate, monkeypatch, n_points, received
+):
+    from qtpy.QtWidgets import QMessageBox
+
     from neurospatial.regions import Region, Regions
 
-    with pytest.warns(UserWarning, match="No annotations were drawn"):
-        result = annotate.video(
-            initial_regions=Regions([Region("goal", "point", [20.0, 12.0])]),
-            mode="regions",
-        )
-    assert_array_equal(result.regions["goal"].data, [20.0, 12.0])
+    asked = []
+
+    def answer(_parent, _title, text, *_buttons):
+        asked.append(text)
+        return QMessageBox.StandardButton.No
+
+    def click_done(session):
+        (done,) = [w for w in session.controls if getattr(w, "text", "") == "Done"]
+        done.native.click()
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    annotate.edit = click_done
+    goals = [Region(f"goal {i}", "point", [20.0, 12.0 + i]) for i in range(n_points)]
+    with pytest.warns(UserWarning, match="No annotations were drawn") as record:
+        result = annotate.video(initial_regions=Regions(goals), mode="regions")
+    assert len(result.regions) == n_points
+    for goal in goals:
+        assert_array_equal(result.regions[goal.name].data, goal.data)
+    assert received in str(record[0].message)
+    (text,) = asked
+    assert received in text
 
 
 def test_a_point_region_outside_the_image_plane_is_refused_before_opening(annotate):
@@ -1169,3 +1192,62 @@ def test_save_and_history_shortcuts_reach_the_session(session_factory, tmp_path)
     # The save key goes back to napari's menu for later viewers.
     session.dispose()
     assert save_key in [action.shortcut() for action in menu.actions()]
+
+
+def _press_enter(session, _path):
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+
+    canvas = session.viewer.window._qt_viewer.canvas.native
+    QTest.keyClick(canvas, Qt.Key.Key_Return)
+
+
+@pytest.mark.parametrize(
+    ("tool", "corners"),
+    [
+        ("add_polygon", [(10.0, 10.0)]),
+        ("add_polygon", [(10.0, 10.0), (10.0, 14.0)]),
+        ("add_polyline", [(10.0, 10.0)]),
+    ],
+)
+@pytest.mark.parametrize(
+    "act",
+    [_press_enter, _set_bin_size, lambda session, path: session.save_project(path)],
+    ids=["enter", "bin size", "save"],
+)
+def test_a_drawing_too_short_to_keep_leaves_nothing_behind(
+    session_factory, tmp_path, act, tool, corners
+):
+    path = tmp_path / "draft.annotation.npz"
+    session, _viewer, shapes, controls = session_factory(project_path=path)
+    kept = [[1, 1], [1, 6], [6, 6]]
+    _draw_region(shapes, controls, kept)
+    shapes.mode = tool
+    _click_polygon(shapes, corners, cursor=(5.0, 20.0))
+    act(session, path)
+    session.checkpoint()
+    assert len(shapes.data) == len(shapes.features) == 1
+    assert_allclose(shapes.data[0], kept)
+
+    # The next drawing and its autosave are unaffected.
+    shapes.mode = "add_polygon"
+    _click_polygon(shapes, [(8, 8), (8, 14), (14, 14)], cursor=(5.0, 20.0))
+    shapes._finish_drawing()
+    controls.flush_pending()
+    session._autosave()
+    saved = AnnotationProject.load(path).shapes
+    assert [(s.name, s.role, len(s.vertices)) for s in saved] == [
+        ("region_1", "region", 3),
+        ("region_1_2", "region", 3),
+    ]
+
+
+@pytest.mark.parametrize("n_corners", [1, 2])
+def test_done_ignores_a_drawing_too_short_to_keep(annotate, n_corners):
+    def draw(session):
+        session.layer.add(np.array(_CORNERS), shape_type="polygon")
+        session.controls.flush_pending()
+        _click_polygon(session.layer, _CORNERS[:n_corners], cursor=(50.0, 199.0))
+
+    annotate.edit = draw
+    assert annotate.video(bin_size=10.0).environment.n_bins == 36
