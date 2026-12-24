@@ -51,8 +51,12 @@ class BoundaryConfig:
         Simplification tolerance as fraction of bounding box diagonal.
         Default 0.01 (1%) removes jagged edges. Set to 0 to disable.
     alpha : float
-        Alpha parameter for alpha_shape method (smaller = tighter fit).
-        Only used when method="alpha_shape". Default 0.05.
+        How tightly the alpha shape follows the positions, in 1/length of
+        their units: triangles between neighboring positions whose
+        circumscribed circle has a radius of ``1 / alpha`` or more are left
+        out. A larger value gives a tighter outline, a smaller one a looser
+        outline that bridges wider gaps. Only used when
+        method="alpha_shape". Default 0.05.
 
     Examples
     --------
@@ -276,7 +280,8 @@ def _alpha_shape_boundary(
     positions : NDArray[np.float64], shape (n_samples, 2)
         Animal positions in (x, y) format.
     alpha : float
-        Alpha parameter (smaller = tighter fit).
+        Tightness, in 1/length: triangles with a circumradius of
+        ``1 / alpha`` or more are dropped (larger = tighter fit).
 
     Returns
     -------
@@ -288,7 +293,7 @@ def _alpha_shape_boundary(
     ValueError
         If the alpha shape collapses to a degenerate (non-``Polygon`` or
         empty) geometry, e.g. when the positions are nearly collinear,
-        too sparse, or alpha is too small.
+        too sparse, or alpha is too large.
 
     """
     import warnings
@@ -322,7 +327,7 @@ def _alpha_shape_boundary(
             f"from your position data. Using largest polygon (area={largest.area:.1f}). "
             f"This usually means your trajectory has spatial gaps or separate clusters.\n\n"
             f"To fix:\n"
-            f"  1. Increase alpha from {alpha:.3f} to ~{alpha * 2:.3f} for a looser boundary\n"
+            f"  1. Decrease alpha from {alpha:.3g} to ~{alpha / 2:.3g} for a looser boundary\n"
             f"  2. Use method='convex_hull' for guaranteed single polygon\n"
             f"  3. Fill gaps in your position data before boundary inference",
             UserWarning,
@@ -339,11 +344,11 @@ def _alpha_shape_boundary(
             f"Alpha shape produced a degenerate boundary "
             f"({type(result).__name__}"
             f"{', empty' if getattr(result, 'is_empty', False) else ''}) "
-            f"from {n_points} position(s) at alpha={alpha:.3f}. "
+            f"from {n_points} position(s) at alpha={alpha:.3g}. "
             f"This usually means the positions are nearly collinear, "
-            f"contain too few distinct points, or alpha is too small.\n\n"
+            f"contain too few distinct points, or alpha is too large.\n\n"
             f"To fix:\n"
-            f"  1. Increase alpha from {alpha:.3f} to ~{alpha * 2:.3f} for a "
+            f"  1. Decrease alpha from {alpha:.3g} to ~{alpha / 2:.3g} for a "
             f"looser boundary\n"
             f"  2. Use method='convex_hull' for a guaranteed single polygon\n"
             f"  3. Add more position samples or remove duplicate points"

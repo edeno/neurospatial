@@ -1,5 +1,7 @@
 """Tests for boundary inference algorithms."""
 
+import re
+
 import numpy as np
 import pytest
 from shapely.geometry import Polygon
@@ -251,32 +253,48 @@ class TestAlphaShape:
         assert isinstance(boundary, Polygon)
 
     def test_alpha_parameter_affects_boundary(self):
-        """Smaller alpha = tighter fit = smaller area."""
+        """A larger alpha gives a tighter fit with a smaller area."""
         from neurospatial.annotation import boundary_from_positions
 
         rng = np.random.default_rng(42)
         positions = rng.uniform(0, 100, (500, 2))
 
-        # Larger alpha = more convex (larger area)
         loose = boundary_from_positions(
             positions,
             method="alpha_shape",
-            alpha=0.01,  # Very loose
+            alpha=0.01,
             buffer_fraction=0,
             simplify_fraction=0,
         )
-        # Smaller alpha = tighter fit (but may be more complex)
         tight = boundary_from_positions(
             positions,
             method="alpha_shape",
-            alpha=0.1,  # Tighter
+            alpha=0.1,
             buffer_fraction=0,
             simplify_fraction=0,
         )
 
-        # Both should be valid
         assert loose.is_valid
         assert tight.is_valid
+        assert loose.area > tight.area
+
+    def test_disconnected_warning_names_an_alpha_that_connects(self):
+        """Following the warning's advice joins the clusters it reports."""
+        from neurospatial.annotation import boundary_from_positions
+
+        rng = np.random.default_rng(0)
+        positions = np.vstack(
+            [rng.uniform(0, 15, (300, 2)), rng.uniform([45, 0], [60, 15], (300, 2))]
+        )
+        with pytest.warns(UserWarning, match="disconnected regions") as record:
+            split = boundary_from_positions(positions, alpha=0.1)
+        advised = re.search(
+            r"alpha from [\d.]+ to ~([\d.]+) for a looser", str(record[0].message)
+        )
+        assert advised is not None
+        # Any remaining warning would fail the test: warnings are errors here.
+        joined = boundary_from_positions(positions, alpha=float(advised[1]))
+        assert joined.area > split.area
 
     def test_multipolygon_warning(self):
         """Warning emitted when alpha shape produces multiple polygons."""
