@@ -15,10 +15,62 @@ from neurospatial.ops.transforms import VideoCalibration
 
 _IDENTITY_COLUMNS = ("_polygon_id", "_parent_id")
 
+# Sides of the polygon that stands for a drawn ellipse; it covers 99.96% of the
+# ellipse's area.
+_ELLIPSE_SIDES = 128
+
+
+def shape_outline(
+    vertices: NDArray[np.float64], shape_type: str
+) -> NDArray[np.float64]:
+    """The polygon a drawn area covers, from the vertices napari stores for it.
+
+    Napari stores an ellipse as the four corners of its bounding box, which
+    may be rotated. Those become points on the ellipse itself; every other
+    shape's vertices already are its outline.
+
+    Parameters
+    ----------
+    vertices : NDArray[np.float64], shape (n_vertices, 2)
+        Stored vertices, in any planar coordinates.
+    shape_type : str
+        Napari shape type, such as "polygon" or "ellipse".
+
+    Returns
+    -------
+    NDArray[np.float64], shape (n_outline, 2)
+        Outline vertices in the same coordinates.
+
+    Raises
+    ------
+    ValueError
+        If an ellipse does not have four corners.
+    """
+    if shape_type != "ellipse":
+        return vertices
+    if len(vertices) != 4:
+        msg = (
+            "an ellipse needs the 4 corners of its bounding box, got "
+            f"{len(vertices)} vertices"
+        )
+        raise ValueError(msg)
+    # Half the box's sides are conjugate half-axes of the inscribed ellipse,
+    # so this also holds for a rotated or sheared box.
+    half_u = (vertices[1] - vertices[0]) / 2
+    half_v = (vertices[3] - vertices[0]) / 2
+    angles = np.linspace(0, 2 * np.pi, _ELLIPSE_SIDES, endpoint=False)[:, np.newaxis]
+    outline: NDArray[np.float64] = (
+        vertices.mean(axis=0) + np.cos(angles) * half_u + np.sin(angles) * half_v
+    )
+    return outline
+
 
 @dataclass
 class PolygonDraft:
-    """An exterior and its explicitly associated interior rings."""
+    """An exterior and its explicitly associated interior rings.
+
+    ``vertices`` is the outline of the area, sampled for a drawn ellipse.
+    """
 
     vertices: NDArray[np.float64]
     name: str
@@ -196,7 +248,11 @@ def polygon_drafts(
     names: list[str],
     roles: list[RegionType],
 ) -> list[PolygonDraft]:
-    """Collect rings by stable ID, excluding orphan rings after parent deletion."""
+    """Collect the area shapes with their rings by stable ID.
+
+    Walls and landmarks are left out, and so are orphan rings after parent
+    deletion.
+    """
     features = layer.features
     ids = list(features.get("_polygon_id", [""] * len(data)))
     parents = list(features.get("_parent_id", [""] * len(data)))
@@ -206,14 +262,14 @@ def polygon_drafts(
             interiors.setdefault(parent, []).append(vertices)
     polygon_metadata = layer.metadata.get("_polygon_metadata", {})
     output = []
-    for vertices, name, role, identifier, parent in zip(
-        data, names, roles, ids, parents, strict=True
+    for vertices, name, role, shape_type, identifier, parent in zip(
+        data, names, roles, layer.shape_type, ids, parents, strict=True
     ):
-        if parent:
+        if parent or role in ("wall", "landmark"):
             continue
         output.append(
             PolygonDraft(
-                vertices,
+                shape_outline(vertices, str(shape_type)),
                 name,
                 role,
                 interiors.get(identifier, []) if identifier else [],

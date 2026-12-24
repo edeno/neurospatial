@@ -63,6 +63,9 @@ When the napari viewer opens:
    - Click points to define vertices
    - Press `Enter` to complete the polygon
    - This defines the spatial extent of your environment
+   - For a round arena, choose napari's **ellipse** tool instead. A boundary,
+     hole or region drawn as an ellipse is exported as a 128-sided polygon on
+     that ellipse
 
 2. **Press `M` to cycle to hole mode** (red polygon):
    - Draw any obstacles or excluded areas inside the boundary
@@ -78,6 +81,8 @@ When the napari viewer opens:
      connections name the wall that closes them
    - A wall is clipped to the boundary, so it may start on or just past the
      boundary's edge
+   - By default a wall is moved onto the nearest bin edges; see
+     [Fitting Walls to the Bins](#fitting-walls-to-the-bins)
 
 5. **Press `M` again for landmark mode** (orange):
    - Name the landmark, then choose the napari tool by what it is: an
@@ -90,12 +95,17 @@ When the napari viewer opens:
 
 Done validates the complete result before closing the viewer. If a boundary,
 region, wall or landmark is invalid, the viewer stays open and explains what
-to correct. Incomplete shapes are kept for correction as well. Edit the affected
-vertices, then click Done again. `Escape` keeps napari's normal finish/cancel
-behavior while drawing; it does not finish the annotation session.
+to correct. Edit the affected vertices, then click Done again. `Escape` keeps
+napari's normal finish/cancel behavior while drawing; it does not finish the
+annotation session.
+
+Clicking Done, saving, calibrating or changing the bin size while a polygon is
+being drawn finishes the polygon first, as `Enter` does: the points you clicked
+are kept and the point under the cursor is not. A polygon with fewer than three
+clicked points is dropped.
 
 **Save Project** saves work in progress without requiring a valid final
-boundary. Use it before taking a break, even if a polygon is unfinished.
+boundary. Use it before taking a break.
 
 ### Step 3: Use the Results
 
@@ -122,9 +132,10 @@ bin_indices = env.bin_sequence(times, positions)
 | `M` | Cycle annotation mode (environment → hole → region → wall → landmark) |
 | `E` | Environment mode |
 | `R` | Region mode |
-| `3` | Move shape mode |
-| `4` | Edit vertices mode |
-| `Delete` | Remove selected shape |
+| `5` | Select and move shapes |
+| `4` | Edit vertices |
+| `3` or `Delete` | Remove the selected shape |
+| `Enter` | Finish the polygon or path being drawn |
 | `Escape` | Finish/cancel the current napari drawing operation |
 | `Ctrl`/`Cmd` + `S` | Save Project |
 | `Ctrl`/`Cmd` + `Z` | Undo (a brush stroke while painting an outline) |
@@ -644,6 +655,31 @@ Higher values produce smoother polygons but may lose detail.
 Simplification does not repair self-intersections. Correct intersecting edges
 in the viewer before saving so that the intended area is unambiguous.
 
+## Fitting Walls to the Bins
+
+`wall_fit` says what to do with a bin that a drawn wall divides, as in
+`Environment.from_polygon`. The default, `"snap"`, keeps every bin and moves the
+wall onto the nearest bin edges. `"split"` keeps the wall where you drew it and
+cuts each bin it crosses.
+
+```python
+result = annotate_video("experiment.mp4", bin_size=2.0, wall_fit="split")
+```
+
+`"snap"` cannot place a wall that separates no two bin centers, such as the
+outline of a pillar smaller than a bin, or a wall traced just inside the
+boundary. Done then says so and keeps the editor open. Lower **Output bin
+size**, delete the wall, or save the project and reopen it with
+`"split"`; the project keeps that setting:
+
+<!-- docs-test: skip interactive viewer -->
+```python
+result = annotate_project("arena.annotation.npz", wall_fit="split")
+```
+
+[Environments](environments.md) describes both choices and which analyses
+accept split bins.
+
 ## Annotation Modes
 
 Control what to annotate with the `mode` parameter:
@@ -717,6 +753,14 @@ result = annotate_video(
     bin_size=2.0,
 )
 ```
+
+A region keeps its own metadata entries: a zone with
+`metadata={"role": "reward"}` opens as a region and keeps that role. Only the
+roles `"environment"` and `"hole"` say that a polygon is part of the boundary.
+
+Point regions, such as goal locations, cannot be edited or seen in the viewer.
+They are returned next to the drawn regions, and a saved project keeps them. If
+you draw a region with the name of a point region, Done asks you to rename it.
 
 ## Importing from External Tools
 
@@ -803,7 +847,8 @@ pip install napari[all]
 
 ### Shapes don't appear
 
-Ensure you're in polygon drawing mode (default). Press `3` to move shapes or `4` to edit vertices.
+Ensure you're in polygon drawing mode (default). Press `P` to
+return to it after moving shapes (`5`) or editing vertices (`4`).
 
 ### Calibration appears wrong
 

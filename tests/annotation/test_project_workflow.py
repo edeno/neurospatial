@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from numpy.testing import assert_array_equal
+from numpy.testing import assert_allclose, assert_array_equal
 
 from neurospatial.annotation._polygon_outline import polygon_outline
 from neurospatial.annotation.project import AnnotationProject
@@ -642,7 +642,7 @@ def test_checkpoints_and_autosave_wait_for_a_shape_being_drawn(
     QTest.qWait(300)
     session._autosave_timer.timeout.emit()
     assert not warnings_shown
-    assert "not been processed" not in session.status.text()
+    assert "still being drawn" not in session.status.text()
     assert not path.exists()
     assert session._checkpoint_timer.isActive()
     shapes._finish_drawing()
@@ -732,3 +732,440 @@ def test_done_returns_the_calibration_applied_in_the_editor(monkeypatch):
     # Pixel tracking maps into the environment with the returned calibration.
     center_cm = result.calibration.transform_px_to_cm(np.array([[10.5, 7.5]]))
     assert result.environment.contains(center_cm).all()
+
+
+def test_resumed_ellipse_boundary_is_estimated_and_exported_as_drawn(tmp_path):
+    """A round arena keeps its area through save, resume, estimate and export."""
+    pytest.importorskip("napari")
+    from neurospatial.annotation import core
+    from neurospatial.annotation._workflow import AnnotationProjectSession
+    from neurospatial.annotation.project import AnnotationShape
+
+    corners = np.array([[10, 10], [90, 10], [90, 70], [10, 70]], dtype=float)
+    path = tmp_path / "round.annotation.npz"
+    AnnotationProject(
+        np.zeros((80, 100, 3), dtype=np.uint8),
+        shapes=[
+            AnnotationShape(
+                corners, shape_type="ellipse", role="environment", name="arena"
+            )
+        ],
+        bin_size=1.0,
+    ).save(path)
+    project = AnnotationProject.load(path)
+    viewer, shapes, controls = core._setup_annotation_viewer(
+        path, project.frame, "both", None, None, None, None, draft=project
+    )
+    session = AnnotationProjectSession(
+        viewer,
+        shapes,
+        controls,
+        project,
+        project_path=None,
+        project_saved=False,
+        autosave_interval=None,
+        segmentation_provider=None,
+    )
+    try:
+        area = np.pi * 40 * 30
+        assert session.assist._grid_estimate == pytest.approx(area, rel=1e-3)
+        result = core._process_annotation_results(
+            shapes, "both", 1.0, None, None, "last"
+        )
+        assert result.environment.arena.polygon.area == pytest.approx(area, rel=1e-3)
+        assert shapes.shape_type == ["ellipse"]
+    finally:
+        session.dispose()
+        viewer.close()
+
+
+@pytest.fixture
+def annotate(monkeypatch):
+    """Call the public entry points with a real viewer that is never shown.
+
+    ``annotate.edit`` runs on the session just before Done.
+    """
+    import functools
+    from types import SimpleNamespace
+
+    napari = pytest.importorskip("napari")
+
+    from neurospatial.annotation import _session, _workflow, core
+
+    monkeypatch.setattr(napari, "Viewer", functools.partial(napari.Viewer, show=False))
+    monkeypatch.setattr(
+        core, "_load_video_frame", lambda *args: np.zeros((100, 200, 3), dtype=np.uint8)
+    )
+    calls = SimpleNamespace(
+        edit=lambda session: None,
+        video=functools.partial(core.annotate_video, "unused.mp4"),
+        project=core.annotate_project,
+    )
+    sessions = []
+    original_init = _workflow.AnnotationProjectSession.__init__
+
+    def init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        sessions.append(self)
+
+    def run(viewer, prepare):
+        try:
+            calls.edit(sessions[-1])
+            return prepare()
+        finally:
+            viewer.close()
+
+    monkeypatch.setattr(_workflow.AnnotationProjectSession, "__init__", init)
+    monkeypatch.setattr(_session, "run_annotation_session", run)
+    return calls
+
+
+def _cm_calibration(cm_per_px):
+    return VideoCalibration(
+        calibrate_from_scale_bar(
+            (0, 0), (100, 0), 100 * cm_per_px, frame_size_px=(200, 100)
+        ),
+        (200, 100),
+    )
+
+
+def test_point_regions_are_returned_with_the_drawn_ones(annotate, tmp_path):
+    from shapely.geometry import box
+
+    from neurospatial.regions import Region, Regions
+
+    regions = Regions(
+        [
+            Region("goal", "point", [20.0, 12.5], {"role": "reward"}),
+            Region("zone", "polygon", box(30, 10, 40, 20), {"role": "reward"}),
+        ]
+    )
+    path = tmp_path / "arena.annotation.npz"
+    first = annotate.video(
+        initial_regions=regions,
+        initial_boundary=box(5, 5, 90, 45),
+        calibration=_cm_calibration(0.5),
+        bin_size=2.0,
+        project_path=path,
+    )
+    resumed = annotate.project(path)
+    for result in (first, resumed):
+        for found in (result.regions, result.environment.regions):
+            assert set(found) == {"goal", "zone"}
+            assert found["goal"].kind == "point"
+            assert_allclose(found["goal"].data, [20.0, 12.5])
+            assert dict(found["goal"].metadata) == {"role": "reward"}
+            assert found["zone"].metadata["role"] == "reward"
+
+    # A corrected scale moves points and polygons together.
+    annotate.edit = lambda session: session.set_calibration(_cm_calibration(1.0))
+    recalibrated = annotate.project(path)
+    assert_allclose(recalibrated.regions["goal"].data, [40.0, 25.0])
+    assert_allclose(recalibrated.regions["zone"].data.bounds, [60, 20, 80, 40])
+
+
+def test_a_drawn_region_cannot_take_a_point_regions_name(annotate):
+    from shapely.geometry import box
+
+    from neurospatial.regions import Region, Regions
+
+    def draw(session):
+        session.controls.role_selector.value = "region"
+        session.controls.name_input.value = "goal"
+        _draw_region(
+            session.layer, session.controls, [[10, 10], [10, 20], [20, 20], [20, 10]]
+        )
+
+    annotate.edit = draw
+    goal = Regions([Region("goal", "point", [20.0, 12.0])])
+    with pytest.raises(ValueError, match=r"\['goal'\] are already used.*Rename"):
+        annotate.video(
+            initial_regions=goal, initial_boundary=box(5, 5, 90, 45), bin_size=2.0
+        )
+
+
+def test_point_regions_are_returned_when_nothing_is_drawn(annotate):
+    from neurospatial.regions import Region, Regions
+
+    with pytest.warns(UserWarning, match="No annotations were drawn"):
+        result = annotate.video(
+            initial_regions=Regions([Region("goal", "point", [20.0, 12.0])]),
+            mode="regions",
+        )
+    assert_array_equal(result.regions["goal"].data, [20.0, 12.0])
+
+
+def test_a_point_region_outside_the_image_plane_is_refused_before_opening(annotate):
+    from neurospatial.regions import Region, Regions
+
+    annotate.edit = lambda session: pytest.fail("Must reject before opening a viewer")
+    with pytest.raises(ValueError, match=r"'perch' has 3 coordinate\(s\)"):
+        annotate.video(
+            initial_regions=Regions([Region("perch", "point", [1.0, 2.0, 3.0])]),
+            mode="regions",
+        )
+
+
+def test_wall_fit_split_exports_a_wall_that_snap_refuses(annotate, tmp_path):
+    """A pillar smaller than a bin blocks "snap"; the project keeps "split"."""
+    from shapely.geometry import box
+
+    def draw_pillar(session):
+        session.controls.role_selector.value = "wall"
+        session.controls.name_input.value = "pillar"
+        _draw_region(
+            session.layer, session.controls, [[41, 41], [41, 43], [43, 43], [43, 41]]
+        )
+        session.save_if_path()
+
+    path = tmp_path / "arena.annotation.npz"
+    annotate.edit = draw_pillar
+    arena = {"initial_boundary": box(0, 0, 100, 100), "bin_size": 10.0}
+    with pytest.raises(ValueError, match="cannot place wall 'pillar'"):
+        annotate.video(**arena, project_path=path)
+    split = annotate.video(**arena, wall_fit="split").environment
+    assert split.arena.wall_names == ("pillar",)
+    assert split.n_bins > 100
+
+    annotate.edit = lambda session: None
+    assert AnnotationProject.load(path).wall_fit == "snap"
+    resumed = annotate.project(path, wall_fit="split").environment
+    assert resumed.n_bins == split.n_bins
+    assert AnnotationProject.load(path).wall_fit == "split"
+    assert annotate.project(path).environment.n_bins == split.n_bins
+
+
+def _click_polygon(shapes, corners, cursor):
+    """Click ``(row, column)`` corners, then leave the canvas without Enter."""
+    from types import SimpleNamespace
+
+    from napari.utils._proxies import ReadOnlyWrapper
+    from napari.utils.interactions import (
+        mouse_move_callbacks,
+        mouse_press_callbacks,
+        mouse_release_callbacks,
+    )
+
+    def event(kind, position):
+        event = SimpleNamespace(
+            type=kind,
+            position=position,
+            pos=np.asarray(position, dtype=float),
+            button=1,
+            modifiers=(),
+            handled=False,
+            is_dragging=False,
+            view_direction=None,
+            dims_displayed=[0, 1],
+            dims_point=[0, 0],
+        )
+        return ReadOnlyWrapper(event, exceptions=("handled",))
+
+    for corner in corners:
+        mouse_move_callbacks(shapes, event("mouse_move", corner))
+        mouse_press_callbacks(shapes, event("mouse_press", corner))
+        mouse_release_callbacks(shapes, event("mouse_release", corner))
+    mouse_move_callbacks(shapes, event("mouse_move", cursor))
+
+
+_CORNERS = [(20.0, 20.0), (20.0, 80.0), (80.0, 80.0), (80.0, 20.0)]
+
+
+@pytest.mark.parametrize("start", range(4))
+@pytest.mark.parametrize("step", [1, -1])
+def test_done_leaves_out_the_vertex_that_follows_the_cursor(annotate, start, step):
+    corners = np.roll(_CORNERS, -start, axis=0)[::step]
+
+    def draw(session):
+        _click_polygon(session.layer, map(tuple, corners), cursor=(50.0, 199.0))
+        assert session.layer._is_creating
+
+    annotate.edit = draw
+    result = annotate.video(bin_size=10.0)
+    assert result.environment.n_bins == 36
+    assert result.environment.bin_sizes.sum() == pytest.approx(3600)
+
+
+def _set_bin_size(session, _path):
+    session.assist.bin_size.setValue(5.0)
+
+
+def _calibrate(session, _path):
+    session.set_calibration(
+        VideoCalibration(
+            calibrate_from_scale_bar((0, 0), (10, 0), 5, frame_size_px=(24, 16)),
+            (24, 16),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("act", "bin_size"),
+    [
+        (_set_bin_size, 5.0),
+        (_calibrate, 1.0),
+        (lambda session, path: session.save_project(path), 2.0),
+    ],
+    ids=["bin size", "calibration", "save"],
+)
+def test_settings_and_save_finish_the_shape_being_drawn(
+    session_factory, tmp_path, act, bin_size
+):
+    session, _viewer, shapes, _controls = session_factory()
+    corners = [(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)]
+    _click_polygon(shapes, corners, cursor=(5.0, 23.0))
+    path = tmp_path / "draft.annotation.npz"
+    act(session, path)
+    assert session.bin_size == session.assist.bin_size.value() == bin_size
+    assert f"{bin_size:g} " in session.assist.units_toggle.text()
+    (shape,) = session._current.shapes
+    assert_allclose(shape.vertices, np.array(corners)[:, ::-1])
+    if path.exists():
+        (saved,) = AnnotationProject.load(path).shapes
+        assert_allclose(saved.vertices, shape.vertices)
+
+
+def _type_bin_size(session, text):
+    from qtpy.QtTest import QTest
+
+    session.assist.bin_size.selectAll()
+    QTest.keyClicks(session.assist.bin_size, text)
+
+
+@pytest.mark.parametrize("text", ["1.5", "12.5", "0.75", "25"])
+def test_a_typed_bin_size_arrives_whole_as_one_edit(session_factory, text):
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+
+    session, *_ = session_factory()
+    _type_bin_size(session, text)
+    # Work that is not an answer to the typing leaves the text alone.
+    session._autosave_timer.timeout.emit()
+    assert session.assist.bin_size.cleanText() == text
+    QTest.keyClick(session.assist.bin_size, Qt.Key.Key_Return)
+    assert session.bin_size == session.assist.bin_size.value() == float(text)
+    assert [state.bin_size for state in session._undo] == [2.0]
+
+
+def test_a_typed_bin_size_is_saved_without_enter(session_factory, tmp_path):
+    path = tmp_path / "draft.annotation.npz"
+    session, *_ = session_factory(project_path=path)
+    _type_bin_size(session, "1.5")
+    session._autosave()
+    assert session.assist.bin_size.cleanText() == "1.5"
+    assert AnnotationProject.load(path).bin_size == 2.0
+    session.save_project()
+    assert AnnotationProject.load(path).bin_size == 1.5
+
+
+def test_a_typed_bin_size_is_calibrated_without_enter(session_factory, tmp_path):
+    session, *_ = session_factory()
+    _type_bin_size(session, "1.5")
+    _calibrate(session, tmp_path)
+    assert session.bin_size == session.assist.bin_size.value() == 0.75
+
+
+def test_a_typed_bin_size_is_used_by_done_without_enter(annotate):
+    def draw(session):
+        session.layer.add(np.array(_CORNERS), shape_type="polygon")
+        _type_bin_size(session, "7.5")
+
+    annotate.edit = draw
+    result = annotate.video(bin_size=10.0)
+    assert_allclose(result.environment.bin_sizes, 7.5**2)
+
+
+def test_a_refused_bin_size_is_not_left_in_the_box(session_factory):
+    session, _viewer, shapes, controls = session_factory()
+    _draw_region(shapes, controls, [[1, 1], [1, 10], [10, 10], [10, 1]])
+    # A shape without its identity, as after an edit from outside the editor.
+    with shapes.events.blocker_all():
+        shapes.features["_polygon_id"] = [""]
+    session.assist.bin_size.setValue(5.0)
+    assert session.bin_size == session.assist.bin_size.value() == 2.0
+    assert "2 px bins" in session.assist.units_toggle.text()
+    assert "Could not change output bin size" in session.assist.status.text()
+
+
+def test_documented_keys_act_with_the_annotations_layer_active(
+    session_factory, tmp_path
+):
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QApplication
+
+    path = tmp_path / "draft.annotation.npz"
+    _session, viewer, shapes, controls = session_factory(
+        initial_mode="environment", project_path=path
+    )
+    canvas = viewer.window._qt_viewer.canvas.native
+    role = controls.role_selector
+
+    def press(key, modifier=Qt.KeyboardModifier.NoModifier):
+        QTest.keyClick(canvas, key, modifier)
+        QApplication.processEvents()
+        controls.flush_pending()
+
+    assert viewer.layers.selection.active is shapes
+    press(Qt.Key.Key_R)
+    assert (role.value, str(shapes.mode)) == ("region", "add_polygon")
+    press(Qt.Key.Key_E)
+    assert (role.value, str(shapes.mode)) == ("environment", "add_polygon")
+    press(Qt.Key.Key_M)
+    assert role.value == "hole"
+
+    press(Qt.Key.Key_R)
+    corners = [(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)]
+    for finish in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+        _click_polygon(shapes, corners, cursor=(5.0, 23.0))
+        press(finish)
+        assert not shapes._is_creating
+        assert_allclose(shapes.data[-1], corners)
+
+    press(Qt.Key.Key_4)
+    assert str(shapes.mode) == "direct"
+    press(Qt.Key.Key_P)
+    assert str(shapes.mode) == "add_polygon"
+    press(Qt.Key.Key_5)
+    assert str(shapes.mode) == "select"
+    assert len(shapes.data) == 2
+    for remove in (Qt.Key.Key_3, Qt.Key.Key_Delete):
+        shapes.selected_data = {0}
+        press(remove)
+    assert len(shapes.data) == 0
+
+
+def test_save_and_history_shortcuts_reach_the_session(session_factory, tmp_path):
+    from qtpy.QtGui import QKeySequence
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QApplication
+
+    path = tmp_path / "draft.annotation.npz"
+    session, viewer, shapes, controls = session_factory(project_path=path)
+    # Qt runs neither command when napari's File menu also has the save key.
+    save_key = QKeySequence(QKeySequence.StandardKey.Save)
+    menu = viewer.window.file_menu
+    assert save_key not in [action.shortcut() for action in menu.actions()]
+    window = viewer.window._qt_window
+    window.show()
+    window.activateWindow()
+    if not QTest.qWaitForWindowActive(window):
+        pytest.skip("this display cannot activate a window, which shortcuts need")
+    canvas = viewer.window._qt_viewer.canvas.native
+
+    def press(standard_key):
+        combination = QKeySequence(standard_key)[0]
+        QTest.keyClick(canvas, combination.key(), combination.keyboardModifiers())
+        QApplication.processEvents()
+
+    _draw_region(shapes, controls, [[1, 1], [1, 10], [10, 10], [10, 1]])
+    press(QKeySequence.StandardKey.Save)
+    assert len(AnnotationProject.load(path).shapes) == 1
+    press(QKeySequence.StandardKey.Undo)
+    assert len(shapes.data) == 0
+    press(QKeySequence.StandardKey.Redo)
+    assert len(shapes.data) == 1
+
+    # The save key goes back to napari's menu for later viewers.
+    session.dispose()
+    assert save_key in [action.shortcut() for action in menu.actions()]

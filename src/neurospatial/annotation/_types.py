@@ -24,6 +24,9 @@ MultipleBoundaryStrategy = Literal["last", "first", "error"]
 # or both
 AnnotationMode = Literal["environment", "regions", "both"]
 
+# How drawn walls are fitted to the bins, as in ``Environment.from_polygon``
+WallFit = Literal["snap", "split"]
+
 
 @dataclass(frozen=True)
 class AnnotationConfig:

@@ -23,7 +23,11 @@ from shapely.geometry import Polygon
 
 from neurospatial._validation import validate_finite_scalar
 from neurospatial.annotation._assist_widget import AnnotationAssistWidget
-from neurospatial.annotation._draft import add_polygons, annotation_roles
+from neurospatial.annotation._draft import (
+    add_polygons,
+    annotation_roles,
+    shape_outline,
+)
 from neurospatial.annotation._napari_widget import confirm_environment_replacement
 from neurospatial.annotation._polygon_outline import PolygonOutline
 from neurospatial.annotation._project_layer import capture_shapes, restore_shapes
@@ -85,6 +89,11 @@ def _same(left: _EditingState, right: _EditingState) -> bool:
         == (None if right.calibration is None else right.calibration.to_dict())
         and left.shapes == right.shapes
     )
+
+
+def _drawn_area(shape: AnnotationShape) -> float:
+    """Area in square pixels of a drawn area shape."""
+    return float(Polygon(shape_outline(shape.vertices, shape.shape_type)).area)
 
 
 class AnnotationProjectSession:
@@ -186,6 +195,16 @@ class AnnotationProjectSession:
         if controls_dock is not None:
             controls_dock.show()
             controls_dock.raise_()
+        # napari's File menu has the save key for its own layers. With two owners
+        # Qt runs neither, so the editor holds the key while it is open.
+        save_key = QKeySequence(QKeySequence.StandardKey.Save)
+        self._lent_save_actions = [
+            action
+            for action in viewer.window.file_menu.actions()
+            if action.shortcut() == save_key
+        ]
+        for action in self._lent_save_actions:
+            action.setShortcut(QKeySequence())
         self._shortcuts = []
         for key, callback in (
             (QKeySequence.StandardKey.Save, self.save_project),
@@ -232,6 +251,21 @@ class AnnotationProjectSession:
             self.layer.features["_polygon_id"].astype(bool).all()
         )
 
+    def _finish_drawing(self) -> None:
+        """End a drawing as Enter does, which drops the vertex at the cursor."""
+        if getattr(self.layer, "_is_creating", False):
+            self.layer._finish_drawing()
+        self.controls.flush_pending()
+
+    def finish_edits(self) -> None:
+        """Take in the drawing and the typed bin size still in progress.
+
+        Actions that read the whole project call this first. Undo and autosave
+        do not: they must not end a drawing or rewrite half-typed text.
+        """
+        self._finish_drawing()
+        self.assist.commit_bin_size()
+
     def checkpoint(self) -> None:
         """Flush pending shape edits and record one coherent history step."""
         self._checkpoint_timer.stop()
@@ -262,10 +296,10 @@ class AnnotationProjectSession:
         if not environments or self.bin_size is None:
             self.assist.set_grid_estimate(None)
             return
-        area = sum(Polygon(s.vertices).area for s in environments.values())
+        area = sum(_drawn_area(s) for s in environments.values())
         # Holes are environment interior rings or separately drawn hole shapes.
         area -= sum(
-            Polygon(s.vertices).area
+            _drawn_area(s)
             for s in shapes
             if len(s.vertices) >= 3
             and (s.parent_id in environments or (s.role == "hole" and not s.parent_id))
@@ -340,6 +374,7 @@ class AnnotationProjectSession:
         centimeters, keeping their size in the image; clearing converts back.
         Replacing a calibration keeps their centimeter values.
         """
+        self.finish_edits()
         self.checkpoint()
         self.bin_size = _convert_length(self.bin_size, self.calibration, calibration)
         self.simplify_tolerance = _convert_length(
@@ -354,6 +389,7 @@ class AnnotationProjectSession:
     def set_bin_size(self, value: float) -> None:
         """Record an explicit positive output grid size."""
         validate_finite_scalar(value, name="Output bin size", positive=True)
+        self._finish_drawing()
         self.checkpoint()
         self.bin_size = value
         self.checkpoint()
@@ -364,6 +400,7 @@ class AnnotationProjectSession:
 
         Returns False when the user declines to replace the environment.
         """
+        self.finish_edits()
         self.checkpoint()
         proposal = outline.proposal
         if proposal.mask.shape != self.frame.shape[:2]:
@@ -432,6 +469,7 @@ class AnnotationProjectSession:
         if target is None:
             self._save_as()
             return
+        self.finish_edits()
         self.checkpoint()
         self._write(target)
 
@@ -506,3 +544,6 @@ class AnnotationProjectSession:
             with suppress(RuntimeError):
                 shortcut.setEnabled(False)
                 shortcut.deleteLater()
+        for action in self._lent_save_actions:
+            with suppress(RuntimeError):
+                action.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))

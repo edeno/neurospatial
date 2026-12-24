@@ -369,6 +369,89 @@ class TestProcessAnnotationResults:
         assert list(result.walls) == ["divider"]
 
 
+def _ellipse_corners(center, half_axes, angle=0.0):
+    """The rotated bounding-box corners, (row, col), napari stores for an ellipse."""
+    a, b = half_axes
+    corners = np.array([[-b, -a], [-b, a], [b, a], [b, -a]], dtype=float)
+    cos, sin = np.cos(angle), np.sin(angle)
+    return corners @ np.array([[cos, -sin], [sin, cos]]) + np.asarray(center)
+
+
+def _export(*shapes, bin_size=2.0, calibration=None):
+    """Export (vertices, shape type, role, name) shapes from a real napari layer."""
+    layer = pytest.importorskip("napari.layers").Shapes(ndim=2)
+    from neurospatial.annotation._helpers import rebuild_features
+
+    for vertices, shape_type, _, _ in shapes:
+        layer.add(vertices, shape_type=shape_type)
+    layer.features = rebuild_features(
+        [role for *_, role, _ in shapes], [name for *_, name in shapes]
+    )
+    return _process_annotation_results(
+        layer,
+        mode="both",
+        bin_size=bin_size,
+        calibration=calibration,
+        simplify_tolerance=None,
+        multiple_boundaries="last",
+    )
+
+
+class TestEllipseAreas:
+    """An ellipse drawn as an area covers the ellipse, not its bounding box."""
+
+    @pytest.mark.parametrize("angle", [0.0, 0.6])
+    def test_environment(self, angle):
+        half_axes = (50.0, 30.0)
+        corners = _ellipse_corners((60, 70), half_axes, angle)
+        env = _export((corners, "ellipse", "environment", "arena")).environment
+        assert env.arena.polygon.area == pytest.approx(
+            np.pi * np.prod(half_axes), rel=1e-3
+        )
+        # The box's corners, just inside each, are outside the environment.
+        near_corners = 0.95 * (corners - [60, 70]) + [60, 70]
+        assert not env.contains(near_corners[:, ::-1]).any()
+        # The ellipse touches the middle of each side of the box.
+        side_middles = (corners + np.roll(corners, 1, axis=0)) / 2
+        near_middles = 0.95 * (side_middles - [60, 70]) + [60, 70]
+        assert env.arena.contains(near_middles[:, ::-1]).all()
+
+    @pytest.mark.parametrize("angle", [0.0, 0.6])
+    def test_region_and_hole(self, angle):
+        frame = np.array([[0, 0], [0, 120], [100, 120], [100, 0]], dtype=float)
+        result = _export(
+            (frame, "rectangle", "environment", "arena"),
+            (_ellipse_corners((30, 30), (12, 6), angle), "ellipse", "region", "port"),
+            (_ellipse_corners((60, 80), (20, 10), angle), "ellipse", "hole", "pillar"),
+        )
+        assert result.regions["port"].data.area == pytest.approx(
+            np.pi * 12 * 6, rel=1e-3
+        )
+        assert result.environment.arena.polygon.area == pytest.approx(
+            120 * 100 - np.pi * 20 * 10, rel=1e-3
+        )
+
+    def test_a_circle_is_a_circle_in_centimeters(self):
+        """The calibration, with its flipped y axis, applies to the outline."""
+        calibration = VideoCalibration(
+            AffineND(np.array([[0.5, 0, 0], [0, -0.5, 50], [0, 0, 1]])), (120, 100)
+        )
+        corners = _ellipse_corners((40, 60), (30, 30))
+        polygon = _export(
+            (corners, "ellipse", "environment", "arena"), calibration=calibration
+        ).environment.arena.polygon
+        distances = np.linalg.norm(
+            np.asarray(polygon.exterior.coords) - [30.0, 30.0], axis=1
+        )
+        np.testing.assert_allclose(distances, 15.0)
+
+    def test_landmark_ellipse_still_marks_its_center(self):
+        result = _export(
+            (_ellipse_corners((6, 82), (2, 2)), "ellipse", "landmark", "p")
+        )
+        assert result.landmarks["p"].kind == "point"
+
+
 @pytest.mark.gui  # Skip in headless CI with: pytest -m "not gui"
 class TestAddInitialRegions:
     """Tests for _add_initial_regions helper."""
@@ -398,6 +481,29 @@ class TestAddInitialRegions:
         assert shapes.features["name"].iloc[0] == "test"
         assert shapes.features["role"].iloc[0] == "region"
         viewer.close()
+
+    @pytest.mark.parametrize("role", ["reward", "wall", None])
+    def test_a_regions_own_role_survives(self, role):
+        """``metadata["role"]`` is the user's unless it names a boundary part."""
+        from neurospatial.annotation._napari_widget import (
+            add_initial_boundary_to_shapes,
+        )
+
+        layers = pytest.importorskip("napari.layers")
+        shapes = layers.Shapes(ndim=2)
+        zone = Region(
+            "zone", "polygon", shp.box(10, 10, 20, 20), {"role": role, "reward_ml": 0.1}
+        )
+        hole = Region("pillar", "polygon", shp.box(30, 30, 40, 40), {"role": "hole"})
+        _add_initial_regions(shapes, Regions([zone, hole]), calibration=None)
+        add_initial_boundary_to_shapes(shapes, shp.box(0, 0, 50, 50))
+        assert list(shapes.features["role"]) == ["environment", "region", "hole"]
+
+        result = _process_annotation_results(shapes, "both", 5.0, None, None, "last")
+        exported = result.environment.regions["zone"]
+        assert exported.metadata["role"] == role
+        assert exported.metadata["reward_ml"] == 0.1
+        assert result.environment.arena.polygon.area == pytest.approx(2400)
 
     def test_skips_point_regions(self):
         """Skip non-polygon regions."""

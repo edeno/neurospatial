@@ -121,7 +121,7 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
     captured = {}
     viewer = SimpleNamespace(close=lambda: order.append("close"))
     shapes = object()
-    controls = SimpleNamespace(flush_pending=lambda: order.append("flush"))
+    controls = SimpleNamespace()
 
     def setup(title, image, *args, draft=None):
         captured.update(title=title, frame=image, draft=draft)
@@ -141,13 +141,18 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
             self.bin_size = 2.5
             self.simplify_tolerance = 0.75
 
+        def finish_edits(self):
+            order.append("finish edits")
+
         def save_if_path(self):
             order.append("save")
 
         def dispose(self):
             order.append("dispose")
 
-    def process(actual_shapes, mode, bin_size, calibration, tolerance, multiple):
+    def process(
+        actual_shapes, mode, bin_size, calibration, tolerance, multiple, **settings
+    ):
         order.append("export")
         assert actual_shapes is shapes
         assert mode == "regions"
@@ -179,7 +184,7 @@ def test_resume_uses_embedded_frame_and_current_session_calibration(
     assert captured["settings"]["project_path"] == (path if from_file else None)
     assert captured["settings"]["project_saved"] is from_file
     assert captured["settings"]["autosave_interval"] is None
-    assert order == ["flush", "export", "save", "dispose"]
+    assert order == ["finish edits", "export", "save", "dispose"]
 
 
 def test_failed_export_does_not_trigger_final_save_and_disposes_session(monkeypatch):
@@ -196,13 +201,16 @@ def test_failed_export_does_not_trigger_final_save_and_disposes_session(monkeypa
         def __init__(self, *args, **kwargs):
             pass
 
+        def finish_edits(self):
+            pass
+
         def save_if_path(self):
             calls.append("save")
 
         def dispose(self):
             calls.append("dispose")
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         msg = "Repair invalid boundary"
         raise ValueError(msg)
 
@@ -471,6 +479,9 @@ def test_failed_final_draft_save_still_returns_the_valid_result(monkeypatch):
         def __init__(self, *args, **kwargs):
             pass
 
+        def finish_edits(self):
+            pass
+
         def save_if_path(self):
             msg = "disk full"
             raise OSError(msg)
@@ -493,7 +504,9 @@ def test_failed_final_draft_save_still_returns_the_valid_result(monkeypatch):
             SimpleNamespace(flush_pending=lambda: None),
         ),
     )
-    monkeypatch.setattr(core, "_process_annotation_results", lambda *args: "result")
+    monkeypatch.setattr(
+        core, "_process_annotation_results", lambda *args, **kwargs: "result"
+    )
     monkeypatch.setattr(
         _session, "run_annotation_session", lambda viewer, prepare: prepare()
     )

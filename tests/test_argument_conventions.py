@@ -1496,6 +1496,13 @@ def test_field_resampling_takes_environments_first():
 # value depends on the data, the environment or another argument.
 
 
+# ``None`` defaults of a checked name whose value depends on the data.
+_DATA_DEPENDENT_NONE: set[tuple[str, str]] = {
+    # An alpha-shape radius, chosen from the extent and spacing of the positions.
+    ("neurospatial.annotation._boundary_inference.BoundaryConfig", "alpha"),
+}
+
+
 def test_no_constant_none_sentinels():
     """Thresholds, levels and shuffle counts never hide a constant behind None."""
     offenders = [
@@ -1504,6 +1511,7 @@ def test_no_constant_none_sentinels():
         for name, parameter in parameters.items()
         if name in {"min_info", "alpha", "n_shuffles", "min_shift", "min_mvl"}
         and parameter.default is None
+        and (label, name) not in _DATA_DEPENDENT_NONE
     ]
     assert not offenders, sorted(offenders)
 
