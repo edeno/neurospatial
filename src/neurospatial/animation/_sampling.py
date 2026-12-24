@@ -19,7 +19,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial._angles import wrap_angle
-from neurospatial._intervals import gap_endpoints, validate_max_gap
+from neurospatial._intervals import (
+    DEFAULT_MAX_GAP,
+    gap_endpoints,
+    validate_max_gap,
+)
 from neurospatial._observation import (
     resolve_sample_support,
     validate_break_before,
@@ -76,6 +80,43 @@ def observed_support(
         raise_if_empty=False,
     )
     return valid, np.array(support.interval_mask, copy=True)
+
+
+def clock_support(
+    times: NDArray[np.float64],
+    *,
+    max_gap: float | Literal["auto"] | None,
+    break_before: NDArray[np.bool_] | None = None,
+) -> NDArray[np.bool_]:
+    """Which intervals of a sampled stream's clock are not recording gaps.
+
+    For streams whose own rate sets what a gap is: a camera or a signal may
+    be sampled far slower than an animal is tracked, and its ordinary sample
+    interval is then no gap.
+
+    Parameters
+    ----------
+    times : ndarray, shape (n_samples,)
+        Strictly increasing sample times, in seconds.
+    max_gap : float, "auto" or None
+        Longest interval that is not a gap, in seconds. ``"auto"`` is the
+        longer of ``DEFAULT_MAX_GAP`` and three median sample intervals. None
+        accepts every interval.
+    break_before : ndarray of bool, shape (n_samples,), or None
+        Declared recording breaks.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_samples - 1,)
+    """
+    if isinstance(max_gap, str) and max_gap == "auto":
+        intervals = np.diff(times)
+        typical = float(np.median(intervals)) if len(intervals) else 0.0
+        max_gap = max(DEFAULT_MAX_GAP, 3 * typical)
+    _, interval_valid = observed_support(
+        times, times, max_gap=max_gap, break_before=break_before
+    )
+    return interval_valid
 
 
 def resolve_support(

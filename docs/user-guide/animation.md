@@ -758,6 +758,9 @@ observations, have no defined direction and draw no arrow in any backend.
 `SpikeRasterOverlay(rates=rate_result)`
 validates the environment and aligns maps by `unit_ids`.
 Mixed unit identifiers, such as integer `1` and string `"1"`, remain distinct.
+The line of a `TimeSeriesOverlay` breaks at NaN samples and across recording
+gaps: intervals longer than its `max_gap`, by default 1 s or three median sample
+intervals, whichever is longer, so that a slowly sampled signal keeps its line.
 Normalizing a constant `TimeSeriesOverlay` maps finite samples to zero while
 preserving NaNs. Object-vector rate opacity uses the finite peak over the
 prepared recording, keeping its scale stable when a view selects a window.

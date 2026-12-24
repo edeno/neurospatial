@@ -66,6 +66,7 @@ from neurospatial._validation import (
 from neurospatial._video_io import _validate_frame_processing
 from neurospatial.animation._resources import _OwnedReaders
 from neurospatial.animation._sampling import (
+    clock_support,
     observed_support,
     resample,
     resolve_support,
@@ -1747,6 +1748,15 @@ class TimeSeriesOverlay(_Overlay):
     vmax : float | None, optional
         Maximum Y-axis value. If None, auto-computed from data.
         Default is None.
+    max_gap : float, "auto" or None, default="auto"
+        Longest interval between two samples, in seconds, that the line
+        crosses. A longer one is a recording gap and breaks the line, as a NaN
+        sample does. ``"auto"`` is 1 s, or three times the median sample
+        interval when that is longer, so a slowly sampled signal keeps its
+        line. ``None`` crosses every interval.
+    break_before : ndarray of bool, shape (n_samples,), optional
+        True at sample k breaks the line between samples k-1 and k, whatever
+        their interval. Entry zero is ignored.
 
     Attributes
     ----------
@@ -1782,8 +1792,9 @@ class TimeSeriesOverlay(_Overlay):
 
     Notes
     -----
-    **NaN handling**: NaN values in ``data`` create gaps in the plotted line.
-    This is useful for handling periods of missing data.
+    **Gaps**: the line breaks at NaN values in ``data``, and where ``times``
+    skips more than ``max_gap`` or ``break_before`` declares a break, so no
+    line is drawn through time that was not recorded.
 
     **Inf handling**: Inf values are NOT allowed and will raise an error.
     Use NaN for missing data instead.
@@ -1872,7 +1883,9 @@ class TimeSeriesOverlay(_Overlay):
     vmin: float | None = None
     vmax: float | None = None
 
-    _owned_arrays: ClassVar[tuple[str, ...]] = ("times",)
+    _: KW_ONLY
+    max_gap: float | Literal["auto"] | None = "auto"
+    break_before: NDArray[np.bool_] | None = None
 
     def __post_init__(self) -> None:
         """Validate inputs after initialization."""
@@ -1983,7 +1996,8 @@ class TimeSeriesOverlay(_Overlay):
     ) -> TimeSeriesData:
         """Convert overlay to internal data representation.
 
-        Computes the y-axis limits and applies normalization.
+        Computes the y-axis limits, applies normalization, and puts a NaN
+        sample inside each recording gap, where every view breaks the line.
 
         Parameters
         ----------
@@ -2026,9 +2040,16 @@ class TimeSeriesOverlay(_Overlay):
             # After normalization, limits become [0, 1]
             global_vmin, global_vmax = 0.0, 1.0
 
+        gaps = np.flatnonzero(
+            ~clock_support(
+                self.times, max_gap=self.max_gap, break_before=self.break_before
+            )
+        )
+        middles = self.times[gaps] + (self.times[gaps + 1] - self.times[gaps]) / 2
+
         return TimeSeriesData(
-            data=output_data,
-            times=self.times,
+            data=np.insert(output_data, gaps + 1, np.nan),
+            times=np.insert(self.times, gaps + 1, middles),
             label=self.label,
             color=self.color,
             linewidth=self.linewidth,
