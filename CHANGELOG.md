@@ -2,6 +2,133 @@
 
 ## [Unreleased]
 
+### Datasets: corrected recordings
+
+These change what the loaders return, so results computed from the sessions named
+here should be run again.
+
+- `olafsdottir_2016`: `train_epochs` and `test_epochs` each hold runs in both
+  directions. Before, one held every outbound run and the other every inbound run.
+- `olafsdottir_2016`: a trial's clusters join the track's units of the same id
+  only where their mean waveforms agree. Where a whole region's ids do not match
+  (five days), or a single cluster is much nearer another track id than its own
+  (18 clusters on seven days, one on the default day), they are units of their
+  own, such as `T9_c5_rest`, and the load warns and names them. Unit counts change
+  on eight days; the default session has 60 units.
+- `olafsdottir_2016`: LFP channels are named by the wire they recorded, with the
+  right region, and stored inversions are undone. The default session's channels
+  are now `T1.1`, `T10.1` and `T16.1`. Channels that hold the same wire say so.
+- `carey_2019`: LFP undoes the input inversion that each file's header states, so
+  tetrode and reference channels share one polarity. The sign of the default
+  session's tetrode channels changes.
+- `diba_2007`: laps start and stop where the rat runs, without the waits at the
+  platforms.
+- `grosmark_2016`: time off the circular track no longer widens it (Gatsby
+  08282013: 148 cm to 37 cm), and the recording says when the rat was off the
+  track.
+- `shipley_2026`: the maze is placed correctly when the mouse skipped neighboring
+  arms (`m4609_2022-05-23` had three arms in the wrong place and a 91 cm wide
+  track). Uneven arms give a watch-out.
+- `igata_2021`: LFP times are right in files whose LFP stops early (they were up
+  to 13.9 s late), and the missing time is reported. The reference LFP is offered
+  only where the files hold one. `events["checkpoint"]` holds only arrivals in the
+  checkpoint lattice; eight sessions had one to five false ones.
+- `valero_2022`: `sub-fCamk2_ses-fCamk2-201015-sess4` is refused by the clock
+  check, because its spikes and sleep states run 3,955.5 s past the file's own
+  epochs table. `accept_failed_checks=("clock",)` still loads it.
+- `vollan_2025`: `of_28063_4` and `of_28063_5` say that they are one recording
+  sorted twice.
+- `igata_2021` and `tirole_2022`: a watch-out says that positions are mirrored, so
+  left and right are swapped.
+- The units check ignores the farthest 0.1% of position samples at either end of
+  each axis, so a few stray samples no longer refuse a good session or hide a
+  wrong unit. A watch-out gives both spans when only those samples leave the
+  stated range. `igata_2021` `190910_detourG01` and `190920_detourG01` and
+  `grieves_2020` `951_13092018` now load without `accept_failed_checks`.
+- `Recording.recorded_span` (optional) is the span of the file's own table of
+  recording epochs. The clock check uses it.
+- `rec.plot_overview()` breaks the position line where tracking is missing for
+  longer than `max_gap`, and draws spikes per unit below units per region.
+- Downloaded files get the permissions that your umask allows, so a lab can share
+  one cache. Files downloaded earlier stay readable only by their owner until you
+  `chmod` them.
+- `~` in `cache=` and `NEUROSPATIAL_DATA_DIR` is your home directory. Before, a
+  folder named `~` was created in the current directory.
+
+### Animation: what is on screen matches the data
+
+- `Animation.from_decoding` shows each posterior over its whole time bin; before,
+  it lagged by half a bin on average. `AnimationField` takes `time_bins=`.
+- Matplotlib exports color the right bins of hexagonal environments when a video
+  is drawn below the field and some bins are missing. Before, every rate after the
+  first missing bin was drawn on another bin.
+- `animate_fields` no longer lowers the frame rate because of gaps in
+  `frame_times`. It warns when gaps fill much of a file and when a file skips rows.
+- Every located event in an `EventOverlay` appears on at least one frame.
+  Event types that have no positions are refused instead of drawn at the origin.
+- `VideoOverlay` shows no frame while the camera was off, and `TimeSeriesOverlay`
+  breaks its line across recording gaps. Both take `max_gap=` and `break_before=`.
+- `VideoOverlay` refuses a calibration measured on another frame size.
+- `HeadDirectionOverlay` warns when headings look like degrees, and an overlay
+  whose times all fall before or after the animation gives a warning.
+- Overlays on polar environments interpolate the angle the short way around the
+  circle.
+- `calibrate_from_landmarks` takes `flip_y=`, and `calibrate_video(flip_y=)`
+  applies to landmarks too, so tracking whose y axis points down can be calibrated
+  with `flip_y=False`. Landmarks that clearly show the other direction raise, for
+  every arena shape: either `flip_y` is wrong, or the pixel and environment points
+  are listed in a different order. Before, some misordered landmarks gave a wrong
+  calibration without an error.
+- Exported GIFs play at the requested frame rate. Above 50 fps, more than GIF can
+  hold, a warning says so.
+- Heading arrows and point regions have the same screen size in centimeters and
+  meters in videos, HTML files and the notebook widget.
+- Epoch panels with thousands of intervals open and redraw quickly.
+- `Skeleton.from_ndx_pose` reads skeletons stored without edges.
+- The napari view draws y pointing up, so left turns look like left turns and 3-D
+  environments are no longer mirrored. It needs napari 0.6.2 or newer.
+- In napari, trails, skeletons, headings, object vectors and region outlines keep
+  the requested width in screen pixels in every unit and zoom, bin-center markers
+  match the bin spacing, and missing bins in 2-D fields are light gray, or clear
+  over a video.
+
+### Annotation: drawings are kept and exported as drawn
+
+- `annotate_video`, `annotate_project` and `annotate_track_graph` return their
+  results after the napari window closes. In a script the call raised and the
+  annotations were lost; in IPython it could hang after a cancelled close.
+- An ellipse drawn as a boundary, hole or region is exported as the ellipse, not
+  its bounding box.
+- Done, saving, calibrating and changing the bin size finish a polygon still being
+  drawn. The point under the cursor is no longer exported, and a polygon with
+  fewer than three clicked points is dropped.
+- A decimal bin size can be typed, and a refused bin size no longer stays in the
+  box.
+- The E, R and Ctrl/Cmd+S keys work with the Annotations layer active. The key for
+  moving shapes is 5; the guide said 3, which deletes.
+- Point regions passed as `initial_regions` are returned and saved in projects,
+  and a region's own `role` metadata is kept.
+- `annotate_video` and `annotate_project` take `wall_fit="snap"` or `"split"`.
+- The default alpha-shape radius follows the positions, so inferred boundaries no
+  longer depend on the units; `BoundaryConfig.alpha` defaults to `None`. Warnings
+  advise a smaller alpha to join pieces.
+- Annotation project files are version 2. Version 1 files are refused.
+- `annotate_track_graph`: choosing a mode in the panel changes what a click does,
+  and "Set as Start", "Apply Label" and "Delete Node" act on the node selected on
+  the image. Before, connecting nodes after choosing "add_edge" in the panel added
+  a new node at every click.
+- `annotate_track_graph`: the automatic edge order follows each arm or loop to its
+  end, so rings, and T and W mazes with waypoints, no longer get a scrambled
+  linear position. The order can differ from
+  `track_linearization.infer_edge_layout`, so rebuild environments and linear rate
+  maps made from such tracks.
+- `annotate_track_graph`: the editor names separate pieces of track and
+  unconnected nodes, and warns if they are returned. It shows every gap, returns
+  to automatic gaps after a new start node or edge order, and refuses gaps and
+  zero-length edges that `to_environment()` refuses.
+- `annotate_track_graph`: a calibration measured on another frame size raises
+  `ValueError`.
+
 ### Datasets: paper reproductions moved to their own repository
 
 - What neurospatial reproduces of each dataset's paper now lives in
