@@ -4704,6 +4704,48 @@ def _check_adapter_clock(
         _validate_temporal_alignment(times, frame_times, name=name)
 
 
+def _warn_if_off_the_clock(
+    overlay: Any, item: Any, frame_times: NDArray[np.float64]
+) -> None:
+    """Warn when an overlay lies wholly before or wholly after the animation.
+
+    The other sampled overlays refuse this (:func:`_validate_temporal_alignment`).
+    Events, spikes, epochs and signals keep their own times, so one that falls
+    in the animation is enough, and none falling in it is ordinary when they
+    lie on both sides. An overlay entirely on one side draws nothing at all,
+    which is usually a clock in other units or with another zero.
+    """
+    import warnings
+
+    if isinstance(item, EventData):
+        # The conversion has already dropped the events outside the animation.
+        records = overlay if isinstance(overlay, EventOverlay) else item
+        assert isinstance(records.event_times, dict)  # Always dict once built
+        times = list(records.event_times.values())
+    elif isinstance(item, SpikeRasterData):
+        times = item.spike_times
+    elif isinstance(item, EpochData):
+        times = [item.intervals]
+    elif isinstance(item, TimeSeriesData):
+        times = [item.times]
+    else:
+        return
+    ranges = [(np.min(t), np.max(t)) for t in times if np.size(t)]
+    if not ranges:
+        return
+    first, last = min(low for low, _ in ranges), max(high for _, high in ranges)
+    if first <= frame_times[-1] and last >= frame_times[0]:
+        return
+    warnings.warn(
+        f"{type(overlay).__name__} has nothing during the animation: its times run from "
+        f"{first:.3f} to {last:.3f} s and the animation from "
+        f"{frame_times[0]:.3f} to {frame_times[-1]:.3f} s. Check that both are "
+        "in seconds on the same clock.",
+        UserWarning,
+        stacklevel=_external_stacklevel(),
+    )
+
+
 def _check_spatial_dimensions(item: Any, env: Any, *, name: str) -> None:
     """Check converted data against the environment's dimensions.
 
@@ -4787,7 +4829,8 @@ def _convert_overlays_to_data(
     An overlay without ``times`` has one sample per entry of
     ``frame_times``, including nonuniform frame intervals. Samples outside
     the overlay's own time range are missing (NaN) wherever they are shown,
-    and a temporal overlap below 50% warns.
+    and a temporal overlap below 50% warns. Events, spikes, epochs and time
+    series warn when all of them lie before or after the scene clock.
 
     Custom overlays can be created by implementing ``OverlayProtocol``; its
     ``convert_to_data()`` must return one of the internal data types.
@@ -4841,6 +4884,7 @@ def _convert_overlays_to_data(
                 readers.add(cast("VideoData", item).reader)
             if not isinstance(overlay, _Overlay):
                 _check_adapter_clock(item, frame_times, name=type(overlay).__name__)
+            _warn_if_off_the_clock(overlay, item, frame_times)
             _check_spatial_dimensions(item, env, name=type(overlay).__name__)
             # Own the converted metadata; copies share video readers.
             item = copy.deepcopy(item)

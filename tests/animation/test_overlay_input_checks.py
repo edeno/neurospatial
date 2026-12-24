@@ -9,8 +9,11 @@ from shapely.geometry import box
 from neurospatial import Environment
 from neurospatial.animation import (
     Animation,
+    EpochOverlay,
     EventOverlay,
     HeadDirectionOverlay,
+    SpikeRasterOverlay,
+    TimeSeriesOverlay,
     VideoOverlay,
 )
 from neurospatial.animation._prepared import PreparedScene
@@ -110,3 +113,46 @@ class TestVideoCalibrationFrameSize:
             self.camera(16, 12), calibration=self.CALIBRATION, **processing
         )
         scene_with(arena, overlay).close()
+
+
+class TestOverlaysOffTheAnimationClock:
+    """FRAME_TIMES runs from 0 to 4 s."""
+
+    TIMES = np.array([1.0, 2.5, 3.0])
+
+    @staticmethod
+    def built_from(times):
+        return {
+            "events": EventOverlay(
+                {"reward": times[:1], "lick": times[1:]},
+                event_positions=np.array([[50.0, 25.0]]),
+            ),
+            "spikes": SpikeRasterOverlay([times, times[:0], times[1:]]),
+            "epochs": EpochOverlay(np.column_stack([times, times + 0.1])),
+            "signal": TimeSeriesOverlay(np.arange(3.0), times),
+        }
+
+    @pytest.mark.parametrize("kind", ["events", "spikes", "epochs", "signal"])
+    def test_times_on_another_clock_are_reported_with_both_ranges(self, arena, kind):
+        overlay = self.built_from(self.TIMES + 1e6)[kind]
+        with pytest.warns(
+            UserWarning,
+            match=r"nothing during the animation.*1000001\.000.*from 0\.000 to 4\.000 s",
+        ):
+            scene_with(arena, overlay).close()
+
+    @pytest.mark.parametrize("kind", ["events", "spikes", "epochs", "signal"])
+    @pytest.mark.parametrize(
+        "times", [[1.0, 1e6, 2e6], [-9.0, -8.0, 9.0]], ids=["one inside", "both sides"]
+    )
+    def test_a_selected_window_with_few_or_no_events_is_ordinary(
+        self, arena, kind, times
+    ):
+        scene_with(arena, self.built_from(np.array(times))[kind]).close()
+
+    def test_empty_overlays_are_ordinary(self, arena):
+        scene_with(
+            arena,
+            EventOverlay(np.empty(0), event_positions=np.array([[50.0, 25.0]])),
+            SpikeRasterOverlay([np.empty(0)]),
+        ).close()

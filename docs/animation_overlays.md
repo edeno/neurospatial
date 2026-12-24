@@ -372,7 +372,11 @@ env.animate_fields(
 - **Linear interpolation** for smooth trajectories
 - **NaN extrapolation** outside overlay time range (scientifically correct)
 - **Warnings** for partial temporal overlap (<50%)
-- **Errors** for zero temporal overlap
+- **Errors** for zero temporal overlap of a sampled overlay (position, pose,
+  heading, object vectors, video)
+- **Warnings** when all of an overlay's events, spikes, epochs or time-series
+  samples lie before or after the animation; no events inside a selected window
+  is otherwise ordinary and says nothing
 
 ### Frame Times
 
