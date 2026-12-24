@@ -203,13 +203,17 @@ def boundary_from_positions(
     bbox_diagonal = np.linalg.norm(bbox_max - bbox_min)
 
     # Dispatch to method
+    n_pieces = 1
     if effective_method == "convex_hull":
         boundary = _convex_hull_boundary(positions)
     else:  # "alpha_shape"
-        alpha = method_kwargs.get("alpha", cfg.alpha)
-        if alpha is None:
-            alpha = _default_alpha(unique_points, float(bbox_diagonal))
-        boundary = _alpha_shape_boundary(positions, alpha)
+        given_alpha = method_kwargs.get("alpha", cfg.alpha)
+        alpha = (
+            _default_alpha(unique_points, float(bbox_diagonal))
+            if given_alpha is None
+            else float(given_alpha)
+        )
+        boundary, n_pieces = _alpha_shape_boundary(positions, alpha)
 
     # Apply buffer (fraction of bbox diagonal)
     if effective_buffer > 0:
@@ -221,7 +225,37 @@ def boundary_from_positions(
         simplify_tolerance = effective_simplify * bbox_diagonal
         boundary = boundary.simplify(simplify_tolerance, preserve_topology=True)
 
+    if n_pieces > 1:
+        _warn_about_pieces(positions, boundary, n_pieces, alpha)
     return boundary
+
+
+def _warn_about_pieces(
+    positions: NDArray[np.float64], boundary: Polygon, n_pieces: int, alpha: float
+) -> None:
+    """Say how much of the recording the one returned piece leaves out."""
+    import warnings
+
+    import shapely
+
+    shapely.prepare(boundary)
+    outside = ~shapely.intersects_xy(boundary, positions[:, 0], positions[:, 1])
+    warnings.warn(
+        f"The alpha shape of your positions has {n_pieces} disconnected regions, "
+        f"and only the largest is returned: {outside.mean():.1%} of the position "
+        f"samples ({outside.sum():,} of {len(positions):,}) lie outside the "
+        f"boundary. The alpha-shape radius was {1 / alpha:.3g} (1/alpha, in the "
+        "units of the positions); parts of the trajectory farther apart than "
+        "about twice that stay separate.\n\n"
+        "To fix:\n"
+        f"  1. Decrease alpha from {alpha:.3g} to ~{alpha / 2:.3g} for a looser "
+        "boundary\n"
+        "  2. Use method='convex_hull' for guaranteed single polygon\n"
+        "  3. If the parts are separate environments, pass the positions of one "
+        "at a time",
+        UserWarning,
+        stacklevel=_external_stacklevel(),
+    )
 
 
 def _convex_hull_boundary(positions: NDArray[np.float64]) -> Polygon:
@@ -321,7 +355,7 @@ def _alpha_shape(points: NDArray[np.float64], alpha: float) -> BaseGeometry:
 def _alpha_shape_boundary(
     positions: NDArray[np.float64],
     alpha: float,
-) -> Polygon:
+) -> tuple[Polygon, int]:
     """Compute alpha shape (concave hull) boundary.
 
     Parameters
@@ -334,8 +368,10 @@ def _alpha_shape_boundary(
 
     Returns
     -------
-    Polygon
-        Shapely Polygon representing alpha shape.
+    boundary : Polygon
+        The largest polygon of the alpha shape.
+    n_pieces : int
+        How many disconnected polygons the alpha shape has.
 
     Raises
     ------
@@ -345,8 +381,6 @@ def _alpha_shape_boundary(
         too sparse, or alpha is too large.
 
     """
-    import warnings
-
     from shapely.geometry import MultiPolygon, Polygon
 
     # Progress feedback for large datasets
@@ -368,21 +402,8 @@ def _alpha_shape_boundary(
     if n_points >= LARGE_DATASET_THRESHOLD:
         logger.info("Alpha shape computation complete")
 
-    # Handle MultiPolygon: take largest, warn user
     if isinstance(result, MultiPolygon):
-        largest = max(result.geoms, key=lambda g: g.area)
-        warnings.warn(
-            f"Alpha shape produced {len(result.geoms)} disconnected regions "
-            f"from your position data. Using largest polygon (area={largest.area:.1f}). "
-            f"This usually means your trajectory has spatial gaps or separate clusters.\n\n"
-            f"To fix:\n"
-            f"  1. Decrease alpha from {alpha:.3g} to ~{alpha / 2:.3g} for a looser boundary\n"
-            f"  2. Use method='convex_hull' for guaranteed single polygon\n"
-            f"  3. Fill gaps in your position data before boundary inference",
-            UserWarning,
-            stacklevel=_external_stacklevel(),
-        )
-        return largest
+        return max(result.geoms, key=lambda piece: piece.area), len(result.geoms)
 
     # Validate the single-geometry result before returning. The alpha shape can
     # return a Point / LineString / empty Polygon / GeometryCollection when the
@@ -406,4 +427,4 @@ def _alpha_shape_boundary(
             msg,
         )
 
-    return result
+    return result, 1
