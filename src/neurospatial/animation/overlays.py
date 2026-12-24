@@ -2019,10 +2019,14 @@ class TimeSeriesOverlay(_Overlay):
             Internal data container with the display settings and limits.
         """
         # Compute global limits for stable y-axis (default behavior)
-        finite_mask = np.isfinite(self.data)
+        # Integers and flags cannot hold the NaN that breaks a line.
+        data = self.data
+        if not np.issubdtype(data.dtype, np.floating):
+            data = data.astype(np.float64)
+        finite_mask = np.isfinite(data)
         if finite_mask.any():
-            global_vmin = float(np.min(self.data[finite_mask]))
-            global_vmax = float(np.max(self.data[finite_mask]))
+            global_vmin = float(np.min(data[finite_mask]))
+            global_vmax = float(np.max(data[finite_mask]))
         else:
             global_vmin, global_vmax = 0.0, 1.0
 
@@ -2033,28 +2037,29 @@ class TimeSeriesOverlay(_Overlay):
             global_vmax = self.vmax
 
         # Apply normalization if requested
-        output_data = self.data.copy()
         if self.normalize:
             range_val = global_vmax - global_vmin
             if range_val > 0:
-                output_data = (self.data - global_vmin) / range_val
+                data = (data - global_vmin) / range_val
             else:
                 # Constant finite observations normalize to zero; missing
                 # observations remain absent from the signal and its plots.
-                output_data = np.where(finite_mask, 0.0, np.nan)
+                data = np.where(finite_mask, 0.0, np.nan)
             # After normalization, limits become [0, 1]
             global_vmin, global_vmax = 0.0, 1.0
 
+        times = np.asarray(self.times, dtype=np.float64)
         gaps = np.flatnonzero(
-            ~clock_support(
-                self.times, max_gap=self.max_gap, break_before=self.break_before
-            )
+            ~clock_support(times, max_gap=self.max_gap, break_before=self.break_before)
         )
-        middles = self.times[gaps] + (self.times[gaps + 1] - self.times[gaps]) / 2
+        if len(gaps):
+            middles = times[gaps] + (times[gaps + 1] - times[gaps]) / 2
+            data = np.insert(data, gaps + 1, np.nan)
+            times = np.insert(times, gaps + 1, middles)
 
         return TimeSeriesData(
-            data=np.insert(output_data, gaps + 1, np.nan),
-            times=np.insert(self.times, gaps + 1, middles),
+            data=data,
+            times=times,
             label=self.label,
             color=self.color,
             linewidth=self.linewidth,
