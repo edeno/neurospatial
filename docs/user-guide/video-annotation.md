@@ -503,8 +503,12 @@ an edge's geometry, move its endpoint nodes.
 
 Preview 1D uses the same node coordinates, edge order and gaps as the returned
 `TrackGraphResult`. Gaps are in centimeters with calibration and pixels without
-it; the spacing control displays the unit. Automatic gaps follow the selected
-edge order, and disconnected components are included in the result. Adding a
+it; the spacing control displays the unit. The automatic edge order begins at
+the start node and follows each arm or loop to its end before taking the next,
+so an animal running steadily along an arm moves steadily in linear position.
+Automatic gaps follow the selected edge order: 15 units wherever an edge does
+not begin where the previous one ends. Disconnected components are included in
+the result. Adding a
 node keeps a manual edge order and gaps; adding or deleting edges, or deleting
 nodes, returns to the automatic layout.
 

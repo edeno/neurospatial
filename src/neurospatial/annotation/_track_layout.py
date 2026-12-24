@@ -50,7 +50,9 @@ def resolve_track_layout(
     """Resolve complete oriented edges and their gaps in graph coordinate units.
 
     Automatic traversal visits the start component first, then every remaining
-    component. Automatic gaps are 15 output units wherever the preceding edge's
+    component. It is depth first: it follows an arm or loop to its end before
+    taking the next, so their pieces are not interleaved on the linear axis.
+    Automatic gaps are 15 output units wherever the preceding edge's
     endpoint differs from the following edge's start. Manual gaps already use
     output units and are never scaled by calibration.
     """
@@ -64,7 +66,7 @@ def resolve_track_layout(
         for root in roots:
             if root in visited:
                 continue
-            order.extend(nx.edge_bfs(graph, source=root))
+            order.extend(nx.edge_dfs(graph, source=root))
             visited.update(nx.node_connected_component(graph, root))
     else:
         order = list(edge_order)
