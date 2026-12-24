@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import networkx as nx
 import numpy as np
 import pytest
 import shapely.affinity
@@ -362,6 +363,61 @@ def test_missing_bin_is_clear_only_while_a_video_is_below_it(canvas_viewer):
         np.testing.assert_allclose(field_colors(viewer)[2], GRAY, atol=1e-6)
         handle.seek(0.1)
         np.testing.assert_allclose(field_colors(viewer)[2], CLEAR, atol=1e-6)
+        handle.close()
+
+
+def marker_colors(layer):
+    """RGBA napari draws for each bin's marker; clear for one it leaves out."""
+    colors = np.zeros((len(layer.data), 4))
+    colors[layer._view_indices] = layer._view_face_color
+    return colors
+
+
+def test_missing_marker_is_clear_only_while_a_video_is_below_it(canvas_viewer):
+    positions = np.random.default_rng(0).uniform(0, 40, (4000, 2))
+    env = Environment.from_samples(positions, bin_size=10.0, layout="Hexagonal")
+    missing = env.bin_centers[:, 0] < 20
+    values = np.tile(np.where(missing, np.nan, 1.0), (3, 1))
+    video = VideoOverlay(
+        np.zeros((2, 4, 4, 3), dtype=np.uint8),
+        times=TIMES[:2],
+        z_order="below",
+        calibration=VideoCalibration(
+            calibrate_from_scale_bar((0, 0), (4, 0), 40.0, (4, 4)), frame_size_px=(4, 4)
+        ),
+    )
+    viewer = canvas_viewer()
+    field = AnimationField(values, TIMES, vmin=0, vmax=1, cmap="magma")
+    with Animation(env, field, overlays=[video]) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        (layer,) = handle.field_layers.values()
+        for time, color in ((0.0, CLEAR), (0.2, GRAY), (0.1, CLEAR)):
+            handle.seek(time)
+            colors = marker_colors(layer)
+            np.testing.assert_allclose(colors[missing], [color] * missing.sum())
+            assert np.all(colors[~missing, 3] == 1)
+        handle.close()
+
+
+def test_missing_marker_of_a_3d_field_is_clear(canvas_viewer):
+    # A track that climbs from (10, 0, 0): its bins are not cells of a 3-D grid.
+    graph = nx.Graph()
+    for node, position in enumerate([(0, 0, 0), (10, 0, 0), (10, 10, 5)]):
+        graph.add_node(node, pos=position)
+    graph.add_edge(0, 1, distance=10.0, edge_id=0)
+    graph.add_edge(1, 2, distance=np.sqrt(125.0), edge_id=1)
+    env = Environment.from_graph(
+        graph, edge_order=[(0, 1), (1, 2)], edge_spacing=0, bin_size=2.0
+    )
+    values = np.ones((3, env.n_bins))
+    values[:, :3] = np.nan
+    viewer = canvas_viewer(ndisplay=3)
+    with Animation(env, AnimationField(values, TIMES, vmin=0, vmax=1)) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        (layer,) = handle.field_layers.values()
+        np.testing.assert_allclose(
+            marker_colors(layer)[:, 3], np.isfinite(values[0]).astype(float)
+        )
         handle.close()
 
 

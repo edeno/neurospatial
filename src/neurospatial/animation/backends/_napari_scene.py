@@ -579,8 +579,17 @@ class NapariScene:
                 def assign_points(
                     values: np.ndarray, clear: bool, layer: Any = layer
                 ) -> None:
+                    nan_color = _rgba("none" if clear else _MISSING_COLOR)
+                    cmap = layer.face_colormap
+                    if not np.array_equal(cmap.nan_color, nan_color):
+                        layer.face_colormap = Colormap(
+                            cmap.colors,
+                            name=cmap.name,
+                            controls=cmap.controls,
+                            interpolation=cmap.interpolation,
+                            nan_color=nan_color,
+                        )
                     layer.features = {"value": values}
-                    layer.shown = np.isfinite(values) | (not clear)
 
                 update = self._field_update(field, assign_points)
             self._updates.append(update)
