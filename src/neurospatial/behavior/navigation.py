@@ -3292,9 +3292,11 @@ def headings_to_direction_labels(
     >>> sorted(set(labels.tolist()))
     ['90°']
     """
-    from neurospatial._validation import refuse_infinite
+    from neurospatial._validation import (
+        refuse_infinite,
+        warn_if_angles_look_like_degrees,
+    )
     from neurospatial.behavior._kinematics import validated_min_speed
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
 
     call = "headings_to_direction_labels"
     min_speed = validated_min_speed(min_speed, call=call)

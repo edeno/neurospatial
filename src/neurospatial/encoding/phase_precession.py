@@ -881,7 +881,7 @@ def _phase_precession(
     """
     from scipy.stats import circmean
 
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
+    from neurospatial._validation import warn_if_angles_look_like_degrees
 
     # Convert to arrays and radians if needed
     positions = np.asarray(positions, dtype=np.float64)
@@ -1205,7 +1205,7 @@ def plot_phase_precession(
     """
     import matplotlib.pyplot as plt
 
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
+    from neurospatial._validation import warn_if_angles_look_like_degrees
 
     # Convert to arrays
     positions = np.asarray(positions, dtype=np.float64).ravel()

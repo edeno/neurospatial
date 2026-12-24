@@ -7,8 +7,6 @@ The public ``compute_*_rate(s)`` entry points and cell predicates share:
 - ``validate_trajectory`` — joint length and dimensionality checks on
   ``(times, positions?, headings?)``, plus a warning for headings that look
   like degrees.
-- ``warn_if_angles_look_like_degrees`` — the degree check for any angle
-  input read as radians.
 
 The smoothing-method validator lives in
 ``neurospatial.encoding._smoothing._validate_smoothing_parameters`` and
@@ -18,18 +16,17 @@ directly.
 
 from __future__ import annotations
 
-import warnings
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial._exceptions import InputError, _format_error
-from neurospatial._stacklevel import _external_stacklevel
 from neurospatial._validation import (
     format_times_positions_error,
     refuse_infinite,
     times_positions_problems,
+    warn_if_angles_look_like_degrees,
 )
 from neurospatial.environment import Environment
 from neurospatial.geometry import require_cartesian, wrong_position_columns
@@ -39,7 +36,6 @@ __all__ = [
     "_validate_times",
     "require_planar",
     "validate_trajectory",
-    "warn_if_angles_look_like_degrees",
 ]
 
 
@@ -157,73 +153,6 @@ def _validate_times(times: NDArray[np.float64], *, context: str) -> None:
         If the shape, sample count, finite values or ordering is invalid.
     """
     validate_trajectory(times, context=context)
-
-
-def warn_if_angles_look_like_degrees(
-    angles: NDArray[np.float64],
-    *,
-    name: str,
-    context: str,
-    angle_unit_keyword: bool = False,
-) -> None:
-    """Warn when angles read as radians look like degrees.
-
-    Radians beyond ±2π are legitimate (unwrapped angles), so this warns
-    instead of raising. It fires when the largest finite magnitude exceeds
-    2π, every finite value lies within ±360, and some pair of consecutive
-    finite values differs by more than π.
-
-    The last condition separates degrees from unwrapped radians. Unwrapped
-    radians are continuous: :func:`numpy.unwrap` never leaves a step larger
-    than π, and a sampled heading that turned more than half a circle
-    between samples could not be unwrapped at all. Degree headings step by
-    more than π (3.14°) whenever the head turns faster than about 94° per
-    second at 30 Hz, and wrapped degrees (in [0, 360) or (-180, 180]) jump
-    by nearly 360 at every crossing of the seam. Degree data in which every
-    step is below 3.14° and the seam is never crossed is not detected.
-
-    Parameters
-    ----------
-    angles : ndarray
-        Angles that will be read as radians, in sample (or event) order.
-        Non-finite values are ignored.
-    name : str
-        Argument name shown in the message, e.g. ``"headings"``.
-    context : str
-        Name of the calling public function.
-    angle_unit_keyword : bool, default False
-        Whether the caller accepts ``angle_unit="deg"``, so the message can
-        offer it.
-
-    Warns
-    -----
-    UserWarning
-        When the finite angles look like degrees.
-    """
-    angles = np.asarray(angles, dtype=np.float64).ravel()
-    finite = np.isfinite(angles)
-    if not finite.any():
-        return
-    largest = float(np.abs(angles[finite]).max())
-    if not (2 * np.pi + 1e-6 < largest <= 360.0):
-        return
-    both_finite = finite[1:] & finite[:-1]
-    steps = np.abs(np.diff(angles))[both_finite]
-    if not np.any(steps > np.pi):
-        return
-    largest_step = float(steps.max())
-    fix = f"convert with np.radians({name})"
-    if angle_unit_keyword:
-        fix += ' or pass angle_unit="deg"'
-    warnings.warn(
-        f"{context}: {name} look like degrees (largest magnitude {largest:.4g}, "
-        f"all within ±360, and consecutive values differ by up to "
-        f"{largest_step:.4g}, more than the π a continuous radian angle can "
-        f"step) but are read as radians, which wraps them into meaningless "
-        f"directions. {fix[0].upper()}{fix[1:]}.",
-        UserWarning,
-        stacklevel=_external_stacklevel(),
-    )
 
 
 def validate_trajectory(

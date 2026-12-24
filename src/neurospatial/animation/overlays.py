@@ -61,6 +61,7 @@ from neurospatial._validation import (
     validate_finite,
     validate_instance,
     validate_integer_at_least,
+    warn_if_angles_look_like_degrees,
 )
 from neurospatial._video_io import _validate_frame_processing
 from neurospatial.animation._resources import _OwnedReaders
@@ -815,6 +816,10 @@ class HeadDirectionOverlay(_Overlay):
         validate_finite(
             self.headings, name="HeadDirectionOverlay.headings", allow_nan=True
         )
+        if np.ndim(self.headings) == 1:
+            warn_if_angles_look_like_degrees(
+                self.headings, name="headings", context="HeadDirectionOverlay"
+            )
         times = _sample_clock(
             self.times,
             frame_times,

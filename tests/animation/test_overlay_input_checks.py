@@ -10,6 +10,7 @@ from neurospatial import Environment
 from neurospatial.animation import (
     Animation,
     EventOverlay,
+    HeadDirectionOverlay,
 )
 from neurospatial.animation._prepared import PreparedScene
 
@@ -61,3 +62,24 @@ class TestEventPositionsNameEveryEventType:
     def test_one_array_must_fit_every_type(self):
         with pytest.raises(ValueError, match="event_positions for 'reward'"):
             EventOverlay(EVENTS, event_positions=np.zeros((3, 2)))
+
+
+class TestHeadingsInDegrees:
+    # Half a turn a second: the trace crosses 0/360 degrees twice.
+    RADIANS = np.mod(np.pi * FRAME_TIMES, 2 * np.pi)
+
+    def test_degrees_are_reported_and_drawn_as_given(self, arena):
+        overlay = HeadDirectionOverlay(np.degrees(self.RADIANS), times=FRAME_TIMES)
+        with pytest.warns(UserWarning, match="HeadDirectionOverlay.*degrees"):
+            scene = scene_with(arena, overlay)
+        with scene:
+            np.testing.assert_array_equal(
+                scene._overlay_data.head_directions[0].data, np.degrees(self.RADIANS)
+            )
+
+    @pytest.mark.parametrize("as_vectors", [False, True])
+    def test_radians_and_unit_vectors_are_not(self, arena, as_vectors):
+        headings = self.RADIANS
+        if as_vectors:
+            headings = np.column_stack([np.cos(headings), np.sin(headings)])
+        scene_with(arena, HeadDirectionOverlay(headings, times=FRAME_TIMES)).close()
