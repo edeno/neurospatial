@@ -210,6 +210,7 @@ nav:
       - "Tirole 2022: replay of two novel linear tracks (rat)": datasets/tirole_2022.md
       - "Shin 2019: W-maze learning with CA1 and prefrontal cortex (rat)": datasets/shin_2019.md
       - "Diba 2007: preplay and replay at the ends of a linear track (rat)": datasets/diba_2007.md
+      - "Aery Jones 2026: X-maze, entorhinal cortex (mouse)": datasets/aery_jones_2026.md
   - Visualization:
       - Field Animation: user-guide/animation.md
       - Animation Overlays: animation_overlays.md

@@ -4,7 +4,7 @@ You want to try an analysis on a real recording: place fields from a rat in a
 maze, head-direction tuning from a mouse's thalamus, decoding from a bat in
 flight. Finding the archive, reading its file layout, and working out the
 units, the clock and the apparatus can take longer than the analysis.
-`neurospatial.datasets` does that work once, for twenty-two published datasets, and
+`neurospatial.datasets` does that work once, for twenty-three published datasets, and
 hands you the arrays neurospatial's functions take.
 
 ```bash
@@ -40,6 +40,7 @@ Importing `neurospatial.datasets` needs no extra. `load` asks for the
 | [`shin_2019`](../datasets/shin_2019.md) | rat, dorsal CA1 and prefrontal cortex | W-maze learned in one day, 8 run sessions between rest; LFP of every tetrode | DANDI 000978 (CC-BY-4.0), read by byte range |
 | [`tirole_2022`](../datasets/tirole_2022.md) | rat, dorsal CA1 | two novel 2 m linear tracks in one session, rest before, between and after; LFP | Zenodo 7114733 (CC0) |
 | [`diba_2007`](../datasets/diba_2007.md) | rat, dorsal CA1 and CA3 | linear tracks with water platforms at the ends (also T-maze, open field, wheel, sleep); 27 sessions of three rats, LFP of every site | CRCNS hc-3 (account required); one session's positions from Maboudi et al. 2018's sample file (license not stated) |
+| [`aery_jones_2026`](../datasets/aery_jones_2026.md) | mouse, medial entorhinal cortex (and CA1 in half the mice, not separable in the files) | X-maze (track graph), match- and nonmatch-to-sample over 20 days; one LFP channel per probe | DANDI 001701 (CC-BY-4.0) |
 
 Each dataset has a page with what was recorded, the conversions the loader
 applied and the evidence for them, the pitfalls and how to cite it. How far
@@ -295,13 +296,14 @@ detection, where it states them. `rec.lfp.unit_basis` and
 Ask for the channels you need: [`forli_2025`](../datasets/forli_2025.md) holds 384
 channels, one 53 MB in memory and all of them 405 GB, and
 [`huszar_2022`](../datasets/huszar_2022.md)'s LFP sits in raw files of up to
-184 GB, which `stream=True` reads by byte range. Nine datasets have an LFP:
+184 GB, which `stream=True` reads by byte range. Ten datasets have an LFP:
 `forli_2025`, `igata_2021` (every tetrode of the session, read from its own
 files), `bhattarai_2020` (one channel), `carey_2019` (each channel from its own
 file), `huszar_2022` (12 sessions), `olafsdottir_2016` (the two or three
 wires the recording saved at 4.8 kHz, each trial's file joined on the day's
 clock), `tirole_2022` (the authors' four chosen channels, 1.2 to 1.7 GB per
-session) and `diba_2007` (the session archive's `.eeg`, fetched on request).
+session), `diba_2007` (the session archive's `.eeg`, fetched on request) and
+`aery_jones_2026` (one channel per probe).
 [`shin_2019`](../datasets/shin_2019.md) holds the LFP of every tetrode inside
 its 28 to 47 GB files, which are never downloaded:
 `rec.lfp.fetch(channels, stream=True)` reads 14 to 24 GB however few channels
