@@ -40,19 +40,22 @@ What the loader converts:
   (96 kHz), plus the trial's start.
 - units: every cluster from 1 up in a trial's Tint ``.cut`` (cluster 0 is
   Tint's unassigned spikes), named ``T<tetrode>_c<cluster>``. Each trial was cut
-  on its own and no file says which ids carry over, so the waveforms decide
-  (inferred), for each trial and brain region: a trial's clusters join the
-  track's units of the same id where their mean waveforms are nearest their own
-  ids on the track (:func:`joins_the_track`). Elsewhere the trial's clusters are
-  units of their own, ``T<tetrode>_c<cluster>_<epoch>`` (``T9_c5_rest``), whose
-  ``units["cluster"]`` is the Tint id plus 1000 for the day's first trial after
-  the track and 2000 for the second, as in ``rec.marks.clusters``. In the
-  deposit the ids carry over from the track to the rest everywhere but in
-  R2217-2014-12-13's CA1. Of the six days with a sorted open field they do not
-  carry over to it in MEC on R2142-2014-08-06, R2217-2014-12-18 and
-  R2335-2015-10-26, or in CA1 on R2337-2015-11-27. The load warns where they do
-  not, and the watch-outs give the counts. ``.clu`` files are
-  not read: the README says the ``.cut`` files supersede them.
+  on its own and no file says which ids carry over, so the mean waveforms decide
+  (inferred), in two steps. First, for each trial and brain region: its clusters
+  join the track's units of the same id where most are nearest their own id on
+  the track (:func:`joins_the_track`). Then, inside a joined region, a cluster
+  much nearer another id of its tetrode than its own is kept apart
+  (:data:`MAX_NEARER`), since single tetrodes were renumbered. A cluster kept
+  apart is a unit of its own, ``T<tetrode>_c<cluster>_<epoch>``
+  (``T9_c5_rest``), whose ``units["cluster"]`` is the Tint id plus 1000 for the
+  day's first trial after the track and 2000 for the second, as in
+  ``rec.marks.clusters``. It is not given the name of the cell it resembles, and
+  the track unit of its id has no spikes in that trial. The first step keeps
+  R2217-2014-12-13's rest apart in CA1, and the open field in MEC on
+  R2142-2014-08-06, R2217-2014-12-18 and R2335-2015-10-26 and in CA1 on
+  R2337-2015-11-27; the second keeps 18 clusters apart on seven days. The load
+  warns of both, and the watch-outs name the units and give the counts. ``.clu``
+  files are not read: the README says the ``.cut`` files supersede them.
 - brain regions: tetrodes 1 to 8 in MEC and 9 to 16 in CA1, the other way
   round for R2142 (the README).
 - marks: every detected spike of every tetrode, sorted or not, with its peak
@@ -106,6 +109,7 @@ first node the end where the session started.
 from __future__ import annotations
 
 import functools
+import math
 import os
 import re
 import warnings
@@ -257,6 +261,15 @@ _STEP_SECONDS = 0.5
 #: count unrelated ids would give to every cluster nearest its own id. Our
 #: choice; over the deposit's days the agreement is 0.84 to 1 or below 0.2.
 MIN_AGREEMENT = 0.5
+#: In a joined region, a cluster is kept apart where its mean waveform's distance
+#: from another track id of its tetrode is below this share of its distance from
+#: its own. One cell does not come near it: over the deposit's 1,832 clusters
+#: with 20 spikes in both the first and the last third of a trial, one cut and
+#: so one cell, the share is never below 0.83. A wrong id mostly does: with the
+#: ids of the joined tetrodes shuffled, it is below 2/3 for 96%. The cut-off
+#: lies under 0.83 because two trials, each cut on its own, differ by more than
+#: the thirds of one trial (a median 4.8 uV against 2.8), so near ties stay joined.
+MAX_NEARER = 2.0 / 3.0
 #: Added to the Tint id of a cluster that is not joined, times the trial's
 #: number after the track, so a tetrode's cluster numbers name one unit each.
 TRIAL_CLUSTERS = 1000
@@ -287,7 +300,7 @@ PAPER_SESSIONS: dict[str, tuple[str, int, str] | None] = {
     "R2336-2015-11-01": (
         "R2336",
         2,
-        "56 CA1 units, fewer than the 71 place cells of session 1",
+        "56 CA1 units on the track, fewer than the 71 place cells of session 1",
     ),
     "R2336-2015-11-04": (
         "R2336",
@@ -316,10 +329,11 @@ EXPECTED_WATCH_OUTS: dict[str, tuple[str, ...]] = {
         r"The big LED is not found in 20\.6% of the track frames",
         r"circular mean of \+111 degrees",
         r"rest, CA1: 46 of 53 nearest their own id, 6\.9 expected by chance; joined",
-        r"rest, MEC: 2 of 2 .* weak evidence",
+        r"rest, MEC: 2 of 2 .* weak evidence .* probability 0\.5\)",
         r"tetrodes \[1, 3, 4, 5, 7, 8\]",
         r"68 runs from end to end \(34 outbound, 34 inbound",
         r"session 2 of 2 \(inferred: 56 CA1 units",
+        r"T15_c15_rest \(15\.0 uV from the track's c15, 8\.9 from its c16\)",
     ),
 }
 
@@ -327,8 +341,8 @@ EXPECTED_WATCH_OUTS: dict[str, tuple[str, ...]] = {
 WATCH_OUTS: dict[str, tuple[str, ...]] = {
     "R2336-2015-11-01": (
         "Though the earlier of R2336's two days, this is the paper's session 2 "
-        "as the deposit sorts it: it holds 56 CA1 units, fewer than the 71 place "
-        "cells Supplementary Table 1 lists for session 1, and R2336-2015-11-04 "
+        "as the deposit sorts it: it holds 56 CA1 units on the track, fewer than the "
+        "71 place cells Supplementary Table 1 lists for session 1, and R2336-2015-11-04 "
         "holds 71. By the paper's place-cell rule (with an interneuron cut of 5 Hz "
         "chosen here) this day has 52 place cells and R2336-2015-11-04 59, where "
         "the table lists 48 and 71.",
@@ -1098,6 +1112,25 @@ def read_waveforms(
     return np.concatenate(parts)
 
 
+class _Nearer(NamedTuple):
+    """A cluster whose mean waveform is nearer another track id than its own.
+
+    ``own`` and ``other`` are its distances, uV, from the track's cluster of
+    its id and from the track's nearest other cluster, ``nearest``.
+    """
+
+    tetrode: int
+    cluster: int
+    nearest: int
+    own: float
+    other: float
+
+    @property
+    def clearly(self) -> bool:
+        """Whether it is kept apart: a wrong id, not a near tie."""
+        return self.other < MAX_NEARER * self.own
+
+
 class _Identity(NamedTuple):
     """Whether a trial's cluster ids are the track's, in one brain region.
 
@@ -1109,14 +1142,14 @@ class _Identity(NamedTuple):
     same : int
         Clusters whose mean waveform is nearest that of their own id on the
         track.
-    chances : tuple of float
-        For each cluster compared, one over its tetrode's clusters on the
-        track: how likely an unrelated id is to be nearest its own.
+    tetrodes : tuple of (int, int)
+        For each tetrode with clusters compared: how many were, and how many
+        clusters it has on the track.
     alone : int
         Clusters sharing an id with the only track cluster of their tetrode,
         which has no other to be nearer to.
-    nearer_another : tuple of (int, int)
-        The (tetrode, cluster) compared that are nearer another id.
+    nearer_another : tuple of _Nearer
+        The clusters compared that are nearer another id.
     clusters : int
         The region's sorted clusters in the trial.
     """
@@ -1124,14 +1157,27 @@ class _Identity(NamedTuple):
     trial: int
     region: str
     same: int
-    chances: tuple[float, ...]
+    tetrodes: tuple[tuple[int, int], ...]
     alone: int
-    nearer_another: tuple[tuple[int, int], ...]
+    nearer_another: tuple[_Nearer, ...]
     clusters: int
 
     @property
+    def chances(self) -> tuple[float, ...]:
+        """For each cluster compared, one over its tetrode's track clusters."""
+        return tuple(1.0 / track for n, track in self.tetrodes for _ in range(n))
+
+    @property
     def joined(self) -> bool:
+        """Whether the region's ids are the track's as a whole."""
         return joins_the_track(self.same, self.chances)
+
+    @property
+    def kept_apart(self) -> tuple[_Nearer, ...]:
+        """In a joined region, the clusters that are not the track's of their id."""
+        if not self.joined:
+            return ()
+        return tuple(one for one in self.nearer_another if one.clearly)
 
 
 def joins_the_track(same: int, chances: Sequence[float]) -> bool:
@@ -1169,11 +1215,26 @@ def joins_the_track(same: int, chances: Sequence[float]) -> bool:
     return bool((same - expected) / (len(chances) - expected) >= MIN_AGREEMENT)
 
 
-def _chance_of_as_many(same: int, chances: Sequence[float]) -> float:
-    """The probability of ``same`` or more own-id matches if the ids were unrelated."""
+def _chance_of_as_many(same: int, tetrodes: Sequence[tuple[int, int]]) -> float:
+    """The probability of ``same`` or more own ids if each tetrode was renumbered.
+
+    A cluster has one id, so the clusters of a tetrode are not independent:
+    each tetrode's are given distinct ids at random, every choice alike. Of
+    ``n`` clusters among ``track`` ids, ``k`` keep their own in
+    ``comb(n, k) sum_j (-1)^j comb(n - k, j) (track - k - j)! / track!`` of the
+    choices. ``tetrodes`` holds each one's ``(n, track)``.
+    """
     counts = np.ones(1)
-    for chance in chances:
-        counts = np.convolve(counts, [1.0 - chance, chance])
+    for n, track in tetrodes:
+        kept = [
+            math.comb(n, k)
+            * sum(
+                (-1) ** j * math.comb(n - k, j) / math.perm(track, k + j)
+                for j in range(n - k + 1)
+            )
+            for k in range(n + 1)
+        ]
+        counts = np.convolve(counts, kept)
     return float(np.sum(counts[same:]))
 
 
@@ -1194,7 +1255,7 @@ def _identities(
             continue
         for region in ("CA1", "MEC"):
             same = alone = n_clusters = 0
-            chances: list[float] = []
+            tetrodes = []
             nearer = []
             for tetrode, day in spikes.items():
                 if _region(rat, tetrode) != region:
@@ -1202,26 +1263,30 @@ def _identities(
                 on_track = sorted(c for t, c in day.means if t == track)
                 here = sorted(c for t, c in day.means if t == index)
                 n_clusters += len(here)
-                for cluster in here:
-                    if cluster not in on_track:
-                        continue
-                    if len(on_track) == 1:
-                        alone += 1
-                        continue
+                shared = [c for c in here if c in on_track]
+                if len(on_track) == 1:
+                    alone += len(shared)
+                    continue
+                if shared:
+                    tetrodes.append((len(shared), len(on_track)))
+                for cluster in shared:
                     wave = day.means[index, cluster]
-                    apart = [
-                        np.sqrt(np.mean((day.means[track, c] - wave) ** 2))
+                    apart = {
+                        c: float(np.sqrt(np.mean((day.means[track, c] - wave) ** 2)))
                         for c in on_track
-                    ]
-                    chances.append(1.0 / len(on_track))
-                    if on_track[int(np.argmin(apart))] == cluster:
+                    }
+                    own = apart.pop(cluster)
+                    nearest = min(apart, key=lambda c: apart[c])
+                    if own <= apart[nearest]:
                         same += 1
                     else:
-                        nearer.append((tetrode, cluster))
+                        nearer.append(
+                            _Nearer(tetrode, cluster, nearest, own, apart[nearest])
+                        )
             if n_clusters:
                 found.append(
                     _Identity(
-                        index, region, same, tuple(chances), alone, tuple(nearer),
+                        index, region, same, tuple(tetrodes), alone, tuple(nearer),
                         n_clusters,
                     )
                 )  # fmt: skip
@@ -1253,27 +1318,35 @@ def _apart_from_the_track(
 
     A cluster of the ``k``-th trial besides the track is ``k`` x
     :data:`TRIAL_CLUSTERS` plus its Tint id where that trial and region are not
-    joined; cluster 0 and unsorted spikes keep their number.
+    joined, or where it alone is kept apart; cluster 0 and unsorted spikes keep
+    their number.
     """
     track = next(i for i, t in enumerate(trials) if t.kind == "track1")
     later = [i for i in range(len(trials)) if i != track]
-    shift = {
-        (one.trial, one.region): TRIAL_CLUSTERS * (later.index(one.trial) + 1)
+    regions = {(one.trial, one.region) for one in identities if not one.joined}
+    single = {
+        (one.trial, near.tetrode, near.cluster)
         for one in identities
-        if not one.joined
+        for near in one.kept_apart
     }
+
+    def number(index: int, tetrode: int, cluster: int) -> int:
+        if cluster > 0 and (
+            (index, _region(rat, tetrode)) in regions
+            or (index, tetrode, cluster) in single
+        ):
+            return TRIAL_CLUSTERS * (later.index(index) + 1) + cluster
+        return cluster
+
     apart = {}
     for tetrode, day in spikes.items():
-        region = _region(rat, tetrode)
         clusters = day.clusters.copy()
-        for (index, where), by in shift.items():
-            if where == region:
-                clusters[(day.trial == index) & (clusters > 0)] += by
+        for index, cluster in day.means:
+            mine = (day.trial == index) & (day.clusters == cluster)
+            clusters[mine] = number(index, tetrode, cluster)
         lost = tuple(
             one._replace(
-                clusters=tuple(
-                    c + shift.get((one.trial, region), 0) for c in one.clusters
-                )
+                clusters=tuple(number(one.trial, tetrode, c) for c in one.clusters)
             )
             for one in day.lost
         )
@@ -1554,21 +1627,38 @@ def _identity_text(one: _Identity, trials: list[_Trial]) -> str:
         f"{one.same} of {n} nearest their own id, {sum(one.chances):.1f} expected by "
         f"chance; {'joined' if one.joined else 'not joined'}"
     )
-    chance = _chance_of_as_many(one.same, one.chances)
+    chance = _chance_of_as_many(one.same, one.tetrodes)
     if one.joined and chance > 0.05:
         text += (
-            f" on weak evidence (unrelated ids would match as often with "
-            f"probability {chance:.2g})"
+            f" on weak evidence (renumbered at random, as many would keep their "
+            f"id with probability {chance:.2g})"
         )
-    if one.joined and one.nearer_another:
-        names = ", ".join(f"T{t}_c{c}" for t, c in one.nearer_another)
-        text += f", though {names} are nearer another id and may be another cell there"
+    if one.kept_apart:
+        text += f", but for {_kept_apart_text(one, trials)}"
+    near = [n for n in one.nearer_another if not n.clearly]
+    if one.joined and near:
+        names = ", ".join(
+            f"T{n.tetrode}_c{n.cluster} ({n.other:.1f} uV from c{n.nearest}, "
+            f"{n.own:.1f} from its own)"
+            for n in near
+        )
+        text += f"; joined though somewhat nearer another id: {names}"
     if one.joined and one.alone:
         text += (
             f"; {one.alone} more joined unchecked, the only cluster of their "
             "tetrode on the track"
         )
     return text
+
+
+def _kept_apart_text(one: _Identity, trials: list[_Trial]) -> str:
+    """Each cluster kept apart in a joined region: its unit and its distances."""
+    epoch = EPOCHS[trials[one.trial].kind]
+    return ", ".join(
+        f"T{n.tetrode}_c{n.cluster}_{epoch} ({n.own:.1f} uV from the track's "
+        f"c{n.cluster}, {n.other:.1f} from its c{n.nearest})"
+        for n in one.kept_apart
+    )
 
 
 def _cluster_watch_out(
@@ -1594,9 +1684,21 @@ def _not_joined_warnings(
     """What an analysis must not do where a trial's ids are not the track's."""
     notes = []
     for one in identities:
+        epoch = EPOCHS[trials[one.trial].kind]
+        if one.kept_apart:
+            freed = ", ".join(f"T{n.tetrode}_c{n.cluster}" for n in one.kept_apart)
+            notes.append(
+                f"The {epoch}'s {one.region} clusters are the track's units of the "
+                "same id, but for these, which are units of their own because their "
+                "mean waveforms are much nearer another track cluster's: "
+                f"{_kept_apart_text(one, trials)}. No spikes of the {epoch} "
+                f"go to the track's {freed}, which is not silence: the cell may "
+                "be there under another name. Leave these ids out of an analysis "
+                f"that needs one cell in both, such as decoding the {epoch} with "
+                "the track's rate maps."
+            )
         if one.joined:
             continue
-        epoch = EPOCHS[trials[one.trial].kind]
         notes.append(
             f"No {one.region} unit is followed from the track to the {epoch}: the "
             f"{epoch}'s cluster ids do not match the track's by waveform "
@@ -1904,9 +2006,9 @@ def load_session(
     UserWarning
         For each tetrode file whose end is zero-filled: which spikes it
         lost, and whether any unit loses spikes. For each trial and brain
-        region whose cluster ids are not the track's: that no unit there is
-        followed across the two. The same notes are in the recording's
-        watch-outs.
+        region whose cluster ids are not the track's, as a whole or for some
+        clusters: which units are not followed across the two. The same notes
+        are in the recording's watch-outs.
     """
     from neurospatial import Intervals
 
@@ -2074,8 +2176,9 @@ def load_session(
             ),
             Conversion(
                 "units: clusters 1 and up of each trial's Tint .cut; a trial's "
-                "clusters are the track's units of the same id where their mean "
-                "waveforms agree, and units of their own elsewhere",
+                "clusters are the track's units of the same id where the region's "
+                "mean waveforms agree and their own is not much nearer another "
+                "id's, and units of their own elsewhere",
                 "inferred",
                 "no file of the deposit says which ids carry over; "
                 + (
