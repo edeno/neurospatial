@@ -109,6 +109,7 @@ def test_export_clock_enumerates_prepared_overlay_clocks():
     scene_clock = np.array([100.0, 100.5])
     native = np.array([100.1, 100.2, 100.3])
     field_clock = np.array([100.0, 100.25, 100.5])
+    bin_starts = np.array([99.9, 100.1, 100.4])
     sampled = [SimpleNamespace(times=native.copy()) for _ in range(6)]
     data = OverlayData(
         positions=[sampled[0]],
@@ -125,18 +126,19 @@ def test_export_clock_enumerates_prepared_overlay_clocks():
     )
     scene = SimpleNamespace(
         frame_times=scene_clock,
-        fields={"field": SimpleNamespace(times=field_clock)},
+        fields={"field": SimpleNamespace(times=field_clock, _starts=bin_starts)},
         _overlay_data=data,
     )
     clocks = list(iter_observation_clocks(scene))
     assert clocks[0] is field_clock
+    assert clocks[1] is bin_starts
     assert all(
-        clock is item.times for clock, item in zip(clocks[1:7], sampled, strict=True)
+        clock is item.times for clock, item in zip(clocks[2:8], sampled, strict=True)
     )
-    np.testing.assert_array_equal(clocks[7], native)
     np.testing.assert_array_equal(clocks[8], native)
-    np.testing.assert_array_equal(clocks[9], [100.1, 100.2])
-    np.testing.assert_array_equal(clocks[10], [100.2, 100.3])
+    np.testing.assert_array_equal(clocks[9], native)
+    np.testing.assert_array_equal(clocks[10], [100.1, 100.2])
+    np.testing.assert_array_equal(clocks[11], [100.2, 100.3])
 
 
 def test_point_clock_enumeration_uses_bounded_chunks_and_keeps_sorted_views():

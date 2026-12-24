@@ -173,6 +173,7 @@ def iter_observation_clocks(scene: Animation) -> Iterator[np.ndarray]:
     """
     for field in scene.fields.values():
         yield field.times
+        yield field._starts
     data = scene._overlay_data
     for item in chain(data.sampled(), data.timeseries):
         yield item.times
@@ -823,29 +824,30 @@ class PreparedScene:
     def track_window(self, field: AnimationField, time: float) -> TrackWindow:
         """The field along the track and the observed path, in the window.
 
-        Only the field's supported intervals hold its samples; a projected
-        2-D field shows its rows summed into track bins.
+        Each row fills the time it is shown over; a projected 2-D field shows
+        its rows summed into track bins.
         """
         assert self.track_rows is not None
         track_edges, bin_rows = self.track_rows
         left, right = self.bounds(time)
-        first = max(int(np.searchsorted(field.times, left, side="right")) - 1, 0)
-        stop = min(
-            int(np.searchsorted(field.times, right, side="left")), len(field) - 1
+        # The spans of time in the window over which a row is shown.
+        spans = slice(
+            int(np.searchsorted(field._stops, left, side="right")),
+            int(np.searchsorted(field._starts, right, side="left")),
         )
-        selected = np.arange(first, max(first, stop))
-        selected = selected[
-            field.interval_valid[selected] & field.sample_valid[selected]
-        ]
-        # A skipped interval between two shown ones is an empty column.
-        skipped = selected[1:] != selected[:-1] + 1
+        starts, stops = field._starts[spans], field._stops[spans]
+        wide = stops > starts  # not a row shown at one instant
+        starts, stops = starts[wide], stops[wide]
+        selected = field._shown_rows[spans][wide]
+        # Time between two spans is an empty column.
+        skipped = starts[1:] != stops[:-1]
         columns = (
             np.arange(len(selected)) + np.r_[0, np.cumsum(skipped)][: len(selected)]
         )
         # Every edge is set below; with no column, the one edge is the window's start.
         time_edges = np.full(len(selected) + int(skipped.sum()) + 1, left)
-        time_edges[columns] = np.maximum(left, field.times[selected])
-        time_edges[columns + 1] = np.minimum(right, field.times[selected + 1])
+        time_edges[columns] = np.maximum(left, starts)
+        time_edges[columns + 1] = np.minimum(right, stops)
         observed = np.zeros(len(time_edges) - 1, dtype=bool)
         observed[columns] = True
         values = np.full((len(track_edges) - 1, len(time_edges) - 1), np.nan)

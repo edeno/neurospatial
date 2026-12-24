@@ -416,7 +416,10 @@ def animate_fields(
         Positions, pose, head direction, video, events, signals, spike
         rasters, epochs and object vectors drawn on each field.
     frame_times : ndarray, shape (n_frames,)
-        Strictly increasing time of each field row, in seconds.
+        Strictly increasing time of each field row, in seconds. A row is shown
+        from its time on, so pass the start of the time it stands for. The
+        times of a decoding result are bin centers; animate it with
+        :meth:`Animation.from_decoding`, which shows each row over its bin.
     speed : float, default=1.0
         Playback speed relative to real time.
     max_playback_fps : int, default=60

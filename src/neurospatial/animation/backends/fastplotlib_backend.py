@@ -657,10 +657,10 @@ class _PositionTime:
         for graphic in (self.mesh, self.paths):
             if graphic is not None:
                 self.subplot.delete_graphic(graphic)
-        # Columns a window can hold: the samples within it and the one held
-        # into it from before its start.
-        times = self.field.times
-        self.n_columns = min(len(times), _most_within(times, window) + 1)
+        # Columns a window can hold: the rows whose time starts within it and
+        # the one shown into it from before its start.
+        starts = self.field._starts
+        self.n_columns = min(len(starts), _most_within(starts, window) + 1)
         # Each cell's corners, counterclockwise from its start at its bin's
         # lower edge: the bins are fixed, and each update moves the times.
         n_bins = len(self.lower)

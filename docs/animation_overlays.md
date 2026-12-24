@@ -6,7 +6,7 @@ Visualize animal behavior alongside spatial field dynamics using flexible overla
 
 ```python
 from neurospatial import Environment
-from neurospatial.animation import PositionOverlay
+from neurospatial.animation import Animation, PositionOverlay
 from neurospatial.decoding import decode_session
 
 # positions: (n_samples, 2) tracking in cm; times: (n_samples,) seconds;
@@ -23,14 +23,16 @@ position_overlay = PositionOverlay(
     trail_length=5,
 )
 
-# One posterior row per 25 ms decoding bin, with the animal drawn over it
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    overlays=[position_overlay],
-    backend="napari",  # or "widget", "fastplotlib", or save_path="clip.mp4"
-)
+# Each posterior over its own 25 ms decoding bin, with the animal drawn over it
+scene = Animation.from_decoding(result, overlays=[position_overlay])
+scene.show(backend="napari")  # or "widget", "fastplotlib"
+scene.export("clip.mp4")
 ```
+
+`result.times` are the centers of the decoding bins, and
+`Animation.from_decoding` shows each posterior over its whole bin. For fields
+you computed yourself, `env.animate_fields(fields, frame_times=...)` holds each
+row from its time until the next one; pass the start of each row's time.
 
 ## Overview
 
@@ -247,20 +249,18 @@ read against a decoded posterior. Sort the rows by place-field peak to see a
 sequence as a diagonal:
 
 ```python
-from neurospatial.animation import SpikeRasterOverlay
+from neurospatial.animation import Animation, SpikeRasterOverlay
 from neurospatial.encoding import compute_spatial_rates
 
 rates = compute_spatial_rates(env, spike_times, times, positions)
 # Along the track; on a 1-D environment use rates.peak_locations()[:, 0].
 order = np.argsort(env.to_linear(rates.peak_locations()))
 
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    backend="fastplotlib",
+Animation.from_decoding(
+    result,
     window_seconds=1.0,  # every panel drawn against time
     overlays=[SpikeRasterOverlay(spike_times, order=order, rates=rates.firing_rates)],
-)
+).show(backend="fastplotlib")
 ```
 
 `order` lists the units from the bottom row up. Hovering anywhere in a row
@@ -286,15 +286,12 @@ the current time is in ("ripple 3 of 120"), and N and Shift+N
 jump to the start of the next and previous epoch (or event).
 
 ```python
-from neurospatial.animation import EpochOverlay
+from neurospatial.animation import Animation, EpochOverlay, SpikeRasterOverlay
 
 ripples = EpochOverlay(ripple_times, label="ripple")  # (n_ripples, 2) seconds
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    backend="fastplotlib",
-    overlays=[ripples, SpikeRasterOverlay(spike_times, order=order)],
-)
+Animation.from_decoding(
+    result, overlays=[ripples, SpikeRasterOverlay(spike_times, order=order)]
+).show(backend="fastplotlib")
 ```
 
 For non-local or replay periods, the lab's decoding figures shade red:
@@ -612,6 +609,7 @@ from neurospatial import Regions
 
 from neurospatial import Environment
 from neurospatial.animation import (
+    Animation,
     PositionOverlay,
     BodypartOverlay,
     HeadDirectionOverlay,
@@ -680,15 +678,12 @@ direction_overlay = HeadDirectionOverlay(
 )
 
 # Animate with all overlays; each overlay keeps its own clock
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
+Animation.from_decoding(
+    result,
     overlays=[position_overlay, pose_overlay, direction_overlay],
     show_regions=["goal"],
     region_alpha=0.4,
-    colorbar_label="Probability",
-    save_path="behavior_analysis.mp4",
-)
+).export("behavior_analysis.mp4")
 ```
 
 Each frame of the video is labeled with its recording time.
@@ -1162,7 +1157,8 @@ def animate_fields(
 ```
 
 - `overlays`: List of overlay instances, each on its own clock
-- `frame_times`: Time of each field row, in seconds (required)
+- `frame_times`: Time of each field row, in seconds (required); each row is
+  shown from its time on
 - `max_gap`: Longest interval over which a field row is held; longer gaps
   show as missing
 - `show_regions`: Display named regions (bool for all, list for specific)

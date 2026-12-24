@@ -6481,7 +6481,11 @@ class Environment(Generic[_C]):
             by ``layer_names``. Rows are read lazily, so a memory-mapped array
             stays on disk.
         frame_times : ndarray, shape (n_frames,)
-            Strictly increasing time of each row, in seconds.
+            Strictly increasing time of each row, in seconds. The times of a
+            decoding result are bin centers; animate it with
+            :meth:`Animation.from_decoding
+            <neurospatial.animation.Animation.from_decoding>`, which shows each
+            row over its bin.
         backend : {"auto", "napari", "video", "html", "widget", "fastplotlib"}
             ``"video"`` and ``"html"`` write ``save_path``. ``"napari"``
             opens a desktop viewer, ``"widget"`` a notebook player and

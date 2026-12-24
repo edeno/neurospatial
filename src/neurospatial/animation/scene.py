@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import warnings
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -13,10 +14,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from neurospatial._exceptions import _format_error
 from neurospatial._intervals import (
     DEFAULT_MAX_GAP,
     as_intervals,
     intersect_intervals,
+    interval_valid_mask,
     recorded_windows,
     times_in_intervals,
     validate_max_gap,
@@ -28,6 +31,7 @@ from neurospatial._observation import (
 )
 from neurospatial._pynapple import reads_pynapple_samples
 from neurospatial._results import read_only_copy
+from neurospatial._stacklevel import _external_stacklevel
 
 if TYPE_CHECKING:
     from neurospatial.animation._view import AnimationView
@@ -40,11 +44,15 @@ class AnimationField:
 
     ``values`` is a two-dimensional array or a lazy, indexable sequence of
     spatial rows. The source is retained without copying or materializing it.
-    Samples are held until the next sample only across supported intervals;
-    recording gaps, declared breaks and times outside the stream show NaN.
-    A held interval must lie wholly inside one epoch; a pair of samples on
-    opposite sides of an epoch boundary is shown only at its supported exact
-    sample times. Partial NaNs preserve missing spatial observations.
+    Partial NaNs preserve missing spatial observations.
+
+    A row estimated from a window of time, such as a decoded posterior, is
+    shown over that window: give each row's window as ``time_bins``. Without
+    them each row is held from its time until the next one, only across
+    supported intervals; recording gaps, declared breaks and times outside the
+    stream show NaN. A held interval must lie wholly inside one epoch; a pair
+    of samples on opposite sides of an epoch boundary is shown only at its
+    supported exact sample times.
 
     Parameters
     ----------
@@ -52,6 +60,13 @@ class AnimationField:
         Spatial values. Caller-owned sources are never closed by the scene.
     times : array-like, shape (n_samples,)
         Finite, strictly increasing timestamps in seconds.
+    time_bins : array-like, shape (n_samples, 2), optional
+        The half-open ``[start, stop)`` time each row covers, in seconds, in
+        order and without overlap; a row's time lies in its bin. A row with
+        ``start == stop`` is shown at that time only. Time in no bin shows
+        NaN, so ``max_gap`` and ``break_before`` have no effect. The times of
+        a decoding result are bin centers;
+        :meth:`Animation.from_decoding` sets their bins.
     cmap : str, default="viridis"
         Matplotlib colormap.
     vmin, vmax : float or None
@@ -65,7 +80,8 @@ class AnimationField:
         True at a sample starts a new recording segment.
     epochs : interval-like or None
         Half-open ``[start, stop)`` recording windows in seconds. Exact samples
-        at an excluded stop or outside the windows show NaN. Disabling
+        at an excluded stop or outside the windows show NaN, and so does the
+        part of a time bin outside them. Disabling
         ``max_gap`` does not disable these known recording boundaries.
     label : str or None
         Colorbar label.
@@ -88,6 +104,11 @@ class AnimationField:
     epochs: np.ndarray | None
     sample_valid: np.ndarray = dataclass_field(init=False)
     interval_valid: np.ndarray = dataclass_field(init=False)
+    # When each row is shown, in time order: row _shown_rows[j] over
+    # [_starts[j], _stops[j]), or at _starts[j] alone where the two are equal.
+    _starts: np.ndarray = dataclass_field(init=False, repr=False)
+    _stops: np.ndarray = dataclass_field(init=False, repr=False)
+    _shown_rows: np.ndarray = dataclass_field(init=False, repr=False)
     # Scale statistics read once: native rows (key None) and projections.
     _extremes: dict[bytes | None, tuple[np.ndarray, np.ndarray]] = dataclass_field(
         default_factory=dict, init=False, repr=False, compare=False
@@ -98,6 +119,7 @@ class AnimationField:
         values: Any,
         times: Any,
         *,
+        time_bins: Any = None,
         cmap: str = "viridis",
         vmin: float | None = None,
         vmax: float | None = None,
@@ -162,6 +184,54 @@ class AnimationField:
         object.__setattr__(
             self, "epochs", None if windows is None else read_only_copy(windows)
         )
+        if time_bins is not None:
+            self._show_time_bins(_checked_time_bins(time_bins, self.times))
+        else:
+            self._hold_rows()
+        object.__setattr__(self, "_extremes", {})
+
+    def _set_shown(
+        self,
+        rows: np.ndarray,
+        starts: np.ndarray,
+        stops: np.ndarray,
+        interval_valid: np.ndarray,
+    ) -> None:
+        """Record when each row is shown (``_starts``), and the masks that follow."""
+        sample_valid = np.zeros(len(self.times), dtype=bool)
+        sample_valid[rows] = True
+        for name, value in (
+            ("_shown_rows", rows),
+            ("_starts", starts),
+            ("_stops", stops),
+            ("sample_valid", sample_valid),
+            ("interval_valid", interval_valid),
+        ):
+            object.__setattr__(self, name, read_only_copy(value))
+
+    def _show_time_bins(self, bins: np.ndarray) -> None:
+        """Show each row over its time bin, inside the epochs."""
+        wide = np.flatnonzero(bins[:, 1] > bins[:, 0])
+        exact = np.flatnonzero(bins[:, 1] == bins[:, 0])
+        spans = bins[wide]
+        if self.epochs is not None:
+            spans = intersect_intervals(spans, self.epochs)
+            exact = exact[times_in_intervals(self.epochs, bins[exact, 0])]
+        # A span starts in the bin it was cut from.
+        rows = wide[np.searchsorted(bins[wide, 0], spans[:, 0], side="right") - 1]
+        rows = np.r_[rows, exact]
+        starts = np.r_[spans[:, 0], bins[exact, 0]]
+        order = np.lexsort((rows, starts))
+        rows, starts = rows[order], starts[order]
+        stops = np.r_[spans[:, 1], bins[exact, 1]][order]
+        # Nothing is missing between two rows whose spans follow on.
+        joined = np.zeros(max(len(self.times) - 1, 0), dtype=bool)
+        follows = (rows[1:] == rows[:-1] + 1) & (starts[1:] == stops[:-1])
+        joined[rows[:-1][follows]] = True
+        self._set_shown(rows, starts, stops, joined)
+
+    def _hold_rows(self) -> None:
+        """Hold each row from its time until the next, across supported intervals."""
         sample_valid = (
             np.ones(len(self.times), dtype=bool)
             if self.epochs is None
@@ -172,7 +242,7 @@ class AnimationField:
         support = resolve_sample_support(
             self.times,
             np.ones(len(self.times), dtype=bool),
-            max_gap=max_gap,
+            max_gap=self.max_gap,
             epochs=self.epochs,
             break_before=self.break_before,
             result="the animation shows exact samples only",
@@ -180,13 +250,13 @@ class AnimationField:
             # between samples is lost, so an empty mask is not an error.
             raise_if_empty=False,
         )
-        object.__setattr__(self, "sample_valid", read_only_copy(sample_valid))
         # A held [start, stop) row needs no observation at its excluded stop.
         # Keep canonical interval gates separate from exact-sample membership.
-        object.__setattr__(
-            self, "interval_valid", read_only_copy(support.interval_gates)
-        )
-        object.__setattr__(self, "_extremes", {})
+        held = support.interval_gates
+        stops = self.times.copy()
+        stops[:-1][held] = self.times[1:][held]
+        rows = np.flatnonzero(sample_valid)
+        self._set_shown(rows, self.times[rows], stops[rows], held)
 
     def __copy__(self) -> AnimationField:
         result = object.__new__(type(self))
@@ -200,11 +270,7 @@ class AnimationField:
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         for name, value in state.items():
-            if (
-                name
-                in {"times", "break_before", "epochs", "sample_valid", "interval_valid"}
-                and value is not None
-            ):
+            if name != "values" and isinstance(value, np.ndarray):
                 value = read_only_copy(value)
             object.__setattr__(self, name, value)
 
@@ -225,7 +291,7 @@ class AnimationField:
         return row
 
     def sample(self, time: float) -> np.ndarray:
-        """Return the previous sample within support, or an all-NaN row."""
+        """Return the row shown at ``time``, or an all-NaN row for none."""
         time = float(time)
         if not np.isfinite(time):
             msg = "time must be finite seconds."
@@ -236,17 +302,10 @@ class AnimationField:
         return np.full(self.n_bins, np.nan)
 
     def _sample_index(self, time: float) -> int | None:
-        """The held source row within support, or None for a missing sample."""
-        index = int(np.searchsorted(self.times, time, side="right")) - 1
-        if (
-            index >= 0
-            and self.sample_valid[index]
-            and (
-                self.times[index] == time
-                or (index < len(self.times) - 1 and self.interval_valid[index])
-            )
-        ):
-            return index
+        """The source row shown at ``time``, or None where none is."""
+        at = int(np.searchsorted(self._starts, time, side="right")) - 1
+        if at >= 0 and (time < self._stops[at] or time == self._starts[at]):
+            return int(self._shown_rows[at])
         return None
 
     def color_limits(self) -> tuple[float, float]:
@@ -286,6 +345,99 @@ class AnimationField:
             if projection is not None:
                 self._extremes[key] = frame_extremes(_project(rows, projection))
         return self._extremes[key]
+
+
+def _checked_time_bins(time_bins: Any, times: np.ndarray) -> np.ndarray:
+    """``time_bins`` as ``(n_samples, 2)`` rows in order, each holding its time."""
+    bins = np.array(time_bins, dtype=np.float64)
+    problems = []
+    if bins.shape != (len(times), 2):
+        problems.append(f"shape {bins.shape}, expected ({len(times)}, 2)")
+    elif not np.isfinite(bins).all():
+        problems.append("a start or stop is not finite")
+    else:
+        # Edges computed as center ± width / 2 miss each other by roundoff.
+        off = np.abs(bins[1:, 0] - bins[:-1, 1])
+        roundoff = np.maximum(
+            1e-6 * np.abs(np.diff(bins[1:], axis=1)[:, 0]),
+            4 * np.spacing(np.abs(bins[1:, 0])),
+        )
+        bins[1:, 0] = np.where(off <= roundoff, bins[:-1, 1], bins[1:, 0])
+        for bad, what in (
+            (bins[:, 0] > bins[:, 1], "stops before it starts"),
+            (np.r_[False, bins[1:, 0] < bins[:-1, 1]], "starts before the last stops"),
+            ((times < bins[:, 0]) | (times > bins[:, 1]), "does not hold its time"),
+        ):
+            if bad.any():
+                row = int(np.flatnonzero(bad)[0])
+                problems.append(
+                    f"{int(bad.sum())} bin(s) with a start or stop out of place; "
+                    f"bin {row}, [{bins[row, 0]:.6g}, {bins[row, 1]:.6g}) at time "
+                    f"{times[row]:.6g}, {what}"
+                )
+    if problems:
+        msg = _format_error(
+            "AnimationField time_bins must give each row its time bin:\n- "
+            + "\n- ".join(problems),
+            why="each row is shown over its own bin, and one time shows one row.",
+            fix="pass one half-open [start, stop) row per sample, in seconds and "
+            "in order; a decoding result's own bins come from "
+            "Animation.from_decoding(result).",
+        )
+        raise ValueError(msg)
+    return bins
+
+
+def _decoded_time_bins(
+    result: DecodingResult,
+    *,
+    max_gap: float | None,
+    break_before: np.ndarray | None,
+) -> np.ndarray:
+    """The ``[start, stop)`` time each row of a decoding result covers.
+
+    A row's time is its bin's center, so bins that follow on meet halfway
+    between their centers, whether they tile the time or overlap. A bin at the
+    edge of a decoded window reaches half a bin width from its center
+    (``result.dt``), or to the edge of ``result.time_support`` when the width
+    is unknown. With neither, rows follow on unless a gap longer than
+    ``max_gap``, a break or a pause between spike windows lies between them,
+    a row at the edge reaches as far out as it does inward, and a row alone is
+    known at its own time only.
+
+    Returns
+    -------
+    ndarray of float64, shape (n_time_bins, 2)
+    """
+    times, support, dt = result.times, result.time_support, result.dt
+    assert times is not None
+    steps = np.diff(times)
+    if support is not None:
+        window = np.searchsorted(support[:, 0], times, side="right") - 1
+        linked = window[1:] == window[:-1]
+        first, last = support[window].T
+    else:
+        linked = interval_valid_mask(
+            times,
+            max_gap=max_gap,
+            epochs=recorded_windows(result.spike_window, name="spike_window"),
+            break_before=break_before,
+        )
+        first, last = np.full((2, len(times)), [[-np.inf], [np.inf]])
+    if dt is not None:
+        # As the decoders do, count bins up to half a width apart as touching.
+        linked = linked & (steps <= 1.5 * dt * (1 + 1e-9))
+        before = after = np.full(len(times), dt / 2)
+    elif support is not None:
+        before = after = np.full(len(times), np.inf)
+    else:
+        inward = np.where(linked, steps / 2, 0.0)
+        before, after = np.r_[inward, 0.0], np.r_[0.0, inward]
+    middles = times[:-1] + steps / 2
+    starts, stops = np.maximum(first, times - before), np.minimum(last, times + after)
+    starts[1:] = np.where(linked, middles, np.maximum(starts[1:], middles))
+    stops[:-1] = np.where(linked, middles, np.minimum(stops[:-1], middles))
+    return np.column_stack([starts, stops])
 
 
 class Animation:
@@ -449,13 +601,19 @@ class Animation:
     def from_decoding(cls, result: DecodingResult, **kwargs: Any) -> Animation:
         """Build a probability animation on its decoding clock and decoded time.
 
+        ``result.times`` are the centers of the time bins, and each row is
+        shown over its whole bin: at any time the posterior on screen was
+        decoded from the spikes around that time. Overlapping bins, from a
+        ``step`` shorter than ``dt``, change halfway between their centers.
+
         The decoded time is ``result.time_support``, the windows the decode's
         time bins cover; for a result built without it, the spike-recording
         windows ``result.spike_window`` bound it instead. It always
         intersects ``epochs`` supplied here, so neither wider epochs nor
-        ``max_gap=None`` can fill time that was not decoded. Held intervals
-        must fit wholly inside one resulting half-open window; supported
-        isolated samples remain visible exactly.
+        ``max_gap=None`` can fill time that was not decoded. ``max_gap`` and
+        ``break_before`` matter only for a result without ``time_support``,
+        whose bins are inferred from the spacing of its times; a bin with no
+        neighbor is then shown at its center only.
         """
         if result.times is None:
             msg = "Decoding result has no times. Decode with times to preserve its physical clock."
@@ -488,7 +646,27 @@ class Animation:
                 raise ValueError(msg)
         field_options["epochs"] = selected
         field_options.setdefault("label", "Probability")
-        field = AnimationField(result.posterior, result.times, **field_options)
+        bins = _decoded_time_bins(
+            result,
+            max_gap=validate_max_gap(field_options.get("max_gap", DEFAULT_MAX_GAP)),
+            break_before=validate_break_before(
+                field_options.get("break_before"),
+                len(result.times),
+                call="Animation.from_decoding",
+            ),
+        )
+        if (bins[:, 0] == bins[:, 1]).all():
+            warnings.warn(
+                "The decoding result has neither dt nor time_support and no two "
+                "of its times follow on, so the width of its time bins is unknown "
+                "and the animation shows exact samples only. Decode with "
+                "decode_session, or pass time_support= to the DecodingResult.",
+                UserWarning,
+                stacklevel=_external_stacklevel(),
+            )
+        field = AnimationField(
+            result.posterior, result.times, time_bins=bins, **field_options
+        )
         return cls(result.env, {"posterior": field}, **kwargs)
 
     def sample_fields(self, time: float) -> dict[str, np.ndarray]:

@@ -39,8 +39,10 @@ row per unit, so animating it would play units, not time.
 
 The example builds a stand-in for a decoded posterior in 50 ms bins, centered
 on the animal. `env`, `positions` and `times` are a 30 Hz tracking recording
-in centimeters; with your own data, use `result.posterior` and `result.times`
-from `decode_session` instead. The animal's position is a
+in centimeters. With the result of `decode_session`, use
+`Animation.from_decoding(result)` instead: `result.times` are the centers of
+the decoding bins, and it shows each posterior over its whole bin (see
+[below](#inspect-replay-events-and-export-a-selected-window)). The animal's position is a
 `PositionOverlay` on its own 30 Hz clock, drawn in magenta with a short trail.
 
 <!-- docs-test: run -->
@@ -49,7 +51,7 @@ import numpy as np
 
 from neurospatial.animation import PositionOverlay
 
-# Stand-in for decode_session(...).posterior and .times: 50 ms bins.
+# Stand-in for a decoded posterior; each row holds for the 50 ms from its time.
 decode_times = np.arange(10.0, 12.0, 0.05)
 decoded_xy = np.column_stack(
     [np.interp(decode_times, times, positions[:, dim]) for dim in (0, 1)]
@@ -292,8 +294,9 @@ session, so clips from different times share one scale.
 ```python
 from neurospatial.animation import Animation, AnimationField
 
-# Save once, e.g. np.save("posterior.npy", result.posterior), then reopen
-# without reading it into memory.
+# Save once, then reopen without reading it into memory. For a decoding
+# result, save result.posterior and give its bins of width dt too:
+# time_bins=np.column_stack([result.times - dt / 2, result.times + dt / 2])
 np.save("posterior.npy", posterior)
 on_disk = np.load("posterior.npy", mmap_mode="r")
 
@@ -316,7 +319,9 @@ way.
 ## Inspect replay events and export a selected window
 
 Keep the posterior's environment and clock with
-`Animation.from_decoding(result)`. A scene can combine named spatial streams,
+`Animation.from_decoding(result)`. It shows each posterior over the whole time
+bin it was decoded from, so the field on screen at any time comes from the
+spikes around that time. A scene can combine named spatial streams,
 tracking, spikes, LFP, epochs and calibrated video. Its notebook view and
 file exports use the same renderer, panel arrangement and color limits.
 
@@ -532,12 +537,9 @@ result = decode_session(env, spike_times, times, positions, dt=0.025)
 # A nearly flat posterior has no decoded position worth drawing: its peak
 # lands anywhere. Keep the bins whose entropy is below 90% of a flat one's.
 confident = result.posterior_entropy < 0.9 * np.log2(env.n_bins)
-view = env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    backend="fastplotlib",
+view = Animation.from_decoding(
+    result,
     window_seconds=4.0,
-    colorbar_label="probability",
     overlays=[
         PositionOverlay(positions=positions, times=times, color="magenta"),
         PositionOverlay(
@@ -547,7 +549,7 @@ view = env.animate_fields(
             interp="nearest",
         ),
     ],
-)
+).show(backend="fastplotlib")
 ```
 
 True position is magenta and decoded position green, as in the lab's decoding
@@ -561,9 +563,9 @@ bins); drawn with the others, those bins look like confident jumps. The 90%
 threshold is a display choice; tighten or loosen it for your data. Each overlay
 keeps its own samples, so nothing is drawn between the confident ones.
 
-Each position overlay is drawn as a line along the track. A column starts at
-its frame's time and lasts until the next frame, as the field panel holds it,
-so the cursor always sits in the column the field panel shows; across a
+Each position overlay is drawn as a line along the track. A column covers its
+row's time bin (or, for a field without bins, lasts from its frame's time until
+the next frame), as the field panel shows it, so the cursor always sits in the column the field panel shows; across a
 recording gap the column ends and the gap stays empty. On a track built from
 several segments, the spacing between them (`edge_spacing`) stays empty too,
 lines mark where segments meet, and each segment is named by its nodes
@@ -584,13 +586,11 @@ works in every backend.
 <!-- docs-test: skip Requires a GPU viewer, a maze graph and a video -->
 ```python
 maze = Environment.from_graph(graph, edge_order=edge_order, bin_size=4.0)
-view = env_2d.animate_fields(
-    result.posterior,  # decoded on env_2d, 4 cm bins
-    frame_times=result.times,
-    backend="fastplotlib",
+view = Animation.from_decoding(
+    result,  # decoded on env_2d, 4 cm bins
     track=maze,
     overlays=[VideoOverlay(video, calibration=calibration, times=video_times, z_order="below")],
-)
+).show(backend="fastplotlib")
 ```
 
 A `SpikeRasterOverlay` draws each unit's spikes as a row of ticks beside the
@@ -722,6 +722,11 @@ including video calibration.
 For streams on different clocks, use
 `Animation(env, {"posterior": AnimationField(posterior, decode_times),
 "likelihood": AnimationField(likelihood, likelihood_times)})`.
+Each row is held from its time until the next. When a row stands for a window
+of time instead, as a decoded posterior does, pass the windows as
+`time_bins=`, `(n_rows, 2)` starts and stops in seconds;
+`Animation.from_decoding` does this, since a decoding result's times are bin
+centers. Its scene clock still runs from the first bin center to the last.
 Field sources remain lazy and caller-owned. Do not modify a source while a
 scene is using it; close any caller-opened file after the scene.
 Field metadata is immutable. To change a field's clock, support or color
@@ -734,7 +739,8 @@ steps of an observation can use its exact timestamp, preserving isolated
 samples beside recording gaps. Selected export windows remain half-open.
 Use `AnimationField(..., epochs=recording_windows)` to declare half-open
 recording windows. Exact samples outside those windows are missing, and a
-held interval must lie entirely within one window. `Animation.from_decoding`
+held interval must lie entirely within one window; a time bin is cut at the
+window's edge. `Animation.from_decoding`
 shows the posterior only inside the result's `time_support`, the windows its
 time bins cover; optional `epochs` further restrict that support. Neither a
 wider requested window nor `max_gap=None` fills time that was not decoded.
