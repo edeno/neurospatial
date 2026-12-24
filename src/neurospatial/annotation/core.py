@@ -269,6 +269,10 @@ def annotate_video(
     closes it via the "Done" button or window close. Escape keeps napari's
     normal behavior for canceling the current drawing or selection.
 
+    In a script, the call also waits for any other Qt window that is still
+    open, such as another napari viewer: Qt's event loop ends with the last one.
+    With ``%gui qt`` in IPython it waits only for its own window.
+
     If multiple environment boundaries are drawn, only the last one is used
     and a warning is emitted.
 
@@ -433,6 +437,13 @@ def annotate_project(
     --------
     >>> from neurospatial.annotation import annotate_project
     >>> result = annotate_project("arena.project")  # doctest: +SKIP
+
+    Notes
+    -----
+    This function blocks until the napari viewer is closed.
+    In a script, the call also waits for any other Qt window that is still
+    open, such as another napari viewer: Qt's event loop ends with the last one.
+    With ``%gui qt`` in IPython it waits only for its own window.
 
     See Also
     --------

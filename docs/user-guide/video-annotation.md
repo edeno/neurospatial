@@ -867,7 +867,9 @@ Check that:
 
 ### Viewer closes unexpectedly
 
-The viewer blocks until closed, including in IPython with `%gui qt`. If it
+The viewer blocks until closed, including in IPython with `%gui qt`. In a
+script, the call also waits until every other Qt window, such as a second napari
+viewer, is closed. If it
 closes without saving, check for Python errors in the console.
 
 ## See Also
