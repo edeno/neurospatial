@@ -380,7 +380,16 @@ def test_time_off_the_circle_does_not_widen_the_track(tmp_path, session_entry):
     assert "is not on the track" not in " ".join(alone.watch_outs)
     width = next(c for c in rec.conversions if "track_width" in c.text)
     assert "195 s in 2 periods of 10 s or more" in width.evidence
-    assert rec.track_width_quantile == pytest.approx(np.mean(bins >= 0), abs=1e-3)
+    # The quantile is the one that set the width; the time off the track, which
+    # did not, is given apart from it.
+    left_out = (len(before) + len(after)) / len(bins)
+    assert rec.track_width_quantile == 0.99
+    assert rec.track_width_left_out == pytest.approx(left_out)
+    (finding,) = [t for t in rec.watch_outs if "outside the declared" in t]
+    assert "about 1% of the samples taken on the track by construction" in finding
+    assert f"the other {left_out:.1%} of all the samples were taken with" in finding
+    assert f"and {left_out:.1%} from time off the track" in width.evidence
+    assert alone.track_width_left_out == 0.0
 
 
 def test_an_untracked_start_is_not_time_off_the_track():
