@@ -840,6 +840,40 @@ class HeadDirectionOverlay(_Overlay):
         )
 
 
+def _positions_by_type(
+    event_positions: Any, names: list[str]
+) -> dict[str, NDArray[np.float64]]:
+    """Explicit positions of each event type in ``names``.
+
+    An array gives every type its positions; a mapping must name exactly the
+    event types, so that a forgotten or misspelled one is never drawn at a
+    place that was not given.
+    """
+    if not isinstance(event_positions, Mapping):
+        return dict.fromkeys(names, np.asarray(event_positions, dtype=np.float64))
+    missing = [name for name in names if name not in event_positions]
+    unknown = [name for name in event_positions if name not in names]
+    if missing or unknown:
+        problems = []
+        if missing:
+            problems.append(f"no positions for event types {missing!r}")
+        if unknown:
+            problems.append(
+                f"positions for {unknown!r}, which event_times does not have"
+            )
+        raise ValueError(
+            _format_error(
+                f"event_positions and event_times name different event types: "
+                f"{' and '.join(problems)}.",
+                why="Why: each event is drawn at its own type's positions, and an "
+                "event type without them has no known place.",
+                fix=f"give event_positions the keys of event_times, {names!r}, or "
+                "pass one array for every type.",
+            )
+        )
+    return dict(event_positions)
+
+
 @dataclass
 class EventOverlay(_Overlay):
     """Overlay for discrete timestamped events at specified spatial positions.
@@ -869,7 +903,8 @@ class EventOverlay(_Overlay):
 
         - Shape: (n_events, n_dims) for per-event positions
         - Shape: (1, n_dims) to broadcast single position to all events
-        - dict: Mapping event names to position arrays
+        - dict: Mapping event names to position arrays, with the same names as
+          ``event_times``
 
         If provided, positions are used directly (no interpolation).
         Mutually exclusive with ``positions``/``position_times``.
@@ -1119,11 +1154,13 @@ class EventOverlay(_Overlay):
             }
         object.__setattr__(self, "event_times", event_times)
 
-        # Normalize event_positions to dict format if provided
-        if self.event_positions is not None and isinstance(
-            self.event_positions, np.ndarray
-        ):
-            object.__setattr__(self, "event_positions", {"event": self.event_positions})
+        # One array gives the positions of every event type.
+        if self.event_positions is not None:
+            object.__setattr__(
+                self,
+                "event_positions",
+                _positions_by_type(self.event_positions, list(event_times)),
+            )
 
         # Validate position mode (mutual exclusion)
         has_explicit = self.event_positions is not None
@@ -1177,14 +1214,8 @@ class EventOverlay(_Overlay):
             assert isinstance(self.event_positions, dict)  # Type narrowing for mypy
             assert isinstance(self.event_times, dict)  # Type narrowing for mypy
             for name, pos_arr in self.event_positions.items():
-                # Get matching event times (avoid `or` on numpy arrays)
-                times_arr = self.event_times.get(name)
-                if times_arr is None:
-                    times_arr = self.event_times.get("event")
-                if times_arr is not None and pos_arr.shape[0] not in (
-                    1,
-                    len(times_arr),
-                ):
+                times_arr = self.event_times[name]
+                if pos_arr.shape[0] not in (1, len(times_arr)):
                     msg = (
                         f"event_positions for '{name}' has incompatible shape.\n\n"
                         f"Why: Got {pos_arr.shape[0]} positions for {len(times_arr)} "
@@ -1251,7 +1282,8 @@ class EventOverlay(_Overlay):
 
             - Shape: (n_events, n_dims) for per-event positions
             - Shape: (1, n_dims) to broadcast single position to all events
-            - dict: Mapping event names to position arrays
+            - dict: Mapping event names to position arrays, with the same names
+              as ``event_times``
 
         colors : str | dict[str, str] | None, optional
             Colors for event markers. See EventOverlay for details. Default is None.
@@ -1548,26 +1580,18 @@ class EventOverlay(_Overlay):
             # Compute positions
             if self.event_positions is not None:
                 # Mode A: Explicit positions
-                # Type narrowing: __post_init__ normalizes arrays to dict format
+                # Type narrowing: __post_init__ gives every type its positions
                 assert isinstance(self.event_positions, dict)
-                event_pos = self.event_positions.get(event_name)
-                if event_pos is None:
-                    # Single array normalized to dict with "event" key
-                    event_pos = self.event_positions.get("event")
-
-                if event_pos is not None:
-                    # Handle broadcast: single position to all events
-                    if event_pos.shape[0] == 1:
-                        # Broadcast single position to all filtered events
-                        positions_for_events = np.broadcast_to(
-                            event_pos, (len(filtered_times), event_pos.shape[1])
-                        ).copy()
-                    else:
-                        # Use positions for events in range
-                        positions_for_events = event_pos[in_range_mask]
+                event_pos = self.event_positions[event_name]
+                # Handle broadcast: single position to all events
+                if event_pos.shape[0] == 1:
+                    # Broadcast single position to all filtered events
+                    positions_for_events = np.broadcast_to(
+                        event_pos, (len(filtered_times), event_pos.shape[1])
+                    ).copy()
                 else:
-                    # Fallback - should not happen if validation passed
-                    positions_for_events = np.zeros((len(filtered_times), env.n_dims))
+                    # Use positions for events in range
+                    positions_for_events = event_pos[in_range_mask]
             else:
                 # Mode B: Interpolate from trajectory
                 # Type narrowing: validation ensures both are not None in this mode
