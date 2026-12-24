@@ -46,6 +46,9 @@ def _write_set(path, start: str, duration: int, gains: dict[int, int]) -> None:
     lines = [*_common(path.stem, start, duration), "ADC_fullscale_mv 1500"]
     lines += [f"gain_ch_{ch} {gains.get(ch, 10000)}" for ch in range(64)]
     lines += ["lightBearing_1 0", "EEG_ch_1 33", "saveEEG_ch_1 1", "EEG_ch_2 0"]
+    # EEG slot 1 is stored on channel 33 (T9.1), whose input is the negated
+    # reference: the wire of channel 36 counted from 0, T10.1.
+    lines += ["modeanalog32 1", "mode_ch_32 3", "b_in_ch_32 36"]
     path.write_text("\r\n".join(lines) + "\r\n", encoding="latin-1")
 
 
@@ -459,13 +462,16 @@ def test_checks_pass_on_the_synthetic_day(day):
 
 
 def test_lfp_reader_gives_microvolts_on_the_days_clock(day):
+    """Slot 1 is stored negated on T9.1, with T9.1's gain, and recorded T10.1."""
     rec, _, folder, _, gains, _, egf = day
-    assert set(rec.lfp.channels) == {"T9.1"}
+    assert dict(rec.lfp.channels) == {
+        "T10.1": "tetrode 10 wire 1 (CA1), stored negated on recording channel 33 (T9.1)"
+    }
     sources = tuple(folder / f"{stem}.egf" for stem in (TRACK, REST))
-    samples, times = rec.lfp.reader(sources, ("T9.1",))
+    samples, times = rec.lfp.reader(sources, ("T10.1",))
     scale = 1000 * 1500 / (gains[32] * 32768)
-    np.testing.assert_allclose(samples[: 4800 * 60, 0], egf[TRACK] * scale)
-    np.testing.assert_allclose(samples[4800 * 60 :, 0], 7 * scale)
+    np.testing.assert_allclose(samples[: 4800 * 60, 0], egf[TRACK] * -scale)
+    np.testing.assert_allclose(samples[4800 * 60 :, 0], 7 * -scale)
     assert times[0] == pytest.approx(1 / 4800)
     assert times[4800 * 60] == pytest.approx(120.0 + 1 / 4800)
     assert (
@@ -474,11 +480,75 @@ def test_lfp_reader_gives_microvolts_on_the_days_clock(day):
     )
 
 
+def _with_a_second_egf(day, tmp_path, mode: int, b_in: int):
+    """The day with EEG slot 2 saved on channel 1 (T1.1, MEC) in both trials.
+
+    Its input is ``mode`` with reference ``b_in``, its gain 12000, and its
+    files hold the voltage of slot 1's, stored for a mode 1 (unnegated) input.
+    """
+    _, entry, folder, _, gains, _, egf = day
+    copy = tmp_path / folder.name
+    shutil.copytree(folder, copy)
+    second = []
+    for stem in (TRACK, REST):
+        path = copy / f"{stem}.set"
+        text = path.read_text(encoding="latin-1")
+        text = text.replace("EEG_ch_2 0", "EEG_ch_2 1\nsaveEEG_ch_2 1")
+        text += f"mode_ch_0 {mode}\nb_in_ch_0 {b_in}\n"
+        path.write_text(text, encoding="latin-1")
+        stored = np.round(-egf[stem] * gains[0] / gains[32]).astype(np.int64)
+        _write_egf(copy / f"{stem}.egf2", "", stored.size // 4800, stored)
+        first = next(f for f in entry.lfp_files if f.path.endswith(f"{stem}.egf"))
+        second.append(
+            dataclasses.replace(first, path=f"{first.path}2", member=f"{first.member}2")
+        )
+    entry = dataclasses.replace(entry, lfp_files=(*entry.lfp_files, *second))
+    return entry, copy
+
+
+def test_two_channels_that_recorded_one_wire_are_named_so(day, tmp_path):
+    """Slot 2, on an MEC tetrode's channel, recorded the CA1 wire T10.1 as slot 1 did."""
+    entry, copy = _with_a_second_egf(day, tmp_path, mode=1, b_in=36)
+    rec = olafsdottir_2016.load_session(entry, copy)
+    names = ("T10.1_via_T1.1", "T10.1_via_T9.1")
+    assert tuple(rec.lfp.channels) == names
+    assert all("tetrode 10 wire 1 (CA1)" in t for t in rec.lfp.channels.values())
+    assert "MEC" not in " ".join(rec.lfp.channels.values())
+    (note,) = [t for t in rec.watch_outs if "recordings of one wire" in t]
+    assert note.startswith(
+        "T10.1_via_T1.1, T10.1_via_T9.1 are 2 recordings of one wire, T10.1 in CA1"
+    )
+    samples, _ = rec.lfp.reader(
+        tuple(copy / Path(file.path).name for file in rec.lfp.files), names
+    )
+    # One wire, one voltage: opposite stored signs and other gains are undone,
+    # to within the rounding of a stored unit.
+    unit = 1000 * 1500 / (12000 * 32768)
+    np.testing.assert_allclose(samples[:, 0], samples[:, 1], atol=0.51 * unit)
+
+
+def test_a_difference_of_two_wires_is_named_for_both(day, tmp_path):
+    """Mode 5 stores reference - signal: T1.1 minus T10.1, negated."""
+    entry, copy = _with_a_second_egf(day, tmp_path, mode=5, b_in=36)
+    rec = olafsdottir_2016.load_session(entry, copy)
+    assert rec.lfp.channels["T1.1-T10.1"] == (
+        "tetrode 1 wire 1 (MEC) minus tetrode 10 wire 1 (CA1), stored negated on "
+        "recording channel 1 (T1.1)"
+    )
+    assert not any("recordings of one wire" in t for t in rec.watch_outs)
+
+
+def test_an_egf_of_a_grounded_channel_is_refused(day, tmp_path):
+    entry, copy = _with_set_line(day, tmp_path, REST, "mode_ch_32 3", "mode_ch_32 6")
+    with pytest.raises(ValueError, match=rf"{REST}\.egf: mode_ch_32 is 6: .* grounded"):
+        olafsdottir_2016.load_session(entry, copy)
+
+
 def test_lfp_fetched_into_another_cache_needs_no_other_file(day, tmp_path):
     """Only the ``.egf`` files are fetched there, not the trials' ``.set`` files."""
     rec, _, folder, *_ = day
     names = [Path(file.path).name for file in rec.lfp.files]
-    here = rec.lfp.reader(tuple(folder / name for name in names), ("T9.1",))
+    here = rec.lfp.reader(tuple(folder / name for name in names), ("T10.1",))
     held = tmp_path / rec.lfp.dataset / SESSION
     held.mkdir(parents=True)
     for name in names:
@@ -699,6 +769,29 @@ def test_only_the_trials_that_keep_the_tracks_ids_are_joined():
         (note,) = [t for t in rec.watch_outs if t.startswith("No ")
                    and "is followed" in t]  # fmt: skip
         assert f"({same} of {compared} nearest their own id" in note
+
+
+@pytest.mark.realdata
+def test_every_lfp_channel_is_named_by_the_wire_its_set_file_gives():
+    """The deposit's channels by day; R2142's MEC slot on T10.1 recorded CA1."""
+    wires = {
+        "R2142-2014-08-06": {"T16.2": "MEC", "T5.2_via_T1.2": "CA1",
+                             "T5.2_via_T10.1": "CA1", "T5.2_via_T8.3": "CA1"},
+        "R2217-2014-12-18": {"T15.1_via_T16.3": "CA1", "T15.1_via_T16.4": "CA1",
+                             "T16.1_via_T14.1": "CA1", "T16.1_via_T16.1": "CA1",
+                             "T16.2": "CA1", "T8.1": "MEC", "T9.2": "CA1"},
+        "R2336-2015-11-01": {"T1.1": "MEC", "T10.1": "CA1", "T16.1": "CA1"},
+    }  # fmt: skip
+    for day, expected in wires.items():
+        rec = _load_day(day)
+        found = {
+            name: next(r for r in ("CA1", "MEC") if f"({r})" in text)
+            for name, text in rec.lfp.channels.items()
+        }
+        assert found == expected, day
+        shared = {n.partition("_via_")[0] for n in expected if "_via_" in n}
+        notes = [t for t in rec.watch_outs if "recordings of one wire" in t]
+        assert len(notes) == len(shared), day
 
 
 @pytest.mark.realdata

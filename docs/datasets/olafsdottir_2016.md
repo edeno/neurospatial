@@ -45,7 +45,7 @@ outbound = compute_spatial_rates(
 # Every detected spike on tetrode 10 during the rest, with its peak on each wire.
 times, amplitudes = rec.marks.select("T10", epochs=rec.epochs["rest"])
 
-samples, lfp_times = rec.lfp.fetch(("T9.1",))  # a CA1 wire, 4.8 kHz, microvolts
+samples, lfp_times = rec.lfp.fetch(("T10.1",))  # a CA1 wire, 4.8 kHz, microvolts
 ```
 
 ## What was recorded
@@ -78,9 +78,10 @@ Sources read: the paper, its Online Methods, Supplementary Information and
 Supplementary Software (Nature Neuroscience 19, 792-794); Ólafsdóttir, Carpenter
 & Barry 2017 (Neuron 96, 925-935), on the same rats and track; the deposit's
 `README.txt` and record description; Axona's "dacqUSB Data File Formats"
-document; and, for what that leaves out, three open readers, read and not run:
+document; and, for what that leaves out, open readers, read and not run:
 ephysiopy's `axonaIO.py` (MIT), the Barry lab's `barrylab.io.axona` (MIT) and
-Neo's `axonarawio.py` (BSD-3).
+Neo's `axonarawio.py` (BSD-3); and, for the inputs of the LFP channels, CMBHOME's
+`dacq_set.m` and scaNpix's `loadSet.m`.
 
 ## Units across trials
 
@@ -121,6 +122,37 @@ What this means for an analysis:
   same cell; the loader does not match them by waveform, since more than one
   cluster of a trial can be nearest the same one on the track.
 
+## Which wire an LFP channel is
+
+An Axona system can store on one channel the signal of another wire, its reference
+input, and can store it negated. The `.set` files say that 103 of the deposit's 121
+LFP files hold the reference wire of the channel they are stored on, and that 118
+are negated. The loader names each channel for the wire it recorded, takes its
+region from that wire, and undoes the sign, so positive is a positive voltage at
+the wire. On the default day `T1.1` (MEC), `T10.1` and `T16.1` (CA1) are stored on
+channels T7.2, T9.1 and T14.1. `rec.lfp.channels` gives both for each.
+
+Several channels of a day can hold one wire. They are then named for the wire and
+the channel they are stored on, and the watch-outs list them:
+
+| Day | One wire | Stored on |
+| --- | --- | --- |
+| `R2142-2014-08-06` | T5.2 (CA1) | T1.2, T8.3 and T10.1, an MEC tetrode |
+| `R2217-2014-12-13` | T8.1 (MEC); T11.1 (CA1); T16.1 (CA1) | T1.1 and T7.1; T9.1 and T10.4; T14.1 and T16.1 |
+| `R2217-2014-12-18` | T15.1 (CA1); T16.1 (CA1) | T16.3 and T16.4; T14.1 and T16.1 |
+| `R2335-2015-10-26` | T10.1 (CA1) | T13.1 and T14.1 |
+
+So `rec.lfp.fetch(("T5.2_via_T10.1",))` on `R2142-2014-08-06` is CA1, and the day's
+only MEC channel is `T16.2`. Coherence between two channels of one wire compares a
+signal with itself. The copies can differ in gain and filter.
+
+The rule comes from open readers of the format, not from an Axona manual, and the
+recordings bear it out. On the track of `R2217-2014-12-13`, leaving out stretches
+where either saturates, T16.1 stored on its own channel as minus signal and on
+T14.1's as minus reference correlate at 1.00 with a slope of 1.00; the pairs of
+T11.1 and T8.1 at 1.00 and 0.98. Whether the sign itself is right rests on the
+readers alone.
+
 ## Units and conversions
 
 | What the loader did | Basis | Evidence |
@@ -128,11 +160,12 @@ What this means for an analysis:
 | spike times: each tetrode file's big-endian 4-byte timestamps / 96,000, plus the trial's start | stated | Axona's format document; each file's `timebase 96000 hz` |
 | trial starts: the rest's and open field's `.set` `trial_time` minus the track's | inferred | each file's clock starts at 0; `trial_time` is to the second, and the trials do not overlap |
 | units: clusters 1 and up of each trial's Tint `.cut`. For each trial and region, clusters join the track's units of the same id where their waveforms agree; elsewhere they are units of their own | inferred | cluster 0 is Tint's unassigned spikes. Each trial was cut on its own, and neither the `README.txt` nor any other file says which ids carry over. A trial's ids are taken as the track's when the clusters with a mean waveform nearest their own id's on the track number at least halfway from what unrelated ids would give to all of them. The halfway mark is our choice; the deposit's days lie at 84% or more, or at 18% or less. See [Units across trials](#units-across-trials) |
-| marks: each wire's largest stored sample x `1000 ADC_fullscale_mv / (gain 128)`, microvolts | stated | the format's 8-bit samples; the gain of each wire in the trial's `.set`, as ephysiopy scales tetrode waveforms |
+| marks: each wire's largest stored sample x `1000 ADC_fullscale_mv / (gain 128)`, microvolts | stated | the format's 8-bit samples; the gain of each wire in the trial's `.set`, as ephysiopy scales tetrode waveforms. The `.set` files store tetrode wires as reference minus wire (`mode_ch` 5), so a spike's negative trough is a positive peak here |
 | positions: the big LED's pixels x 100 / `pixels_per_metre`, cm; 1023 is NaN | stated | the `.pos` header (300); 1023 is the format's mark for a spot not found |
 | times: frame k (from 1) at k / 50 s | stated | the Barry lab's reader (PythonSpkAnalysis at d51c15a, `postprocess_pos_data`: `times = np.arange(1, n_pos + 1) / sample_rate`). Axona's document says the frame counter "should be ignored" and "the Xth sample in the file was taken at time X/50 seconds", which does not say whether X counts from 0 or 1. ephysiopy divides the frame counter, which starts at 0, by 50 Hz: its frames are 20 ms earlier |
 | environment: a Z of three straight pieces fitted to the track's running samples, 2 cm bins | inferred | no file places the track in the camera's frame. The runways are total-least-squares lines through samples moving along them, the corners their tips nearer the diagonal |
 | LFP: stored little-endian int16 x `1000 ADC_fullscale_mv / (gain 32768)`, microvolts, 4.8 kHz | stated | the gain of the EEG slot's recording channel in the trial's `.set`, as the Barry lab's reader converts |
+| LFP: each channel's wire, region and sign, from its recording channel's `mode_ch` and `b_in_ch` in the trial's `.set` | inferred | no Axona document found gives these fields. CMBHOME's `dacq_set.m` and ephysiopy's `axonaIO.py` list the modes alike (0 to 6: signal, reference, minus signal, minus reference, signal minus reference, reference minus signal, grounded), and scaNpix's `loadSet.m` takes the wire of modes 1 and 3 from `b_in_ch`. The files agree: see [Which wire an LFP channel is](#which-wire-an-lfp-channel-is) |
 | LFP times: sample k (from 1) of a trial at its start + k / 4800 s | inferred | the format document's rule for positions; it gives none for `.egf` |
 
 ## Watch out
@@ -157,6 +190,9 @@ What this means for an analysis:
   `R2217-2014-12-13`, so its rest replay cannot be decoded with track rate maps,
   and the open field's on four other days. The load warns. See
   [Units across trials](#units-across-trials).
+- **LFP channels are named by the wire they recorded**, not by the channel they are
+  stored on, and on four days some are the same wire. See
+  [Which wire an LFP channel is](#which-wire-an-lfp-channel-is).
 - **Unsorted tetrodes.** Some tetrodes have no `.cut` in a trial; their spikes are
   in `rec.marks` with cluster -1 and in no unit. On the default session tetrodes
   1, 3, 4, 5, 7 and 8 (MEC) are unsorted, so only 3 MEC units are sorted.

@@ -59,6 +59,14 @@ What the loader converts:
   on each channel in microvolts: the stored sample's maximum over the 50
   samples x ``1000 ADC_fullscale_mv / (gain_ch 128)`` from that trial's
   ``.set``. ``rec.marks.waveforms("T10")`` reads the waveforms.
+- LFP, on request: each ``.egf`` file in microvolts, named by the wire it
+  recorded (``T10.1``, tetrode 10's first), which is seldom the one its EEG slot
+  names. The ``.set`` file's ``mode_ch`` and ``b_in_ch`` say that 103 of the
+  deposit's 121 LFP channels recorded another tetrode's wire, a reference
+  input, and that 118 stored it negated; the loader takes the name and region
+  from the wire and undoes the sign (inferred,
+  :func:`neurospatial.datasets._axona.channel_input`). Where several channels
+  of a day recorded one wire, each is named for both, ``T5.2_via_T8.3``.
 - positions: the big LED (the ``.pos`` file's first spot), pixels x 100 /
   ``pixels_per_metre``, in cm on the camera's axes: y runs down the image. 1023,
   the format's mark for a spot not found, is NaN. Frame ``k`` (from 1) is at
@@ -115,7 +123,9 @@ from neurospatial._angles import wrap_angle
 from neurospatial._intervals import run_sample_bounds
 from neurospatial.datasets._axona import (
     UNTRACKED,
+    ChannelInput,
     PositionTrack,
+    channel_input,
     microvolts_per_unit,
     read_continuous,
     read_cut,
@@ -124,7 +134,7 @@ from neurospatial.datasets._axona import (
     read_tetrode,
     tetrode_channels,
 )
-from neurospatial.datasets._lfp import LFPSource
+from neurospatial.datasets._lfp import LFPFile, LFPSource
 from neurospatial.datasets._marks import UNSORTED, SpikeMarks
 from neurospatial.datasets._params import alternate_within
 from neurospatial.datasets._recording import (
@@ -1284,11 +1294,11 @@ def read_session_lfp(
     sources : tuple of path
         The fetched ``.egf`` files holding ``channels``.
     channels : tuple of str
-        ``"T<tetrode>.<channel>"`` names, in the order of the returned columns.
+        The LFP source's names, in the order of the returned columns.
     layout : Mapping[str, tuple of (str, float, float)]
         For each ``.egf`` file name: the channel it holds, its trial's start
         on the day's clock (s), and its microvolts per stored unit, from its
-        trial's ``.set`` file.
+        trial's ``.set`` file, negative where the voltage was stored negated.
 
     Returns
     -------
@@ -1337,20 +1347,36 @@ def _egf_channel(settings: Mapping[str, str], slot: int) -> int | None:
 
 
 def _channel_name(channel: int) -> str:
-    """``"T9.1"`` for recording channel 32: tetrode 9, its first wire."""
+    """``"T9.1"`` for channel 32, counted from 0: tetrode 9, its first wire."""
     return f"T{channel // 4 + 1}.{channel % 4 + 1}"
 
 
-def _lfp_source(
-    entry: SessionEntry, trials: list[_Trial], rat: str, folder: Path
-) -> LFPSource | None:
-    """The day's ``.egf`` LFP, one channel per file; nothing fetched."""
+def _described_wire(channel: int, rat: str) -> str:
+    """``"tetrode 9 wire 1 (CA1)"`` for channel 32."""
+    tetrode = channel // 4 + 1
+    return f"tetrode {tetrode} wire {channel % 4 + 1} ({_region(rat, tetrode)})"
 
-    if not entry.lfp_files:
-        return None
-    layout: dict[str, tuple[str, float, float]] = {}
-    files = []
-    described: dict[str, str] = {}
+
+class _LFPSlot(NamedTuple):
+    """One ``.egf`` file: its trial, the channel it is stored on and its input."""
+
+    file: LFPFile
+    trial: _Trial
+    recorded_on: int
+    input: ChannelInput
+
+    @property
+    def wire(self) -> str:
+        """``"T10.1"``, or ``"T9.1-T10.1"`` for a difference of two wires."""
+        name = _channel_name(self.input.wire)
+        if self.input.minus is not None:
+            name += f"-{_channel_name(self.input.minus)}"
+        return name
+
+
+def _lfp_slots(entry: SessionEntry, trials: list[_Trial]) -> list[_LFPSlot]:
+    """What each of the day's ``.egf`` files recorded, from its trial's ``.set``."""
+    slots = []
     for file in entry.lfp_files:
         name = Path(file.path).name
         stem, _, suffix = name.partition(".egf")
@@ -1365,15 +1391,88 @@ def _lfp_source(
                 "channel this .egf holds is unknown"
             )
             raise ValueError(msg)
-        label = _channel_name(channel)
-        scale = microvolts_per_unit(trial.settings, channel, 2)
-        layout[name] = (label, trial.start, scale)
-        files.append(replace(file, channels=(label,)))
-        tetrode = channel // 4 + 1
+        try:
+            source = channel_input(trial.settings, channel)
+        except ValueError as exc:
+            msg = f"{name}: {exc}"
+            raise ValueError(msg) from exc
+        slots.append(_LFPSlot(file, trial, channel, source))
+    return slots
+
+
+def _repeated_wires(slots: list[_LFPSlot]) -> dict[str, tuple[str, ...]]:
+    """The wires recorded more than once in a trial: the channels each is stored on."""
+    channels: dict[tuple[str, str], set[int]] = {}
+    for slot in slots:
+        held = channels.setdefault((slot.wire, slot.trial.stem), set())
+        held.add(slot.recorded_on)
+    repeated: dict[str, set[int]] = {}
+    for (wire, _), held in channels.items():
+        if len(held) > 1:
+            repeated.setdefault(wire, set()).update(held)
+    return {
+        wire: tuple(_channel_name(channel) for channel in sorted(held))
+        for wire, held in sorted(repeated.items())
+    }
+
+
+def _lfp_watch_out(slots: list[_LFPSlot], rat: str) -> tuple[str, ...]:
+    """What the LFP channels are named for, and which of them are one wire."""
+    moved = sorted(
+        {
+            (slot.wire, _channel_name(slot.recorded_on))
+            for slot in slots
+            if slot.input.wire != slot.recorded_on
+        }
+    )
+    notes = []
+    if moved:
+        notes.append(
+            "rec.lfp's channels are named by the wire they recorded, which the "
+            ".set files' mode_ch and b_in_ch give (inferred), not by the channel "
+            "they are stored on: "
+            + ", ".join(f"{wire} is stored on {on}" for wire, on in moved)
+            + ". Stored signs are undone, so every channel is the voltage at its "
+            "wire."
+        )
+    for wire, stored_on in _repeated_wires(slots).items():
+        tetrode = int(wire[1:].partition(".")[0])
+        names = ", ".join(f"{wire}_via_{on}" for on in stored_on)
+        notes.append(
+            f"{names} are {len(stored_on)} recordings of one wire, {wire} in "
+            f"{_region(rat, tetrode)}, each with its own gain and filter: use one of "
+            "them. Coherence or phase between them compares a wire with itself."
+        )
+    return tuple(notes)
+
+
+def _lfp_source(
+    entry: SessionEntry, slots: list[_LFPSlot], rat: str, folder: Path
+) -> LFPSource | None:
+    """The day's ``.egf`` LFP, one channel per file; nothing fetched."""
+    if not slots:
+        return None
+    layout: dict[str, tuple[str, float, float]] = {}
+    files = []
+    described: dict[str, str] = {}
+    repeated = _repeated_wires(slots)
+    for slot in slots:
+        stored_on = _channel_name(slot.recorded_on)
+        label = slot.wire
+        if label in repeated:
+            label += f"_via_{stored_on}"
+        scale = microvolts_per_unit(slot.trial.settings, slot.recorded_on, 2)
+        layout[Path(slot.file.path).name] = (
+            label, slot.trial.start, slot.input.sign * scale,
+        )  # fmt: skip
+        files.append(replace(slot.file, channels=(label,)))
+        text = _described_wire(slot.input.wire, rat)
+        if slot.input.minus is not None:
+            text += f" minus {_described_wire(slot.input.minus, rat)}"
         described.setdefault(
             label,
-            f"tetrode {tetrode} wire {channel % 4 + 1} ({_region(rat, tetrode)}), "
-            f"recording channel {channel + 1}",
+            f"{text}, stored {'negated ' if slot.input.sign < 0 else ''}on recording "
+            f"channel {slot.recorded_on + 1} ({stored_on})",
         )
     return LFPSource(
         dataset=entry.info.dataset,
@@ -1383,11 +1482,21 @@ def _lfp_source(
         unit="uV",
         unit_basis=Conversion(
             "LFP: stored little-endian int16 x 1000 ADC_fullscale_mv / (gain 32768), "
-            "the gain of the slot's recording channel in its trial's .set",
-            "stated",
-            "the .set's ADC_fullscale_mv and gain_ch_<EEG_ch_n - 1> (the Barry "
-            "lab's eeg_convert_to_volts, as ported; Neo's axonarawio gives the "
-            "same scale)",
+            "the gain of the slot's recording channel in its trial's .set, negated "
+            "where that channel's mode_ch is a negated input; each channel is named "
+            "by the wire its mode_ch and b_in_ch give",
+            "inferred",
+            "the scale is stated: the .set's ADC_fullscale_mv and "
+            "gain_ch_<EEG_ch_n - 1> (the Barry lab's eeg_convert_to_volts, as "
+            "ported; Neo's axonarawio gives the same scale). No Axona document "
+            "found gives the modes: CMBHOME's dacq_set.m and ephysiopy's "
+            "axonaIO.py list them alike (0 to 6: signal, reference, -signal, "
+            "-reference, signal - reference, reference - signal, grounded), and "
+            "scaNpix's loadSet.m takes the wire of modes 1 and 3 from b_in_ch. The "
+            "files agree: on the track of R2217-2014-12-13, where neither "
+            "saturates, T16.1 stored as -signal and T14.1 as -reference with "
+            "reference T16.1 correlate at 1.00 with slope 1.00, and two more pairs "
+            "with one reference at 0.98 and 1.00",
         ),
         times_basis=Conversion(
             "LFP times: sample k (from 1) of a trial at its start + k / 4800 s",
@@ -1787,8 +1896,8 @@ def load_session(
         If a trial lacks its ``.set`` or ``.pos``, two trials overlap, a cut
         file is for another trial or another number of spikes, the track
         trial's ``.set`` has no ``lightBearing_1`` angle, an ``.egf`` file's
-        slot is not saved on a channel in its ``.set``, or a file breaks its
-        format.
+        slot is not saved on a channel in its ``.set`` or the ``.set`` does not
+        say which wire that channel recorded, or a file breaks its format.
 
     Warns
     -----
@@ -1899,6 +2008,7 @@ def load_session(
         folder=folder,
         regions={f"T{t}": _region(rat, t) for t in tetrodes},
     )
+    slots = _lfp_slots(entry, trials)
     notes = _session_notes(
         entry,
         trials,
@@ -1993,7 +2103,11 @@ def load_session(
             ),
             placement,
         ),
-        watch_outs=(*WATCH_OUTS.get(entry.session, ()), *notes),
-        lfp=_lfp_source(entry, trials, rat, folder),
+        watch_outs=(
+            *WATCH_OUTS.get(entry.session, ()),
+            *notes,
+            *_lfp_watch_out(slots, rat),
+        ),
+        lfp=_lfp_source(entry, slots, rat, folder),
         marks=marks,
     )
