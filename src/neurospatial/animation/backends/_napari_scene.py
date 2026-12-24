@@ -126,6 +126,14 @@ def _rgba(color: Any) -> Any:
     return np.asarray(to_rgba(color))
 
 
+def _set_line_width(layer: Any, widths: Any) -> None:
+    """Set a layer's line width, or a list of one per shape, and draw it."""
+    layer.edge_width = widths
+    if isinstance(layer.edge_width, list):
+        # Napari redraws vectors, but not shapes, when their width is set.
+        layer.refresh(thumbnail=False, extent=False)
+
+
 class _PanelLayers:
     """One overlay's copies in every field panel, assigned together.
 
@@ -289,7 +297,9 @@ class NapariScene:
         # again. The signal is looked up on its owner at release: a closed
         # window may already have deleted the owner, which then raises.
         self._connections: list[tuple[Any, str, Any]] = []
-        self._line_widths: list[Callable[[], None]] = []
+        self._line_layers: list[Any] = []
+        # Logical canvas pixels per environment unit, as the line widths have it.
+        self._pixels_per_unit = scene_camera(self.viewer).zoom
         self._connect(scene_camera(self.viewer).events, "zoom", self._scale_lines)
         self.field_layers: dict[str, Any] = {}
         try:
@@ -449,21 +459,37 @@ class NapariScene:
         """
 
         def apply() -> None:
-            # Logical canvas pixels per environment unit.
-            zoom = scene_camera(self.viewer).zoom
-            layers.edge_width = (
-                [width / zoom for width in pixels]
+            widths = (
+                [width / self._pixels_per_unit for width in pixels]
                 if isinstance(pixels, list)
-                else pixels / zoom
+                else pixels / self._pixels_per_unit
             )
+            for layer in layers.layers:
+                _set_line_width(layer, widths)
 
         apply()
-        self._line_widths.append(apply)
+        self._line_layers.extend(layers.layers)
         return apply
 
     def _scale_lines(self, _event: Any = None) -> None:
-        for apply in self._line_widths:
-            apply()
+        """Give every line the width on the canvas it had before a zoom.
+
+        The widths are scaled rather than set again, so that shapes the user
+        added, deleted or restyled in these layers keep theirs too.
+        """
+        before = self._pixels_per_unit
+        self._pixels_per_unit = scene_camera(self.viewer).zoom
+        factor = before / self._pixels_per_unit
+        if factor == 1:
+            return
+        for layer in self._line_layers:
+            widths = layer.edge_width
+            _set_line_width(
+                layer,
+                [width * factor for width in widths]
+                if isinstance(widths, list)
+                else widths * factor,
+            )
 
     def _arrange_panels(self, layout: str) -> None:
         """Group each field with its overlay copies in one native grid panel.
@@ -1206,7 +1232,7 @@ class NapariScene:
         self.last_error = None
         self._panels = None
         self._updates.clear()
-        self._line_widths.clear()
+        self._line_layers.clear()
         self._layers.clear()
         self.field_layers.clear()
         yield self._close_notification.notify

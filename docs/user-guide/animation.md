@@ -452,7 +452,10 @@ diameters in logical screen pixels. They stay independent of environment units
 and camera zoom. Export renderers convert this diameter to their native sizing
 units; HiDPI screens may use several physical pixels per logical pixel.
 In napari, trails, skeletons, headings, object vectors and region outlines also
-keep their width in logical screen pixels at every zoom.
+keep their width in logical screen pixels: the view sets the layers' edge widths
+at every zoom. A width you set in one of these layers is held on the screen too,
+but trails and skeletons go back to the overlay's own width at the next time
+step.
 
 ## Napari view
 

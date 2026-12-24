@@ -278,6 +278,72 @@ def test_lines_keep_their_width_in_pixels_in_every_unit_and_zoom(
         handle.close()
 
 
+class DrawnMesh:
+    """The mesh of a shapes layer as napari last sent it to the canvas."""
+
+    def __init__(self, layer):
+        self.layer = layer
+        layer.events.set_data.connect(self.record)
+        self.record()
+
+    def record(self, _event=None):
+        mesh = self.layer._data_view._mesh
+        self.vertices = mesh.vertices[np.unique(mesh.displayed_triangles)].copy()
+
+    def extent(self, direction):
+        """Extent of the drawn shapes along ``direction``, in napari's (y, x)."""
+        return np.ptp(self.vertices @ np.asarray(direction))
+
+
+@pytest.mark.parametrize(("units", "scale"), [("cm", 1.0), ("m", 0.01)])
+def test_drawn_lines_keep_their_width_when_the_camera_zooms(
+    canvas_viewer, units, scale
+):
+    viewer = canvas_viewer()
+    with line_scene(units, scale) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        handle.seek(0.1)
+        skeleton, box = (
+            DrawnMesh(viewer.layers[name]) for name in ("Skeleton 1", "Region: box")
+        )
+
+        def canvas_widths():
+            zoom = scene_camera(viewer).zoom
+            # The skeleton runs along (1, 1); the box is 10 cm wide in x.
+            across = skeleton.extent([np.sqrt(0.5), -np.sqrt(0.5)])
+            return [across * zoom, (box.extent([0, 1]) - 10 * scale) * zoom]
+
+        np.testing.assert_allclose(canvas_widths(), [4, 1], atol=0.01)
+        for factor in (4.0, 0.1):
+            scene_camera(viewer).zoom *= factor
+            np.testing.assert_allclose(canvas_widths(), [4, 1], atol=0.01)
+        handle.seek(0.2)
+        np.testing.assert_allclose(canvas_widths(), [4, 1], atol=0.01)
+        handle.close()
+
+
+def test_region_outline_follows_the_zoom_after_shapes_are_added_or_deleted(
+    canvas_viewer,
+):
+    viewer = canvas_viewer()
+    camera = scene_camera(viewer)
+    with line_scene("cm", 1.0) as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        layer = viewer.layers["Region: ring"]
+        paths = np.array(layer.shape_type) == "path"
+        layer.add_paths(
+            [np.array([[0.0, 0.0], [9.0, 9.0]])], edge_width=7 / camera.zoom
+        )
+        camera.zoom *= 3
+        widths = np.array(layer.edge_width) * camera.zoom
+        np.testing.assert_allclose(widths, [*paths.astype(float), 7])
+        layer.remove([0])
+        camera.zoom *= 2
+        widths = np.array(layer.edge_width) * camera.zoom
+        np.testing.assert_allclose(widths, [*paths[1:].astype(float), 7])
+        handle.close()
+
+
 @pytest.mark.parametrize("bin_size", [2.0, 10.0, 0.02])
 def test_bin_center_markers_nearly_fill_their_bins(canvas_viewer, bin_size):
     """A field without grid cells is drawn as one marker per bin."""

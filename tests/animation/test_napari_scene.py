@@ -38,7 +38,7 @@ def model_handle(scene):
     handle._helper = PreparedScene(scene)
     handle._panels = None
     handle._layers, handle._updates, handle.field_layers = [], [], {}
-    handle._line_widths = []
+    handle._line_layers, handle._pixels_per_unit = [], handle.viewer.scene.camera.zoom
     handle.time_control = SimpleNamespace(
         blockSignals=lambda _: None, setValue=lambda _: None
     )

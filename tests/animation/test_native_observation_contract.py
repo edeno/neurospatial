@@ -148,9 +148,9 @@ def test_object_vector_consumers_share_full_recording_finite_peak(env, monkeypat
         native_napari._helper = PreparedScene(scene)
         native_napari._updates, native_napari._layers = [], []
         native_napari._panel_stacks = {None: []}
-        native_napari._bin_size, native_napari._line_widths = 1.0, []
+        native_napari._bin_size = native_napari._pixels_per_unit = 1.0
+        native_napari._line_layers = []
         native_napari.viewer = SimpleNamespace(
-            camera=SimpleNamespace(zoom=1.0),
             add_vectors=lambda points, **kwargs: SimpleNamespace(data=points, **kwargs),
             add_points=lambda points, **kwargs: SimpleNamespace(data=points, **kwargs),
         )
