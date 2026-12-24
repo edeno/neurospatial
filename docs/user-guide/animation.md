@@ -444,7 +444,15 @@ keep their width in logical screen pixels at every zoom.
 for 2-D and 3-D environments. Each field is an image layer with its own
 colormap and limits, drawn in environment coordinates and units with y pointing
 up, as in the other views, and each overlay is a points, shapes, vectors or
-image layer that can be styled or hidden from the layer list. Two docks sit below the canvas:
+image layer that can be styled or hidden from the layer list.
+
+In 2-D, missing bins are light gray, as in the other views; cells outside the
+environment show the black background. A grid field keeps its missing bins in a
+second layer, named `<field> (missing)`, which follows the field's visibility
+and opacity. While a video is drawn below the field, missing bins are clear and
+show the video. In 3-D, missing bins are not drawn.
+
+Two docks sit below the canvas:
 
 - **Recording time**: a Play/Pause button and the current time in seconds.
   Type a time or use the arrows to step by `speed / fps` seconds, where `fps`

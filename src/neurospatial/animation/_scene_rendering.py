@@ -23,6 +23,7 @@ from neurospatial.animation._style import (
     _marker_area,
     _points,
     _rate_opacity,
+    _video_below,
 )
 from neurospatial.animation._tracks import track_position
 from neurospatial.environment import _track_extents
@@ -270,12 +271,6 @@ class SceneRenderer:
         self.figure.tight_layout(rect=(0, 0, 1, 0.95))
         self._updates = updates
 
-    def _below_video(self, time: float) -> bool:
-        return any(
-            video.z_order == "below" and video.times[0] <= time <= video.times[-1]
-            for video in self.scene._overlay_data.videos
-        )
-
     def _field(self, ax: Any, name: str, field: Any, time: float) -> Update:
         """Draw a field once; later frames update its values in place."""
         env = self.scene.env
@@ -404,11 +399,11 @@ class SceneRenderer:
                 return False
             return True
 
-        draw(self.prepared.field_sample(field, time), self._below_video(time))
+        draw(self.prepared.field_sample(field, time), _video_below(self.scene, time))
 
         def update(time: float) -> None:
             values = self.prepared.field_sample(field, time)
-            below = self._below_video(time)
+            below = _video_below(self.scene, time)
             if not set_values(values, below):
                 draw(values, below)
 

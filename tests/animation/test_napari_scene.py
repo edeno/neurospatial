@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from matplotlib.colors import to_rgba
 
 from neurospatial import Environment
 from neurospatial.animation._prepared import PreparedScene
@@ -225,7 +226,8 @@ def test_irregular_cells_use_physical_bin_centers_and_keep_missing_values():
     handle.seek(0.0)
     assert "bin centers" in layer.name
     np.testing.assert_allclose(layer.data, env.bin_centers[:, ::-1])
-    np.testing.assert_array_equal(layer.shown, np.isfinite(values[0]))
+    np.testing.assert_array_equal(layer.shown, True)
+    np.testing.assert_allclose(layer.face_color[1], to_rgba("lightgray"))
     assert np.isnan(layer.features["value"][1])
     layer.face_contrast_limits = [1.0, 9.0]
     handle.seek(0.2)
@@ -774,13 +776,13 @@ def test_layout_draws_overlays_and_regions_in_every_field_panel():
     overlay_names = [
         layer.name
         for layer in reference.viewer.layers
-        if layer not in reference.field_layers.values()
+        if not layer.name.startswith("cell")
     ]
     handle = NapariScene(scene, layout="horizontal", show=True)
     try:
         layers = list(handle.viewer.layers)
         grid = canvas_grid(handle.viewer)
-        stride = len(overlay_names) + 1
+        stride = len(overlay_names) + 2  # the field and its missing bins
         assert grid.enabled
         assert grid.shape == (1, 2)
         assert grid.stride == stride
@@ -789,8 +791,9 @@ def test_layout_draws_overlays_and_regions_in_every_field_panel():
         for index, name in enumerate(scene.fields):
             # Napari places each run of ``stride`` layers in one panel.
             panel = {layer.name: layer for layer in layers[index * stride :][:stride]}
-            assert layers[index * stride] is handle.field_layers[name]
-            assert set(panel) - {handle.field_layers[name].name} == {
+            assert layers[index * stride].name == f"{name} (missing)"
+            assert layers[index * stride + 1] is handle.field_layers[name]
+            assert set(panel) - {name, f"{name} (missing)"} == {
                 f"{name}: {overlay}" for overlay in overlay_names
             }
             panels[name] = {
@@ -912,12 +915,14 @@ def test_vertical_layout_keeps_video_below_each_panel_field():
     try:
         grid = canvas_grid(handle.viewer)
         assert grid.shape == (2, 1)
-        assert grid.stride == 3
+        assert grid.stride == 4
         assert [layer.name for layer in handle.viewer.layers] == [
             "first: Video 1",
+            "first (missing)",
             "first",
             "first: Position 1",
             "second: Video 1",
+            "second (missing)",
             "second",
             "second: Position 1",
         ]

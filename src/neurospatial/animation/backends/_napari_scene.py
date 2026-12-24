@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from functools import partial
+from itertools import chain
 from time import monotonic
 from typing import Any, NamedTuple, cast
 
@@ -21,7 +22,11 @@ from typing_extensions import override
 
 from neurospatial.animation._backend_view import _CloseNotification
 from neurospatial.animation._prepared import PreparedScene
-from neurospatial.animation._style import _head_direction_color, _rate_opacity
+from neurospatial.animation._style import (
+    _head_direction_color,
+    _rate_opacity,
+    _video_below,
+)
 from neurospatial.animation.backends._napari_compat import (
     canvas_grid,
     canvas_overlay,
@@ -33,6 +38,9 @@ from neurospatial.animation.backends._napari_compat import (
     set_spatial_units,
 )
 from neurospatial.geometry import polygon_triangles
+
+#: Bins without a value, as in the other views; an observed zero is not gray.
+_MISSING_COLOR = "lightgray"
 
 
 def _disconnect(owner: Any, name: str, slot: Any) -> None:
@@ -474,14 +482,36 @@ class NapariScene:
         with self._helper.source_lock:
             self.scene._ensure_open()
             samples = self._helper.field_samples(self._time)
+        env = self.scene.env
+        stacks: dict[str | None, list[Any]] = {}
         for name, field in self.scene.fields.items():
             display_name = f"{name} ({field.label})" if field.label else name
             scale = self._helper.field_scales[name]
             limits = (scale.vmin, scale.vmax)
-            cmap = Colormap(scale.colors(), name=scale.cmap)
+            cmap = Colormap(
+                scale.colors(),
+                name=scale.cmap,
+                nan_color="transparent" if native is not None else _MISSING_COLOR,
+            )
             values = samples[name]
+            missing = None
             if native is not None:
                 grid, affine = native
+                if env.n_dims == 2:
+                    # Inactive cells and missing bins are both NaN in the
+                    # field's image, so a layer of its own, just under the
+                    # field, colors only the missing bins.
+                    missing = self._add(
+                        "image",
+                        _image(np.zeros(env.n_bins), grid),
+                        name=f"{display_name} (missing)",
+                        colormap=Colormap(
+                            ["transparent", _MISSING_COLOR], name="missing"
+                        ),
+                        contrast_limits=(0, 1),
+                        affine=affine,
+                        blending="translucent",
+                    )
                 layer = self._add(
                     "image",
                     _image(values, grid),
@@ -493,15 +523,30 @@ class NapariScene:
                     rendering="attenuated_mip",
                 )
 
-                def assign(
-                    values: np.ndarray, layer: Any = layer, grid: Any = grid
+                if missing is not None:
+                    # One switch and one slider for the field and its missing bins.
+                    self.viewer.layers.link_layers(
+                        [missing, layer], ("visible", "opacity")
+                    )
+
+                def assign_image(
+                    values: np.ndarray,
+                    clear: bool,
+                    layer: Any = layer,
+                    missing: Any = missing,
+                    grid: Any = grid,
                 ) -> None:
                     layer.data = _image(values, grid)
+                    if missing is not None:
+                        shown = _image(np.isnan(values) & (not clear), grid)
+                        if not np.array_equal(shown, missing.data, equal_nan=True):
+                            missing.data = shown
 
+                update = self._field_update(field, assign_image)
             else:
                 layer = self._add(
                     "points",
-                    self.scene.env.bin_centers[:, ::-1],
+                    env.bin_centers[:, ::-1],
                     name=f"{display_name} (bin centers)",
                     features={"value": values},
                     face_color="value",
@@ -511,35 +556,45 @@ class NapariScene:
                     size=self._bin_size,
                 )
 
-                def assign(
-                    values: np.ndarray,
-                    layer: Any = layer,
-                    grid: Any = None,  # noqa: ARG001  # field-update callback signature
+                def assign_points(
+                    values: np.ndarray, clear: bool, layer: Any = layer
                 ) -> None:
                     layer.features = {"value": values}
-                    layer.shown = np.isfinite(values)
+                    layer.shown = np.isfinite(values) | (not clear)
 
-            self._updates.append(self._field_update(field, assign))
+                update = self._field_update(field, assign_points)
+            self._updates.append(update)
             self.field_layers[name] = layer
+            stacks[name] = [layer] if missing is None else [missing, layer]
+        self._field_stack = list(chain.from_iterable(stacks.values()))
         # Without a layout, all fields share one panel and one overlay stack.
         self._panel_stacks: dict[str | None, list[Any]] = (
-            {name: [layer] for name, layer in self.field_layers.items()}
-            if split
-            else {None: list(self.field_layers.values())}
+            stacks if split else {None: list(self._field_stack)}
         )
 
     def _field_update(
-        self, field: Any, assign: Callable[[np.ndarray], None]
+        self, field: Any, assign: Callable[[np.ndarray, bool], None]
     ) -> _LayerUpdate:
-        """A field layer's update; a held row is not assigned again."""
-        drawn: list[np.ndarray | None] = [None]
+        """A field layer's update; a held row is not assigned again.
 
-        def apply(values: np.ndarray) -> None:
-            if values is not drawn[0]:
-                assign(values)
-                drawn[0] = values
+        ``assign`` takes the values and whether missing bins are clear, because
+        a video is below them, instead of gray.
+        """
+        env = self.scene.env
+        drawn: tuple[np.ndarray | None, bool] = (None, False)
 
-        return _LayerUpdate(lambda time: self._helper.field_sample(field, time), apply)
+        def prepare(time: float) -> tuple[np.ndarray, bool]:
+            clear = env.n_dims == 3 or _video_below(self.scene, time)
+            return self._helper.field_sample(field, time), clear
+
+        def apply(prepared: tuple[np.ndarray, bool]) -> None:
+            nonlocal drawn
+            values, clear = prepared
+            if values is not drawn[0] or clear != drawn[1]:
+                assign(values, clear)
+                drawn = prepared
+
+        return _LayerUpdate(prepare, apply)
 
     def _build_overlays(self) -> None:
         from matplotlib import colormaps
@@ -816,8 +871,7 @@ class NapariScene:
             )
             for copy in layer.layers:
                 field_indices = [
-                    self.viewer.layers.index(field)
-                    for field in self.field_layers.values()
+                    self.viewer.layers.index(field) for field in self._field_stack
                 ]
                 destination = (
                     min(field_indices)

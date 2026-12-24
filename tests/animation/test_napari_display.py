@@ -13,19 +13,23 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import shapely.affinity
+from matplotlib.colors import to_rgba
 from scipy.spatial.distance import cdist
 
 from neurospatial import Environment, Regions
 from neurospatial.animation import (
     Animation,
+    AnimationField,
     BodypartOverlay,
     HeadDirectionOverlay,
     ObjectVectorOverlay,
     PositionOverlay,
     Skeleton,
+    VideoOverlay,
 )
 from neurospatial.animation.backends._napari_compat import scene_camera
 from neurospatial.animation.backends._napari_scene import NapariScene
+from neurospatial.ops import VideoCalibration, calibrate_from_scale_bar
 
 pytestmark = [pytest.mark.napari, pytest.mark.xdist_group(name="napari_gui")]
 
@@ -264,3 +268,98 @@ def test_bin_center_markers_nearly_fill_their_bins(canvas_viewer, bin_size):
         assert np.all(layer.size > 0.8 * nearest)
         assert np.all(layer.size <= nearest)
         handle.close()
+
+
+GRAY, CLEAR = to_rgba("lightgray"), (0, 0, 0, 0)
+
+
+def missing_bin_scene(*, z_order="above"):
+    """Bins at 1, 0 and NaN and one inactive cell, along x.
+
+    A black video covers the first two of the three rows.
+    """
+    env = Environment.from_grid_mask(
+        np.array([[True], [True], [True], [False]]),
+        (np.arange(5.0) * 10, np.array([0.0, 10.0])),
+        units="cm",
+    )
+    video = VideoOverlay(
+        np.zeros((2, 4, 8, 3), dtype=np.uint8),
+        times=TIMES[:2],
+        z_order=z_order,
+        calibration=VideoCalibration(
+            calibrate_from_scale_bar((0, 0), (8, 0), 40.0, (8, 4)), frame_size_px=(8, 4)
+        ),
+    )
+    field = AnimationField(
+        np.tile([1.0, 0.0, np.nan], (3, 1)), TIMES, vmin=0, vmax=1, cmap="magma"
+    )
+    return Animation(env, field, overlays=[video])
+
+
+def field_colors(viewer):
+    """RGBA of the field's cells along x, over the layers below it."""
+    colors = np.zeros((4, 4))
+    for layer in viewer.layers:
+        if layer.name.startswith("field") and layer.visible:
+            top = layer.colormap.map(layer.data[0])
+            alpha = top[:, 3:] * layer.opacity
+            colors = np.concatenate(
+                [
+                    top[:, :3] * alpha + colors[:, :3] * (1 - alpha),
+                    alpha + colors[:, 3:] * (1 - alpha),
+                ],
+                axis=1,
+            )
+    return colors
+
+
+def test_missing_bin_differs_from_zero_and_from_an_inactive_cell(canvas_viewer):
+    viewer = canvas_viewer()
+    with missing_bin_scene() as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        _, zero, missing, inactive = field_colors(viewer)
+        np.testing.assert_allclose(missing, GRAY, atol=1e-6)
+        np.testing.assert_allclose(inactive, CLEAR, atol=1e-6)
+        # magma's lowest color is nearly the canvas's black.
+        np.testing.assert_allclose(zero, [0, 0, 0, 1], atol=0.02)
+        # Hiding the field hides its missing bins with it.
+        handle.field_layers["field"].visible = False
+        np.testing.assert_allclose(field_colors(viewer), 0)
+        handle.close()
+
+
+def test_missing_bin_is_clear_only_while_a_video_is_below_it(canvas_viewer):
+    viewer = canvas_viewer()
+    with missing_bin_scene(z_order="below") as scene:
+        handle = NapariScene(scene, viewer=viewer)
+        assert viewer.layers[0].name == "Video 1"
+        np.testing.assert_allclose(field_colors(viewer)[2], CLEAR, atol=1e-6)
+        handle.seek(0.2)  # after the video's last frame
+        np.testing.assert_allclose(field_colors(viewer)[2], GRAY, atol=1e-6)
+        handle.seek(0.1)
+        np.testing.assert_allclose(field_colors(viewer)[2], CLEAR, atol=1e-6)
+        handle.close()
+
+
+@pytest.mark.parametrize("layout", ["RegularGrid", "Hexagonal"])
+def test_captured_frame_shows_a_recording_gap_in_gray(layout):
+    """All bins are missing in the gap and zero, nearly black, before it."""
+    positions = np.random.default_rng(0).uniform(0, 40, (4000, 2))
+    env = Environment.from_samples(positions, bin_size=10.0, layout=layout)
+    values = np.zeros((3, env.n_bins))
+    values[2] = np.nan
+    scene = Animation(env, AnimationField(values, TIMES, vmin=0, vmax=1, cmap="magma"))
+    handle = NapariScene(scene, show=True)
+    try:
+        observed, gap = handle.capture_frame(0.1), handle.capture_frame(0.2)
+    finally:
+        handle.close()
+        scene.close()
+
+    def gray_share(frame):
+        gray = np.round(255 * np.array(GRAY[:3]))
+        return np.mean(np.abs(frame - gray).max(axis=-1) < 3)
+
+    assert gray_share(observed) < 0.01
+    assert gray_share(gap) > 0.2

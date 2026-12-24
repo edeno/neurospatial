@@ -6,6 +6,8 @@ these helpers does not load a rendering backend or its artist machinery.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -204,3 +206,14 @@ def _rate_opacity(rate: float, peak: float) -> float:
     # The prepared peak is positive. Clamp callers' changed or negative values
     # so every backend receives a valid alpha with the same interpretation.
     return float(np.clip(0.1 + 0.9 * rate / peak, 0.0, 1.0))
+
+
+def _video_below(scene: Any, time: float) -> bool:
+    """Whether a video recorded at ``time`` is drawn below the fields.
+
+    Missing bins are then left clear, so that the video shows through them.
+    """
+    return any(
+        video.z_order == "below" and video.times[0] <= time <= video.times[-1]
+        for video in scene._overlay_data.videos
+    )
