@@ -334,6 +334,28 @@ def test_calibration_sources_in_order(camera):
     )
 
 
+def test_landmarks_state_a_y_axis_that_runs_down_the_frame():
+    """A file whose positions increase down the frame calibrates from landmarks."""
+    from neurospatial.datasets._catalog import _landmarks
+
+    px = [[10, 10], [110, 10], [110, 60], [10, 60]]
+    row = {
+        "px": px,
+        "env": (np.array(px) * 0.5).tolist(),
+        "frame_size_px": [120, 80],
+        "frame": 0,
+        "placed_by": "a test, 2026-12-24",
+    }
+    calibration, _, _ = video_calibration(
+        bin_size=2.0, landmarks=_landmarks({**row, "flip_y": False})
+    )
+    np.testing.assert_allclose(
+        calibration.transform_px_to_cm(np.array(px, float)), row["env"], atol=1e-9
+    )
+    with pytest.raises(ValueError, match="pass flip_y=False"):
+        video_calibration(bin_size=2.0, landmarks=_landmarks(row))
+
+
 def test_refuses_without_calibration(camera):
     """No calibration source: InputError naming each one tried. No video: says so."""
     absent = (
