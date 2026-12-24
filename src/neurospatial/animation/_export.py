@@ -7,6 +7,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import warnings
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from neurospatial._exceptions import _format_error
+from neurospatial._stacklevel import _external_stacklevel
 from neurospatial._validation import check_writable, validate_bool
 
 _VIDEO_CODECS = {
@@ -50,6 +53,9 @@ _PRESETS = (
     "veryslow",
     "placebo",
 )
+# GIF stores each frame's delay in whole hundredths of a second, and many
+# viewers show a frame of less than two hundredths for a tenth.
+_MAX_GIF_FPS = 50
 _HTML_DEFAULTS = {
     "image_format": "png",
     "max_html_frames": 500,
@@ -132,7 +138,8 @@ class _ExportPlan:
         if self.container == ".html":
             return self._write_html(frames)
         try:
-            import imageio.v2 as imageio
+            from imageio.v2 import get_writer
+            from imageio.v3 import imopen
         except ImportError as exc:
             msg = (
                 "Animation export requires imageio. Install video support with: "
@@ -140,22 +147,31 @@ class _ExportPlan:
             )
             raise ImportError(msg) from exc
 
-        options: dict[str, Any] = (
-            {"mode": "I", "duration": 1000 / self.fps, "loop": 0}
-            if self.container == ".gif"
-            else {
-                "fps": self.fps,
-                "codec": self.codec,
-                "pixelformat": "yuv420p",
-                "quality": self.quality,
-                "output_params": list(self.output_params),
-                "macro_block_size": 2,
-            }
-        )
         with _temporary_sibling(self.path) as temporary:
-            with cast("Any", imageio.get_writer(temporary, **options)) as writer:
-                for frame in frames:
-                    writer.append_data(frame)
+            if self.container == ".gif":
+                delays = _gif_delays(len(self.times), self.fps)
+                with cast("Any", imopen(temporary, "w", plugin="pillow")) as gif:
+                    for index, frame in enumerate(frames):
+                        # The delays of all frames so far; Pillow takes only a
+                        # number for a file of one frame.
+                        gif.write(
+                            frame, duration=delays if index else delays[0], loop=0
+                        )
+            else:
+                with cast(
+                    "Any",
+                    get_writer(
+                        temporary,
+                        fps=self.fps,
+                        codec=self.codec,
+                        pixelformat="yuv420p",
+                        quality=self.quality,
+                        output_params=list(self.output_params),
+                        macro_block_size=2,
+                    ),
+                ) as writer:
+                    for frame in frames:
+                        writer.append_data(frame)
             self._publish(temporary, self.path)
         return self.path
 
@@ -227,6 +243,16 @@ class _ExportPlan:
             temporary.replace(path)
         else:
             _publish_exclusive(temporary, path)
+
+
+def _gif_delays(n_frames: int, fps: float) -> list[int]:
+    """Each frame's delay in milliseconds, in the whole hundredths GIF stores.
+
+    Every frame starts at the hundredth nearest its time, so the delays differ
+    by up to a hundredth but the clip keeps the requested rate.
+    """
+    starts = np.round(100 * np.arange(n_frames + 1) / fps).astype(int)
+    return cast("list[int]", (10 * np.diff(starts)).tolist())
 
 
 _FRAME_NAME = re.compile(r"frame_\d+\.(png|jpeg)")
@@ -570,6 +596,19 @@ def prepare_export(
     elif bounds[1] > bounds[0]:
         times = times[times < bounds[1]]
     times.flags.writeable = False
+    if container == ".gif" and fps > _MAX_GIF_FPS and len(times) > 1:
+        warnings.warn(
+            _format_error(
+                f"A GIF cannot play {fps:g} frames per second dependably.",
+                why="GIF stores frame delays in hundredths of a second, and many "
+                "viewers slow down frames shorter than two hundredths "
+                f"({_MAX_GIF_FPS} fps)",
+                fix=f"export at {_MAX_GIF_FPS} fps or less (fps=, or "
+                "max_playback_fps= in animate_fields), or write an .mp4",
+            ),
+            UserWarning,
+            stacklevel=_external_stacklevel(),
+        )
     if container == ".html" and embed and len(times) > max_html_frames:
         msg = (
             f"The embedded HTML player would hold {len(times)} frames, more than "

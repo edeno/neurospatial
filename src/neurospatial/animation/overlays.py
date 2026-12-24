@@ -237,10 +237,10 @@ class PositionOverlay(_Overlay):
         Position coordinates in **environment (x, y) format**. Each row is a
         position at a time point. Dimensionality must match the environment
         (env.n_dims). The animation system handles coordinate transformation
-        automatically, including axis swap and Y-axis inversion for proper display.
-        On a polar environment the rows are ``(distance, angle)``: between
-        samples the angle turns the short way, and a trail breaks where it
-        crosses the edge of the angle range.
+        automatically; every view draws y pointing up. On a polar environment the
+        rows are ``(distance, angle)``: between samples the angle turns the
+        short way, and a trail breaks where it crosses the edge of the angle
+        range.
     times : ndarray of shape (n_samples,), dtype float64, optional
         Timestamps for each position sample, in seconds. If None, samples are
         aligned to animation frames by sample index. Must be monotonically

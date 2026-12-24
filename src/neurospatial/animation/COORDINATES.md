@@ -17,8 +17,10 @@ maps original video pixel centers into centimeters. It includes the fitted
 translation, rotation, scaling and any reflection. Scale-bar calibration
 composes `scale_2d(cm_per_px) @ flip_y_transform(frame_height)`: the pixel-space
 reflection acts before scaling its translation into centimeters. Landmark
-calibration fits the supplied correspondence; do not assume every calibration
-has a particular reflection or an origin at an environment corner.
+calibration fits a similarity both with and without the reflection and keeps the
+fit with the smaller residual (y up when the landmarks lie too close to one line
+to tell); do not assume every calibration has a particular reflection or an
+origin at an environment corner.
 
 Environment coordinates use the environment's declared units and coordinate
 frame. They are not necessarily centimeters or anchored at the bottom-left
@@ -93,6 +95,16 @@ The video layer's affine is `S @ T @ S`: the input swap converts napari
 `(row, column)` to calibration `(column, row)`, and the output swap converts
 environment `(x, y)` to native `(y, x)`. This path does not apply a fixed
 vertical reflection.
+
+Napari draws its first displayed axis down the canvas by default. The scene sets
+the camera's `orientation` to `("towards", "up", "right")`, so y points up, x
+points right and, in 3-D, z points toward the viewer at the default angles
+(right-handed axes). Only the camera changes: layer data and affines stay in
+environment coordinates, so the cursor position napari reports is an
+environment `(y, x)`. A viewer passed as `viewer=` shows its other layers in the
+same orientation until the scene closes, which restores the one it had. The
+annotation editor is a separate viewer in video pixels and keeps rows running
+down.
 
 ## Uncalibrated fallback
 

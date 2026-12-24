@@ -442,7 +442,8 @@ class Skeleton:
         Notes
         -----
         ndx-pose stores edges as integer index pairs into the nodes array.
-        This method converts those indices to node name pairs.
+        This method converts those indices to node name pairs. Edges are
+        optional in ndx-pose; a skeleton stored without them has none here.
 
         Examples
         --------
@@ -459,7 +460,9 @@ class Skeleton:
         nodes = tuple(str(n) for n in nodes_array)
 
         # Get edges as index pairs and convert to name pairs
-        edges_array = ndx_skeleton.edges[:]  # Shape: (n_edges, 2)
+        edges_array = (  # Shape: (n_edges, 2)
+            () if ndx_skeleton.edges is None else ndx_skeleton.edges[:]
+        )
         edges = tuple((nodes[int(i)], nodes[int(j)]) for i, j in edges_array)
 
         skeleton_name = name if name is not None else ndx_skeleton.name

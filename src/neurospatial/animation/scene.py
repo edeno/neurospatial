@@ -749,7 +749,8 @@ class Animation:
             range a scene was built for is accepted; a stop clipped to the
             clock's last time includes it.
         fps : float, default=30
-            Output frames per second.
+            Output frames per second. GIF stores frame delays in hundredths of
+            a second: a GIF keeps this rate on average, and warns above 50.
         speed : float, default=1
             Recording seconds per playback second.
         overwrite : bool, default=False

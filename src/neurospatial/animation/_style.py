@@ -6,20 +6,32 @@ these helpers does not load a rendering backend or its artist machinery.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from numpy.typing import NDArray
 
 _TRAIL_MAX_ALPHA = 0.7
 
+#: Diameter of a point region's marker, in screen pixels.
+_POINT_REGION_SIZE = 10.0
+
+
+def _points(pixels: float, *, dpi: float) -> float:
+    """Convert a width in screen pixels to Matplotlib's points (1/72 inch).
+
+    Overlay sizes describe the display, independently of coordinate units and
+    zoom, so the canvas DPI belongs in this backend-boundary conversion.
+    """
+    return pixels * 72.0 / dpi
+
 
 def _marker_area(size: float, *, dpi: float) -> float:
     """Convert a screen-pixel marker diameter to Matplotlib points squared.
 
-    Overlay sizes describe the display, independently of coordinate units and
-    zoom. Matplotlib's scatter API instead expects an area in typographic
-    points, so the canvas DPI belongs in this backend-boundary conversion.
+    Matplotlib's scatter API expects an area in typographic points.
     """
-    return (size * 72.0 / dpi) ** 2
+    return _points(size, dpi=dpi) ** 2
 
 
 def _heading_displacement(
@@ -157,3 +169,15 @@ def _rate_opacity(rate: float, peak: float) -> float:
     # The prepared peak is positive. Clamp callers' changed or negative values
     # so every backend receives a valid alpha with the same interpretation.
     return float(np.clip(0.1 + 0.9 * rate / peak, 0.0, 1.0))
+
+
+def _video_below(scene: Any, time: float) -> bool:
+    """Whether a video frame is drawn below the fields at ``time``.
+
+    Missing bins are then left clear, so that the video shows through them.
+    While the camera is off no frame is drawn, and they are gray.
+    """
+    return any(
+        video.z_order == "below" and video.samples_at(np.array([time]))[0] >= 0
+        for video in scene._overlay_data.videos
+    )

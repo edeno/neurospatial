@@ -15,6 +15,7 @@ conversion in one call and return the converted array.
 # ruff: noqa: N806  - uppercase matrix names (A, R, X) follow mathematical convention
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -22,6 +23,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from neurospatial._exceptions import _format_error
+from neurospatial._logging import logger
+from neurospatial._stacklevel import _external_stacklevel
 from neurospatial._validation import is_integer_at_least, validate_integer_at_least
 from neurospatial.geometry import ReadOnlyState, _check_homogeneous
 
@@ -546,8 +549,8 @@ def calibrate_from_scale_bar(
         env_cm (y-up, in centimeters)
 
     **Y-FLIP POLICY**: The Y-flip happens ONCE here in calibration.
-    All downstream code (matplotlib imshow, napari) should use ``origin="lower"``
-    or equivalent to preserve this orientation. Do NOT add another Y-flip elsewhere.
+    Every view draws environment coordinates with y pointing up, so do NOT add
+    another Y-flip elsewhere.
 
     Examples
     --------
@@ -606,8 +609,9 @@ def calibrate_from_landmarks(
 ) -> AffineND:
     """Build pixel→cm transform from corresponding landmark pairs.
 
-    Creates an affine transformation from at least 3 corresponding point pairs
-    using the specified transform type (rigid, similarity, or affine).
+    Fits the transform of the requested kind (rigid, similarity, or affine) to
+    at least 3 corresponding point pairs by least squares. The landmarks also
+    decide whether the environment's y axis points up or down the image.
 
     Parameters
     ----------
@@ -617,6 +621,7 @@ def calibrate_from_landmarks(
     landmarks_cm : ndarray of shape (n_points, 2)
         Corresponding coordinates in environment space as (x_cm, y_cm).
         Must have the same number of points as landmarks_px.
+        y may increase up the image or down it.
     frame_size_px : tuple[int, int]
         Video frame size as (width, height) in pixels.
     kind : {"rigid", "similarity", "affine"}, default="similarity"
@@ -625,10 +630,14 @@ def calibrate_from_landmarks(
         - "similarity": uniform scale + rotation + translation (4 DOF)
         - "affine": full affine (6 DOF)
 
+        Rigid and similarity fits also choose the direction of the y axis
+        (see Notes). None of the three represents the perspective of a
+        camera at an angle to the floor.
+
     Returns
     -------
     AffineND
-        Transform that converts pixel coords to cm coords.
+        Transform that converts raw pixel coords to cm coords.
 
     Raises
     ------
@@ -637,13 +646,37 @@ def calibrate_from_landmarks(
         lengths, a landmark has a NaN or infinite coordinate, the landmarks
         are collinear, or transform estimation fails.
 
+    Warns
+    -----
+    UserWarning
+        If the fit misses the landmarks by more than 5% of their spread (root
+        mean square residual against root mean square distance from their
+        center), or if they lie so close to one line that they do not show
+        which way the environment's y axis points.
+
     Notes
     -----
-    Pixel coordinates use (x_px, y_px) = (column, row) ordering in image space.
-    The frame_size_px is used to apply Y-flip before transform estimation,
-    converting from video coordinates (origin top-left) to standard Cartesian
-    coordinates (origin bottom-left). The returned transform includes this
-    Y-flip, so pass raw video pixel coordinates to it without flipping them first.
+    Pixel coordinates use (x_px, y_px) = (column, row) ordering in image space,
+    with rows running down. Pass raw pixel coordinates to the returned
+    transform: it includes any flip of y.
+
+    **Direction of the y axis.** Rigid and similarity fits rotate but do not
+    mirror, so they are fitted twice: for an environment whose y increases up
+    the image (the usual case) and for one whose y increases down it, such as
+    tracked pixels multiplied by a scale. The fit with the smaller residual is
+    returned. Landmarks listed in the wrong order can therefore give an exact
+    but mirrored fit: check the result with a point left out of the fit, or by
+    drawing the video under the tracked positions.
+
+    Landmarks scattered about one line fit both directions nearly equally
+    well. If the better fit leaves more than half the residual of the other,
+    y is taken to point up and a warning says so. Two landmarks, or landmarks
+    exactly on one line, are refused.
+
+    **Residual.** The residual in cm and the direction of y are logged at INFO
+    level on the ``neurospatial`` logger. To see each landmark's error, compute
+    ``np.linalg.norm(transform(landmarks_px) - landmarks_cm, axis=1)``. The 5%
+    and one-half limits are neurospatial's own choices.
 
     For best results, use landmarks that:
     - Span the full video frame
@@ -654,15 +687,25 @@ def calibrate_from_landmarks(
     --------
     >>> import numpy as np
     >>> from neurospatial.ops.transforms import calibrate_from_landmarks
-    >>> # Arena corners in video pixels and environment cm
+    >>> # Arena corners in video pixels and environment cm, y pointing up
     >>> corners_px = np.array([[50, 50], [590, 50], [590, 430], [50, 430]], dtype=float)
-    >>> corners_cm = np.array([[0, 80], [100, 80], [100, 0], [0, 0]], dtype=float)
+    >>> corners_cm = np.array([[0, 76], [108, 76], [108, 0], [0, 0]], dtype=float)
     >>> transform = calibrate_from_landmarks(
     ...     landmarks_px=corners_px,
     ...     landmarks_cm=corners_cm,
     ...     frame_size_px=(640, 480),
     ...     kind="similarity",
     ... )
+    >>> transform(np.array([[320.0, 240.0]])).round(6)  # the arena's center
+    array([[54., 38.]])
+
+    Coordinates that increase down the image, such as tracked pixels times
+    0.2 cm per pixel, are fitted without a flip:
+
+    >>> tracked_cm = corners_px * 0.2
+    >>> transform = calibrate_from_landmarks(corners_px, tracked_cm, (640, 480))
+    >>> transform(np.array([[320.0, 240.0]])).round(6)
+    array([[64., 48.]])
     """
     # Validate landmark arrays
     landmarks_px = np.asarray(landmarks_px, dtype=np.float64)
@@ -709,16 +752,10 @@ def calibrate_from_landmarks(
     _require_finite_landmarks(landmarks_px, "landmarks_px")
     _require_finite_landmarks(landmarks_cm, "landmarks_cm")
 
-    # Apply Y-flip to pixel coordinates before estimation
-    # This converts from video coords (origin top-left) to standard coords
-    _, frame_height = frame_size_px
-    to_cartesian = flip_y(frame_height)
-    landmarks_px_flipped = to_cartesian(landmarks_px)
-
     # Check for collinear/degenerate landmarks before estimation
     # Use singular values of centered points to detect if they span 2D
     # If the ratio S[0]/S[1] is huge, points are nearly collinear
-    centered_px = landmarks_px_flipped - landmarks_px_flipped.mean(axis=0)
+    centered_px = landmarks_px - landmarks_px.mean(axis=0)
     centered_cm = landmarks_cm - landmarks_cm.mean(axis=0)
 
     _, s_px, _ = np.linalg.svd(centered_px, full_matrices=False)
@@ -739,11 +776,94 @@ def calibrate_from_landmarks(
             )
             raise ValueError(msg)
 
-    result = estimate_transform(landmarks_px_flipped, landmarks_cm, kind=kind)
+    y_up, settled = _landmark_y_direction(centered_px, centered_cm, kind)
+    # The fit for an environment with y up starts from flipped pixels; compose
+    # the flip so callers can supply raw image pixels, as they do for
+    # calibrate_from_scale_bar.
+    to_fit = flip_y(frame_size_px[1]) if y_up else identity()
+    transform = (
+        estimate_transform(to_fit(landmarks_px), landmarks_cm, kind=kind) @ to_fit
+    )
 
-    # The fit accepts flipped pixels; compose the flip so callers can supply
-    # raw image pixels, as they do for calibrate_from_scale_bar.
-    return result @ to_cartesian
+    errors = np.linalg.norm(transform(landmarks_px) - landmarks_cm, axis=1)
+    residual = float(np.sqrt(np.mean(errors**2)))
+    spread = float(np.sqrt(np.mean(np.sum(centered_cm**2, axis=1))))
+    worst = int(np.argmax(errors))
+    direction = "up" if np.linalg.det(transform.A[:2, :2]) < 0 else "down"
+    fitted = (
+        f"{residual:.3g} cm root mean square, at most {errors[worst]:.3g} cm "
+        f"(landmark {worst})"
+    )
+    logger.info(
+        "Landmark calibration (%s): residual %s; the environment's y axis points "
+        "%s the image",
+        kind,
+        fitted,
+        direction,
+    )
+    if residual > _LARGE_LANDMARK_RESIDUAL * spread:
+        warnings.warn(
+            _format_error(
+                f"The {kind} calibration misses its landmarks by {fitted}: "
+                f"{residual / spread:.0%} of their spread of {spread:.3g} cm. It "
+                f"takes the environment's y axis to point {direction} the image.",
+                why="a landmark is misplaced or paired with the wrong point, or "
+                "the camera view is stretched or tilted, which this fit cannot "
+                "represent; the video will not line up with the environment",
+                fix="check that both arrays list the same landmarks in the same "
+                "order, as (x, y); for pixels that are not square, use "
+                "calibrate_from_landmarks(..., kind='affine')",
+            ),
+            UserWarning,
+            stacklevel=_external_stacklevel(),
+        )
+    if not settled:
+        warnings.warn(
+            _format_error(
+                "The landmarks do not show which way the y axis points, up the "
+                "image or down it: both fit them about equally well. Assuming "
+                "that y points up.",
+                why="the landmarks lie so near one line that their placement "
+                "errors hide the difference",
+                fix="add a landmark well to the side of that line",
+            ),
+            UserWarning,
+            stacklevel=_external_stacklevel(),
+        )
+    return transform
+
+
+# A landmark fit is reported when its root mean square residual exceeds this
+# fraction of the landmarks' root mean square distance from their center.
+_LARGE_LANDMARK_RESIDUAL = 0.05
+
+
+def _landmark_y_direction(
+    centered_px: NDArray[np.float64], centered_cm: NDArray[np.float64], kind: str
+) -> tuple[bool, bool]:
+    """Whether the environment's y increases up the image, and if that is settled.
+
+    ``centered_px`` (raw pixels, rows running down) and ``centered_cm`` are the
+    landmarks about their means, ``(n_points, 2)``. With singular values
+    S0 >= S1 of their cross-covariance, the best rotation leaves a squared
+    residual that falls with S0 + S1, and the best mirrored rotation one that
+    falls with S0 - S1, when the determinant is positive; a negative
+    determinant exchanges the two.
+    """
+    if kind == "affine":
+        return True, True  # an affine fit holds either direction by itself
+    covariance = centered_px.T @ centered_cm
+    s0, s1 = np.linalg.svd(covariance, compute_uv=False)
+    px, cm = np.sum(centered_px**2), np.sum(centered_cm**2)
+
+    def squared_residual(alignment: float) -> float:
+        if kind == "rigid":
+            return max(float(px + cm - 2 * alignment), 0.0)
+        return max(float(cm - alignment**2 / px), 0.0)
+
+    better, other = squared_residual(s0 + s1), squared_residual(s0 - s1)
+    settled = 4 * better < other  # less than half the other's residual
+    return not (settled and np.linalg.det(covariance) > 0), settled
 
 
 @dataclass(frozen=True, eq=False)
@@ -757,8 +877,9 @@ class VideoCalibration:
     Parameters
     ----------
     transform_px_to_cm : AffineND
-        2D transform that converts pixel coordinates to cm coordinates.
-        Should include Y-axis flip (video origin top-left to env bottom-left).
+        2D transform that converts raw pixel coordinates (rows running down)
+        to cm coordinates. It includes a flip of y when the environment's y
+        axis points up the image, as it usually does.
     frame_size_px : tuple[int, int]
         Video frame size as (width, height) in pixels; two positive integers.
 
@@ -1420,9 +1541,10 @@ def estimate_transform(
                     f"so no {n_dims}-D rotation fits them better than any other.",
                     why="a rigid or similarity transform cannot reflect, and for "
                     "these landmarks every rotation leaves the same error",
-                    fix="list the landmarks in the same order in src and dst and "
-                    "flip image y to point up (calibrate_from_landmarks does "
-                    'this); to fit a reflection on purpose, use kind="affine"',
+                    fix="list the landmarks in the same order in src and dst, and "
+                    "flip image y first if y points up in dst (for video "
+                    "pixels, calibrate_from_landmarks fits either direction); "
+                    'to fit a reflection on purpose, use kind="affine"',
                 )
             )
         D = np.eye(n_dims)

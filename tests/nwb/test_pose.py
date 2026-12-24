@@ -814,6 +814,27 @@ class TestSkeletonRoundTrip:
         assert ns_skeleton.n_edges == 0
         assert set(ns_skeleton.nodes) == set(node_names)
 
+    def test_file_without_a_skeleton_graph_reads_its_pose(self, empty_nwb, tmp_path):
+        """ndx-pose edges are optional: single tracked keypoints have none."""
+        from pynwb import NWBHDF5IO
+
+        from neurospatial.io.nwb import read_pose
+
+        nwbfile = _create_nwb_with_pose(
+            empty_nwb, skeleton_name="points", node_names=["led", "nose"], edges=None
+        )
+        path = tmp_path / "pose.nwb"
+        with NWBHDF5IO(path, "w") as io:
+            io.write(nwbfile)
+        with NWBHDF5IO(path, "r") as io:
+            stored = io.read()
+            assert stored.processing["Skeletons"]["points"].edges is None
+            pose = read_pose(stored)
+            assert set(pose.bodyparts) == {"led", "nose"}
+            assert pose.bodyparts["led"].shape == (10, 2)
+        assert pose.skeleton.nodes == ("led", "nose")
+        assert pose.skeleton.edges == ()
+
     def test_skeleton_complex_graph(self, empty_nwb):
         """Test skeleton with complex branching structure (not just chain)."""
         from neurospatial.io.nwb import read_pose

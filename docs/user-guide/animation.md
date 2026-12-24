@@ -166,6 +166,11 @@ warning says so. Write the recorded parts instead, one file each, with
 `Animation.export(path, time_range=(start, stop))`, or
 [inspect the events](#inspect-replay-events-and-export-a-selected-window).
 
+A GIF stores the time between frames in hundredths of a second, so at 30
+frames/s its frames last 30 or 40 ms and the clip as a whole keeps the rate. A
+GIF above 50 frames/s warns, because many viewers slow it down: write an `.mp4`,
+or lower `fps` (`max_playback_fps` in `animate_fields`).
+
 Output frame *k* is at `start + k * speed / fps`. An export of the whole
 recording runs from the first to the last time in `frame_times`, so the last
 row is shown. A selected window, `time_range=(start, stop)` or
@@ -435,7 +440,9 @@ view.close()  # scene remains available
 playback and waits for pending frame reads before releasing owned readers.
 Use `with Animation(...) as scene:` to give these resources a shared lifetime.
 Closing one view leaves the scene available for another view or export. A
-caller-supplied napari viewer keeps its unrelated layers and controls.
+caller-supplied napari viewer keeps its unrelated layers and controls. It draws
+them with y pointing up while the scene is open, and closing the scene restores
+the direction they had.
 Closing a native window also closes and unregisters its `AnimationView`.
 `env.animate_fields` builds a scene for each call: it closes the scene after
 writing a file, and closes it with the view it returns.
@@ -444,14 +451,24 @@ Position and event `size`, and object-vector `object_size`, specify marker
 diameters in logical screen pixels. They stay independent of environment units
 and camera zoom. Export renderers convert this diameter to their native sizing
 units; HiDPI screens may use several physical pixels per logical pixel.
+In napari, trails, skeletons, headings, object vectors and region outlines also
+keep their width in logical screen pixels at every zoom.
 
 ## Napari view
 
 `backend="napari"` (or `scene.show(backend="napari")`) opens a napari viewer
 for 2-D and 3-D environments. Each field is an image layer with its own
-colormap and limits, drawn in environment coordinates and units, and each
-overlay is a points, shapes, vectors or image layer that can be styled or
-hidden from the layer list. Two docks sit below the canvas:
+colormap and limits, drawn in environment coordinates and units with y pointing
+up, as in the other views, and each overlay is a points, shapes, vectors or
+image layer that can be styled or hidden from the layer list.
+
+In 2-D, missing bins are light gray, as in the other views; cells outside the
+environment show the black background. A grid field keeps its missing bins in a
+second layer, named `<field> (missing)`, which follows the field's visibility
+and opacity. While a video is drawn below the field, missing bins are clear and
+show the video. In 3-D, missing bins are not drawn.
+
+Two docks sit below the canvas:
 
 - **Recording time**: a Play/Pause button and the current time in seconds.
   Type a time or use the arrows to step by `speed / fps` seconds, where `fps`
@@ -488,7 +505,9 @@ readers; closing the scene waits for pending reads. Held field rows and
 overlapping track windows use bounded caches.
 
 Uniform 3-D grids become native napari volumes, including grids with affine
-coordinate transforms; other 3-D layouts show values at bin centers.
+coordinate transforms. Hexagonal, triangular and track layouts, and other 3-D
+layouts, are drawn as one marker per bin center, nearly as wide as the bin
+spacing.
 
 ## Fastplotlib backend (GPU, local or remote)
 

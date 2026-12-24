@@ -4,9 +4,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from matplotlib.colors import to_rgba
 
 from neurospatial import Environment
 from neurospatial.animation._prepared import PreparedScene
+from neurospatial.animation.backends._napari_compat import canvas_overlay
 from neurospatial.animation.backends._napari_scene import (
     NapariScene,
     _image,
@@ -24,42 +26,19 @@ from neurospatial.animation.skeleton import Skeleton
 pytestmark = pytest.mark.napari
 
 
-class ModelViewer:
-    """Use real napari layers without requiring a Qt viewer or a display."""
-
-    def __init__(self):
-        self.layers = []
-        self.text_overlay = SimpleNamespace(visible=False, text="")
-
-    def __getattr__(self, name):
-        if not name.startswith("add_"):
-            raise AttributeError(name)
-        from napari import layers
-
-        classes = {
-            "image": layers.Image,
-            "points": layers.Points,
-            "shapes": layers.Shapes,
-            "vectors": layers.Vectors,
-        }
-
-        def add(data, **kwargs):
-            layer = classes[name[4:]](data, **kwargs)
-            self.layers.append(layer)
-            return layer
-
-        return add
-
-
 def model_handle(scene):
+    """A scene on real napari layers and camera, without a Qt viewer or display."""
+    from napari.components import ViewerModel
+
     handle = NapariScene.__new__(NapariScene)
     handle.scene = scene
-    handle.viewer = ModelViewer()
+    handle.viewer = ViewerModel()
     handle._closed = False
     handle._time = float(scene.frame_times[0])
     handle._helper = PreparedScene(scene)
     handle._panels = None
     handle._layers, handle._updates, handle.field_layers = [], [], {}
+    handle._line_widths = []
     handle.time_control = SimpleNamespace(
         blockSignals=lambda _: None, setValue=lambda _: None
     )
@@ -112,7 +91,7 @@ def test_native_fields_sample_independent_clocks_and_keep_native_edits():
     np.testing.assert_allclose(layer.contrast_limits, [0, 2])
     assert layer.colormap.name == "magma"
     assert layer.name == "first (Rate (Hz))"
-    assert handle.viewer.text_overlay.text == "t = 101.000 s"
+    assert canvas_overlay(handle.viewer, "text").text == "t = 101.000 s"
     grid, affine = _native_grid(env)
     np.testing.assert_allclose(affine @ [0.0, 0.0, 1.0], [21.5, 11.0, 1.0])
     np.testing.assert_allclose(
@@ -159,7 +138,7 @@ def test_native_3d_overlays_keep_z_and_persistent_layers():
     event = next(layer for layer in layers if layer.name.startswith("Events"))
     np.testing.assert_allclose(event.data, [[7.0, 2.0, 1.0]])
     handle.seek(5.3)
-    assert handle.viewer.layers == layers
+    assert list(handle.viewer.layers) == layers
     np.testing.assert_allclose(names["Position 1"].data, [[7.5, 5.0, 2.5]])
     scene.close()
 
@@ -247,7 +226,8 @@ def test_irregular_cells_use_physical_bin_centers_and_keep_missing_values():
     handle.seek(0.0)
     assert "bin centers" in layer.name
     np.testing.assert_allclose(layer.data, env.bin_centers[:, ::-1])
-    np.testing.assert_array_equal(layer.shown, np.isfinite(values[0]))
+    np.testing.assert_array_equal(layer.shown, True)
+    np.testing.assert_allclose(layer.face_color[1], to_rgba("lightgray"))
     assert np.isnan(layer.features["value"][1])
     layer.face_contrast_limits = [1.0, 9.0]
     handle.seek(0.2)
@@ -379,32 +359,13 @@ def test_native_video_uses_custom_mapping_and_hides_missing_rows(mapping):
                 times=self.times,
             )
 
-    class Layers(list):
-        def move(self, old, new):
-            self.insert(new, self.pop(old))
-
     env = Environment.from_grid_mask(
         np.ones((2, 2), dtype=bool), (np.arange(3.0), np.arange(3.0))
     )
     scene = Animation(
         env, np.ones((2, env.n_bins)), frame_times=[0.0, 0.2], overlays=[MappedVideo()]
     )
-    handle = NapariScene.__new__(NapariScene)
-    handle.scene = scene
-    handle.viewer = ModelViewer()
-    handle.viewer.layers = Layers()
-    handle._closed = False
-    handle._time = 0.0
-    handle._helper = PreparedScene(scene)
-    handle._panels = None
-    handle._layers, handle._updates, handle.field_layers = [], [], {}
-    handle.time_control = SimpleNamespace(
-        blockSignals=lambda _: None, setValue=lambda _: None
-    )
-    handle.timer = SimpleNamespace(isActive=lambda: False)
-    handle._generation, handle._shown_generation, handle._pending = 0, -1, None
-    handle._build_fields()
-    handle._build_overlays()
+    handle = model_handle(scene)
     video = next(layer for layer in handle.viewer.layers if layer.name == "Video 1")
     for time, mapped in zip(
         [0.0, 0.1, 0.2, 0.1, 0.0],
@@ -815,13 +776,13 @@ def test_layout_draws_overlays_and_regions_in_every_field_panel():
     overlay_names = [
         layer.name
         for layer in reference.viewer.layers
-        if layer not in reference.field_layers.values()
+        if not layer.name.startswith("cell")
     ]
     handle = NapariScene(scene, layout="horizontal", show=True)
     try:
         layers = list(handle.viewer.layers)
         grid = canvas_grid(handle.viewer)
-        stride = len(overlay_names) + 1
+        stride = len(overlay_names) + 2  # the field and its missing bins
         assert grid.enabled
         assert grid.shape == (1, 2)
         assert grid.stride == stride
@@ -830,8 +791,9 @@ def test_layout_draws_overlays_and_regions_in_every_field_panel():
         for index, name in enumerate(scene.fields):
             # Napari places each run of ``stride`` layers in one panel.
             panel = {layer.name: layer for layer in layers[index * stride :][:stride]}
-            assert layers[index * stride] is handle.field_layers[name]
-            assert set(panel) - {handle.field_layers[name].name} == {
+            assert layers[index * stride].name == f"{name} (missing)"
+            assert layers[index * stride + 1] is handle.field_layers[name]
+            assert set(panel) - {name, f"{name} (missing)"} == {
                 f"{name}: {overlay}" for overlay in overlay_names
             }
             panels[name] = {
@@ -953,12 +915,14 @@ def test_vertical_layout_keeps_video_below_each_panel_field():
     try:
         grid = canvas_grid(handle.viewer)
         assert grid.shape == (2, 1)
-        assert grid.stride == 3
+        assert grid.stride == 4
         assert [layer.name for layer in handle.viewer.layers] == [
             "first: Video 1",
+            "first (missing)",
             "first",
             "first: Position 1",
             "second: Video 1",
+            "second (missing)",
             "second",
             "second: Position 1",
         ]

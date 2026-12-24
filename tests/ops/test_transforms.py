@@ -214,22 +214,12 @@ class TestCalibrateFromLandmarks:
 
     def test_rigid_transform(self):
         """Rigid (rotation + translation) transform from landmarks."""
-        # Simple case: 4 corners, no rotation, pure scaling + Y-flip
+        # Simple case: 4 corners, no rotation, 1 cm per pixel, y up
         landmarks_px = np.array(
-            [
-                [0.0, 0.0],
-                [100.0, 0.0],
-                [100.0, 100.0],
-                [0.0, 100.0],
-            ]
+            [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]
         )
         landmarks_cm = np.array(
-            [
-                [0.0, 10.0],  # Y-flipped: px(0,0) -> cm(0, 100*0.1 = 10)
-                [10.0, 10.0],
-                [10.0, 0.0],
-                [0.0, 0.0],
-            ]
+            [[0.0, 100.0], [100.0, 100.0], [100.0, 0.0], [0.0, 0.0]]
         )
 
         transform = calibrate_from_landmarks(
@@ -239,7 +229,7 @@ class TestCalibrateFromLandmarks:
             kind="rigid",
         )
 
-        assert isinstance(transform, AffineND)
+        assert_allclose(transform(landmarks_px), landmarks_cm, atol=1e-10)
 
     def test_similarity_transform(self):
         """Similarity (scale + rotation + translation) transform."""
@@ -258,12 +248,60 @@ class TestCalibrateFromLandmarks:
         assert isinstance(transform, AffineND)
         assert_allclose(transform(landmarks_px), landmarks_cm, atol=1e-10)
 
-    def test_mirrored_landmarks_are_refused(self):
-        """Landmarks listed in image orientation are a mirror image after the y flip."""
+    @pytest.mark.parametrize("kind", ["similarity", "affine"])
+    @pytest.mark.parametrize("size_px", [(100, 100), (600, 80), (80, 600)])
+    def test_landmarks_with_y_pointing_down_are_not_mirrored(self, kind, size_px):
+        """Coordinates that increase down the image keep that direction."""
+        width, height = size_px
+        landmarks_px = np.array(
+            [[0, 0], [width, 0], [width, height], [0, height]], dtype=float
+        )
+        turn = np.deg2rad(10.0)
+        linear = 0.3 * np.array(
+            [[np.cos(turn), -np.sin(turn)], [np.sin(turn), np.cos(turn)]]
+        )
+
+        def world(pixels):
+            return pixels @ linear.T + [7.0, -2.0]
+
+        transform = calibrate_from_landmarks(
+            landmarks_px, world(landmarks_px), (640, 480), kind=kind
+        )
+        inside = np.array([[0.2 * width, 0.7 * height]])
+        assert_allclose(transform(inside), world(inside), atol=1e-9)
+
+    @pytest.mark.parametrize("y_sign", [1, -1])
+    def test_noisy_landmarks_keep_their_y_direction(self, y_sign):
+        """Placement errors do not turn the fitted y axis around."""
+        rng = np.random.default_rng(4)
+        landmarks_px = np.array(
+            [[40, 30], [600, 35], [590, 440], [50, 450], [320, 240]], dtype=float
+        )
+        landmarks_cm = 0.2 * landmarks_px * [1, y_sign]
+        landmarks_cm += rng.normal(0, 0.5, landmarks_cm.shape)
+        transform = calibrate_from_landmarks(landmarks_px, landmarks_cm, (640, 480))
+        assert_allclose(transform.A[:2, :2], 0.2 * np.diag([1, y_sign]), atol=5e-3)
+
+    def test_large_residual_warns_with_its_size(self):
+        """A misplaced landmark, or a stretch a similarity cannot fit, is reported."""
         landmarks_px = np.array([[0, 0], [100, 0], [100, 100], [0, 100]], dtype=float)
-        landmarks_cm = 2 * landmarks_px
-        with pytest.raises(ValueError, match="mirror image"):
+        landmarks_cm = np.array([[0, 60], [100, 60], [100, 0], [0, 0]], dtype=float)
+        # The least-squares similarity shrinks x to 80 and stretches y to 80 cm:
+        # each corner is (10, 10) cm off.
+        with pytest.warns(UserWarning, match=r"14\.1 cm root mean square") as record:
             calibrate_from_landmarks(landmarks_px, landmarks_cm, (100, 100))
+        assert "y axis" in str(record[0].message)
+
+        # An affine fit represents the stretch exactly.
+        calibrate_from_landmarks(landmarks_px, landmarks_cm, (100, 100), kind="affine")
+
+    def test_y_points_up_when_the_landmarks_do_not_show_it(self):
+        """Landmarks off a line only by their errors cannot tell up from down."""
+        landmarks_px = np.array([[0, 50], [100, 51], [200, 49], [300, 50]], dtype=float)
+        landmarks_cm = np.array([[0, 5], [10, 5.2], [20, 5.1], [30, 4.9]])
+        with pytest.warns(UserWarning, match="which way the y axis points"):
+            transform = calibrate_from_landmarks(landmarks_px, landmarks_cm, (300, 100))
+        assert np.linalg.det(transform.A[:2, :2]) < 0
 
     def test_affine_transform(self):
         """Full affine transform from landmarks."""
@@ -294,9 +332,9 @@ class TestCalibrateFromLandmarks:
         )
         landmarks_cm = np.array(
             [
-                [0, 80],
-                [100, 80],
-                [100, 0],
+                [0, 76],
+                [108, 76],
+                [108, 0],
                 [0, 0],
             ],
             dtype=float,

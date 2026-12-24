@@ -6,7 +6,6 @@ import base64
 import io
 import json
 import re
-from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,7 +16,7 @@ from PIL import Image
 from neurospatial import Environment
 from neurospatial.animation import Animation
 from neurospatial.animation._prepared import PreparedScene
-from neurospatial.animation._scene_rendering import SceneRenderer
+from neurospatial.animation._style import _video_below
 from neurospatial.animation.overlays import VideoOverlay
 
 from ._video_helpers import read_video
@@ -177,12 +176,7 @@ class TestCameraGaps:
             assert self.shown(scene, [0.05, 0.25, 0.45, 0.7]) == [0, None, 2, None]
 
     def test_a_video_below_leaves_the_field_opaque_in_a_gap(self, video_test_env):
-        with (
-            self.scene(video_test_env, self.TIMES, z_order="below") as scene,
-            closing(SceneRenderer(scene)) as renderer,
-        ):
-            assert [renderer._below_video(t) for t in (1.0, 4.0, 9.0)] == [
-                True,
-                False,
-                True,
-            ]
+        """Matplotlib and napari both ask this whether to clear missing bins."""
+        with self.scene(video_test_env, self.TIMES, z_order="below") as scene:
+            below = [_video_below(scene, t) for t in (1.0, 4.0, 9.0, 20.0)]
+        assert below == [True, False, True, False]
