@@ -760,10 +760,13 @@ class Animation:
     ) -> Path:
         """Write a video, GIF or HTML player at uniform physical-clock intervals.
 
-        Adjacent output frames advance by ``speed / fps`` seconds. A selected
-        half-open range ``[start, stop)`` changes only the output clock; scales
-        and overlay clocks remain those of the complete scene. The file appears
-        only when complete, and an existing file is replaced only with
+        Adjacent output frames advance by ``speed / fps`` seconds. A frame may
+        be up to a quarter of that later, to show a row of ``frame_times`` that
+        would otherwise fall between two frames, and a whole recording ends
+        with a frame at its last time. A selected half-open range
+        ``[start, stop)`` changes only the output clock; scales and overlay
+        clocks remain those of the complete scene. The file appears only when
+        complete, and an existing file is replaced only with
         ``overwrite=True``. Options that do not apply to the container raise
         ``TypeError``.
 

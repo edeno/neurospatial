@@ -154,11 +154,14 @@ video frame is shown and the line breaks.
 real time; `speed=0.1` plays a 150 ms replay event over 1.5 s. The frame rate
 of a file is the sampling rate of `frame_times`, gaps aside, times `speed`, so
 evenly sampled rows are each shown once: 2 ms replay bins at `speed=0.1` give a
-50 frame/s file. When that
+50 frame/s file. Times rounded to milliseconds and a camera's small jitter do
+not lose rows either (see below). When that
 rate would exceed `max_playback_fps` (default 60), the file is written at
 `max_playback_fps` with the same `speed`, skipping rows between output frames.
-Raise `max_playback_fps` or lower `speed` to keep every row. A warning says how
-many rows a file skips, for example when their spacing varies.
+Raise `max_playback_fps` or lower `speed` to keep every row. A warning also says
+how many rows a file skips for other reasons: rows much closer together than the
+usual spacing, or the last row before a gap longer than `max_gap`, which shows
+at its own time only.
 
 A gap in `frame_times` keeps its duration in the file. When rows exist only
 inside ripples or a few run bouts, most of the file would be empty frames, and a
@@ -171,9 +174,11 @@ frames/s its frames last 30 or 40 ms and the clip as a whole keeps the rate. A
 GIF above 50 frames/s warns, because many viewers slow it down: write an `.mp4`,
 or lower `fps` (`max_playback_fps` in `animate_fields`).
 
-Output frame *k* is at `start + k * speed / fps`. An export of the whole
-recording runs from the first to the last time in `frame_times`, so the last
-row is shown. A selected window, `time_range=(start, stop)` or
+Output frame *k* is at `start + k * speed / fps`. When a row of `frame_times`
+would fall between two frames, the frame before it moves later, by at most a
+quarter of the time between frames, to that row's own time; the frame is drawn
+and labeled at the time it moved to. An export of the whole recording ends with
+a frame at the last time in `frame_times`, so the last row is shown. A selected window, `time_range=(start, stop)` or
 `view.select_time(start, stop)`, is half-open, `[start, stop)`: clips of
 adjacent windows never repeat a frame.
 

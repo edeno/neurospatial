@@ -56,6 +56,10 @@ _PRESETS = (
 # GIF stores each frame's delay in whole hundredths of a second, and many
 # viewers show a frame of less than two hundredths for a tenth.
 _MAX_GIF_FPS = 50
+
+# The most a frame moves later to show a row, as a share of the time between
+# frames: a quarter of a frame of playback, 8 ms at 30 frames a second.
+_ROW_REACH = 0.25
 _HTML_DEFAULTS = {
     "image_format": "png",
     "max_html_frames": 500,
@@ -414,6 +418,147 @@ def _video_output_params(
     return codec, tuple(params), None if rate_control else 5
 
 
+def _on_unshown_rows(
+    times: NDArray[np.float64], rows: NDArray[np.float64], reach: float
+) -> NDArray[np.float64]:
+    """Move frames whose row was shown already onto a next row just ahead.
+
+    Parameters
+    ----------
+    times : ndarray of float64, shape (n_frames,)
+        Increasing frame times, more than ``reach`` apart.
+    rows : ndarray of float64, shape (n_rows,)
+        Increasing start time of each row.
+    reach : float
+        The longest move, in seconds; a frame only moves later.
+    """
+    shown = np.searchsorted(rows, times, side="right") - 1
+    ahead = np.searchsorted(rows, times + reach, side="right") - 1
+    moved = []
+    for frame in np.flatnonzero(ahead > shown):
+        if frame and shown[frame - 1] >= shown[frame]:
+            shown[frame] = min(shown[frame - 1] + 1, ahead[frame])
+            moved.append(frame)
+    times = times.copy()
+    times[moved] = rows[shown[moved]]
+    return times
+
+
+def output_times(
+    source_times: NDArray[np.float64],
+    *,
+    time_range: Any = None,
+    fps: float,
+    speed: float,
+    sample_times: Iterable[NDArray[np.float64]] = (),
+) -> tuple[NDArray[np.float64], float]:
+    """The recording time of each output frame.
+
+    Frames are ``speed / fps`` seconds apart, except that
+
+    - one is moved up to ``_ROW_REACH`` of that step later, to the start of a
+      row of ``source_times``, when its own row has been shown already. Rows
+      whose spacing is only nearly even (rounded times, camera jitter) would
+      otherwise fall between two frames;
+    - a whole recording ends with a frame at its last time.
+
+    Parameters
+    ----------
+    source_times : ndarray of float64, shape (n_rows,)
+        The scene's clock, in seconds.
+    time_range : (float, float), optional
+        Half-open ``[start, stop)`` selection; None is the whole recording,
+        through its last time. See :func:`prepare_export` for clipped ends.
+    fps, speed : float
+        Output frames per second and recording seconds per playback second.
+    sample_times : iterable of ndarray, optional
+        Other observation clocks, whose times roundoff must not miss.
+
+    Returns
+    -------
+    times : ndarray of float64, shape (n_frames,)
+        Strictly increasing and read-only.
+    until : float
+        The last recording time the frames stand for.
+    """
+    bounds = np.asarray(
+        (source_times[0], source_times[-1]) if time_range is None else time_range,
+        dtype=float,
+    )
+    if (
+        bounds.shape != (2,)
+        or not np.isfinite(bounds).all()
+        or bounds[1] < bounds[0]
+        or (time_range is not None and bounds[1] == bounds[0])
+    ):
+        msg = "time_range must be a finite half-open (start, stop) pair with start < stop."
+        raise ValueError(msg)
+    # A range asked of the scene's own window, such as the one it was built
+    # for, can start or stop up to one frame interval beyond the clock (a
+    # clock starts at the first sample after the window's start): that end
+    # is clipped to the clock, and a clipped stop keeps the clock's last time.
+    first, last = float(source_times[0]), float(source_times[-1])
+    interval = float(np.median(np.diff(source_times))) if len(source_times) > 1 else 0.0
+    # A clock built as start + k * step can fall short of a whole step by
+    # roundoff, so one interval is measured with a relative slack of 1e-9.
+    slack = 1e-9 * interval
+    interval += slack
+    if first - interval <= bounds[0] < first:
+        bounds[0] = first
+    # The whole recording includes its last sample, and so does a stop clipped
+    # to it; a selected [start, stop) excludes
+    # stop, so adjacent clips never repeat a frame.
+    inclusive = time_range is None
+    if last < bounds[1] <= last + interval:
+        bounds[1], inclusive = last, True
+    if bounds[0] < first or bounds[1] > last or bounds[0] > bounds[1]:
+        msg = (
+            f"time_range ({bounds[0]:.6g}, {bounds[1]:.6g}) must lie inside the "
+            f"scene's physical clock, {first:.6g} to {last:.6g} s, to within one "
+            f"frame interval ({interval:.3g} s)."
+        )
+        raise ValueError(msg)
+    steps = float((bounds[1] - bounds[0]) * fps / speed)
+    nearest = round(steps)
+    if np.isclose(steps, nearest, rtol=1e-12, atol=1e-12):
+        steps = float(nearest)
+    count = max(1, int(np.floor(steps)) + 1 if inclusive else int(np.ceil(steps)))
+    times = bounds[0] + np.arange(count) * speed / fps
+    # Adding a decimal frame interval to an absolute recording time can land
+    # one ULP before an observation (100.1 + 0.1 < 100.2). That must not hold
+    # the preceding field or hide an exact sample beside a recording break.
+    # Keep genuinely intermediate times unchanged, and consider each stream's
+    # clock even when the caller chose a separate scene frame clock.
+    snapped = times.copy()
+    best_distance = np.full(times.shape, np.inf)
+    tolerance = 4 * np.abs(np.spacing(times))
+    for clock in chain((source_times,), sample_times):
+        if not len(clock):
+            continue
+        right = np.searchsorted(clock, times)
+        for index in (np.maximum(right - 1, 0), np.minimum(right, len(clock) - 1)):
+            candidate = clock[index]
+            distance = np.abs(candidate - times)
+            valid = (candidate >= bounds[0]) & (candidate <= bounds[1])
+            nearer = valid & (distance <= tolerance) & (distance < best_distance)
+            snapped[nearer] = candidate[nearer]
+            best_distance[nearer] = distance[nearer]
+    times = snapped
+    if inclusive:
+        # A frame that roundoff puts just past the last time is that time.
+        times[(times > bounds[1]) & (times <= bounds[1] + slack)] = bounds[1]
+        times = times[times <= bounds[1]]
+        rows = source_times
+    else:
+        times = times[times < bounds[1]]
+        rows = source_times[: np.searchsorted(source_times, bounds[1], "left")]
+    times = _on_unshown_rows(times, rows, _ROW_REACH * speed / fps)
+    if inclusive and times[-1] < bounds[1]:
+        times = np.append(times, bounds[1])
+    times.flags.writeable = False
+    return times, float(bounds[1] if inclusive else np.nextafter(bounds[1], -np.inf))
+
+
 def prepare_export(
     path: str | Path,
     source_times: NDArray[np.float64],
@@ -437,13 +582,14 @@ def prepare_export(
     """Validate export before touching a viewer and select its frame times.
 
     A ``time_range`` selects ``[start, stop)``; without one, the whole
-    recording is exported, including its last sample when a frame lands on it.
+    recording is exported, through its last sample.
     An end of ``time_range`` up to one frame interval (the clock's median
     step) outside the scene's clock is clipped to it, and a stop clipped to
     the clock's last time includes it; a range farther outside raises
     ``ValueError``.
 
-    Correct arithmetic roundoff to the nearest observation within four ULPs.
+    :func:`output_times` gives the frame times, and corrects arithmetic
+    roundoff to the nearest observation within four ULPs.
     Exact queries stay exact; ties prefer the scene clock, then earlier clocks
     in ``sample_times``. Distinct nearby source floats cannot all be exact at
     one shared export time. Options that do not apply to the container raise
@@ -526,76 +672,13 @@ def prepare_export(
                 argument="frames_dir",
             )
     check_writable([path], overwrite=overwrite, what="animation file", argument="path")
-    bounds = np.asarray(
-        (source_times[0], source_times[-1]) if time_range is None else time_range,
-        dtype=float,
+    times, until = output_times(
+        source_times,
+        time_range=time_range,
+        fps=fps,
+        speed=speed,
+        sample_times=sample_times,
     )
-    if (
-        bounds.shape != (2,)
-        or not np.isfinite(bounds).all()
-        or bounds[1] < bounds[0]
-        or (time_range is not None and bounds[1] == bounds[0])
-    ):
-        msg = "time_range must be a finite half-open (start, stop) pair with start < stop."
-        raise ValueError(msg)
-    # A range asked of the scene's own window, such as the one it was built
-    # for, can start or stop up to one frame interval beyond the clock (a
-    # clock starts at the first sample after the window's start): that end
-    # is clipped to the clock, and a clipped stop keeps the clock's last time.
-    first, last = float(source_times[0]), float(source_times[-1])
-    interval = float(np.median(np.diff(source_times))) if len(source_times) > 1 else 0.0
-    # A clock built as start + k * step can fall short of a whole step by
-    # roundoff, so one interval is measured with a relative slack of 1e-9.
-    slack = 1e-9 * interval
-    interval += slack
-    if first - interval <= bounds[0] < first:
-        bounds[0] = first
-    # The whole recording includes its last sample when a frame lands on it,
-    # and so does a stop clipped to it; a selected [start, stop) excludes
-    # stop, so adjacent clips never repeat a frame.
-    inclusive = time_range is None
-    if last < bounds[1] <= last + interval:
-        bounds[1], inclusive = last, True
-    if bounds[0] < first or bounds[1] > last or bounds[0] > bounds[1]:
-        msg = (
-            f"time_range ({bounds[0]:.6g}, {bounds[1]:.6g}) must lie inside the "
-            f"scene's physical clock, {first:.6g} to {last:.6g} s, to within one "
-            f"frame interval ({interval:.3g} s)."
-        )
-        raise ValueError(msg)
-    steps = float((bounds[1] - bounds[0]) * fps / speed)
-    nearest = round(steps)
-    if np.isclose(steps, nearest, rtol=1e-12, atol=1e-12):
-        steps = float(nearest)
-    count = max(1, int(np.floor(steps)) + 1 if inclusive else int(np.ceil(steps)))
-    times = bounds[0] + np.arange(count) * speed / fps
-    # Adding a decimal frame interval to an absolute recording time can land
-    # one ULP before an observation (100.1 + 0.1 < 100.2). That must not hold
-    # the preceding field or hide an exact sample beside a recording break.
-    # Keep genuinely intermediate times unchanged, and consider each stream's
-    # clock even when the caller chose a separate scene frame clock.
-    snapped = times.copy()
-    best_distance = np.full(times.shape, np.inf)
-    tolerance = 4 * np.abs(np.spacing(times))
-    for clock in chain((source_times,), sample_times):
-        if not len(clock):
-            continue
-        right = np.searchsorted(clock, times)
-        for index in (np.maximum(right - 1, 0), np.minimum(right, len(clock) - 1)):
-            candidate = clock[index]
-            distance = np.abs(candidate - times)
-            valid = (candidate >= bounds[0]) & (candidate <= bounds[1])
-            nearer = valid & (distance <= tolerance) & (distance < best_distance)
-            snapped[nearer] = candidate[nearer]
-            best_distance[nearer] = distance[nearer]
-    times = snapped
-    if inclusive:
-        # A frame that roundoff puts just past the last time is that time.
-        times[(times > bounds[1]) & (times <= bounds[1] + slack)] = bounds[1]
-        times = times[times <= bounds[1]]
-    elif bounds[1] > bounds[0]:
-        times = times[times < bounds[1]]
-    times.flags.writeable = False
     if container == ".gif" and fps > _MAX_GIF_FPS and len(times) > 1:
         warnings.warn(
             _format_error(
@@ -624,7 +707,7 @@ def prepare_export(
         times,
         float(fps),
         overwrite,
-        float(bounds[1] if inclusive else np.nextafter(bounds[1], -np.inf)),
+        until,
         n_workers=int(n_workers),
         title=title or path.stem,
         codec=resolved_codec,

@@ -562,23 +562,17 @@ def animate_fields(
     )
     if backend in ("video", "html"):
         _warn_about_gaps(frame_times, step=speed / fps)
-        if rate is not None and rate * speed > max_playback_fps:
-            warnings.warn(
-                f"speed={speed:g} would need {rate * speed:.0f} fps; the file is "
-                f"written at max_playback_fps={max_playback_fps}, so it skips "
-                "rows between output frames. Raise max_playback_fps or lower "
-                "speed to keep every row.",
-                UserWarning,
-                stacklevel=_external_stacklevel(),
-            )
-        options.update(
-            fps=fps, speed=speed, overwrite=bool(options.pop("overwrite", False))
+        _warn_about_skipped_rows(
+            scene, fps=fps, speed=speed, needed=fps if rate is None else rate * speed
         )
-        path = options.pop("save_path")
         with scene:
-            if rate is None or rate * speed <= max_playback_fps:
-                _warn_about_skipped_rows(scene, path, options)
-            return scene.export(path, **options)
+            return scene.export(
+                options.pop("save_path"),
+                fps=fps,
+                speed=speed,
+                overwrite=bool(options.pop("overwrite", False)),
+                **options,
+            )
     options.pop("overwrite", None)
     try:
         if backend == "napari":
@@ -640,35 +634,45 @@ def _warn_about_gaps(frame_times: NDArray[np.float64], *, step: float) -> None:
 
 
 def _warn_about_skipped_rows(
-    scene: Animation, path: str | Path, options: Mapping[str, Any]
+    scene: Animation, *, fps: float, speed: float, needed: float
 ) -> None:
-    """Warn when ``scene.export(path, **options)`` shows some rows in no frame."""
-    from neurospatial.animation._export import prepare_export
+    """Warn when a file at ``fps`` shows some field rows in no frame.
+
+    ``needed`` is the frame rate the rows' spacing asks for, which
+    ``max_playback_fps`` may have capped at ``fps``.
+    """
+    from neurospatial.animation._export import output_times
 
     clock = scene.frame_times
     field = next(
         (f for f in scene.fields.values() if np.array_equal(f.times, clock)), None
     )
-    if field is None:
+    # Roundoff in the sampling rate (60.0000001 for 60 Hz) is not a cap.
+    capped = needed > fps * (1 + 1e-9)
+    n_rows = skipped = 0
+    if field is not None:
+        n_rows = len(field)
+        times, _ = output_times(clock, fps=fps, speed=speed)
+        skipped = n_rows - len(field._rows_shown(times))
+    if not skipped and (field is not None or not capped):
         return
-    drawing = {"dpi", "figsize"}
-    plan = prepare_export(
-        path, clock, **{k: v for k, v in options.items() if k not in drawing}
-    )
-    skipped = len(field) - len(field._rows_shown(plan.times))
-    if not skipped:
-        return
-    warnings.warn(
-        f"{skipped:,} of {len(field):,} field rows are shown in no frame of the "
-        f"file, whose frames are {options['speed'] / options['fps']:.4g} s of recording apart: a row is "
-        "skipped when the next one follows sooner than that, or when a gap "
-        "longer than max_gap follows it, since it then shows at its own time "
-        "only. For a decoding result, Animation.from_decoding(result) shows each "
-        "row over its whole time bin; Animation.export(path, fps=...) sets a "
-        "higher frame rate.",
-        UserWarning,
-        stacklevel=_external_stacklevel(),
-    )
+    if capped:
+        message = (
+            f"speed={speed:g} would need {needed:.6g} fps; the file is written at "
+            f"max_playback_fps={fps:g}, so it skips rows between output frames. "
+            "Raise max_playback_fps or lower speed to keep every row."
+        )
+    else:
+        message = (
+            f"{skipped:,} of {n_rows:,} field rows are shown in no frame of "
+            f"the file, whose frames are {speed / fps:.4g} s of recording apart: "
+            "rows closer together than that can fall between two frames, and a "
+            "row before a gap longer than max_gap shows at its own time only. "
+            "For a decoding result, Animation.from_decoding(result) shows each "
+            "row over its whole time bin; Animation.export(path, fps=...) sets a "
+            "higher frame rate."
+        )
+    warnings.warn(message, UserWarning, stacklevel=_external_stacklevel())
 
 
 def _check_save_path(backend: str, save_path: Any) -> None:
