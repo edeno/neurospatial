@@ -2,7 +2,8 @@
 
 A polar environment's axes are ``(distance, angle)`` around the animal, so an
 allocentric heading arrow, a pose, an object-vector line or a camera frame
-drawn on them would look plausible and mean nothing.
+drawn on them would look plausible and mean nothing. Rows already in
+``(distance, angle)`` are drawn, with the angle on a circle.
 """
 
 from __future__ import annotations
@@ -12,8 +13,11 @@ import pytest
 
 from neurospatial import Environment
 from neurospatial._exceptions import CartesianOnlyError
+from neurospatial.animation import Animation
+from neurospatial.animation._prepared import PreparedScene
 from neurospatial.animation.overlays import (
     BodypartOverlay,
+    EventOverlay,
     HeadDirectionOverlay,
     ObjectVectorOverlay,
     PositionOverlay,
@@ -69,3 +73,61 @@ def test_position_overlay_draws_polar_rows(polar):
     )
 
     np.testing.assert_allclose(data.positions[0].data, POLAR_ROWS)
+
+
+class TestAngleAcrossTheEdgeOfTheRange:
+    """An object passing behind the animal, from +3.1 to -3.1 rad."""
+
+    TIMES = np.array([0.0, 0.1, 0.2])
+    ROWS = np.array([[20.0, 3.0], [20.0, 3.1], [20.0, -3.1]])
+
+    def scene(self, polar, *overlays, times=TIMES):
+        return Animation(
+            polar,
+            np.ones((len(times), polar.n_bins)),
+            frame_times=times,
+            overlays=list(overlays),
+        )
+
+    def test_a_sample_between_them_stays_behind_the_animal(self, polar):
+        overlay = PositionOverlay(self.ROWS, times=self.TIMES, trail_length=5)
+        with self.scene(polar, overlay) as scene:
+            prepared = PreparedScene(scene)
+            position = scene._overlay_data.positions[0]
+            between = prepared.sample(position, position.data, 0.125).copy()
+            segments, _ = prepared.trail(position, 0.2)
+        # A quarter of the way along the short turn of 0.083 rad through pi.
+        np.testing.assert_allclose(between, [20.0, 3.1 + (2 * np.pi - 6.2) / 4])
+        # The trail does not cross the plot to reach the other side.
+        np.testing.assert_array_equal(segments, [self.ROWS[:2]])
+
+    @pytest.mark.parametrize("fraction", [0.25, 0.75])
+    def test_resampling_and_events_agree(self, polar, fraction):
+        time = 0.1 + 0.1 * fraction
+        turned = 3.1 + (2 * np.pi - 6.2) * fraction
+        expected = turned if turned <= np.pi else turned - 2 * np.pi
+        events = EventOverlay(
+            np.array([time]), positions=self.ROWS, position_times=self.TIMES
+        )
+        overlay = PositionOverlay(self.ROWS, times=self.TIMES)
+        with self.scene(polar, overlay, events) as scene:
+            data = scene._overlay_data
+            on_clock = data.positions[0].on_clock(np.array([0.1, time]))
+            np.testing.assert_allclose(on_clock.data[1], [20.0, expected])
+            np.testing.assert_allclose(
+                data.events[0].event_positions["event"], [[20.0, expected]]
+            )
+
+    def test_a_range_from_zero_to_a_full_turn_keeps_its_own_angles(self):
+        env = Environment.from_polar_egocentric(
+            distance_range=(0.0, 40.0),
+            angle_range=(0.0, 2 * np.pi),
+            distance_bin_size=10.0,
+            angle_bin_size=np.pi / 4,
+        )
+        rows = np.array([[20.0, 3.0], [20.0, 3.4], [20.0, 6.2]])
+        with self.scene(env, PositionOverlay(rows, times=self.TIMES)) as scene:
+            position = scene._overlay_data.positions[0]
+            data = position.on_clock(np.array([0.05, 0.15])).data
+        # Behind the animal is the middle of this range, not its edge.
+        np.testing.assert_allclose(data[:, 1], [3.2, 4.8])

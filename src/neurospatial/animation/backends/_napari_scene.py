@@ -246,6 +246,9 @@ class NapariScene:
         self._inflight: Future[Any] | None = None
         self._pending: tuple[int, float] | None = None
         self._generation = 0
+        # The generation of the frame on screen: playback that continues from
+        # it shows the events since then.
+        self._shown_generation = -1
         self._capturing = False
         self.last_error: BaseException | None = None
         self.viewer: Any = options.get("viewer")
@@ -830,7 +833,9 @@ class NapariScene:
             raise ValueError(msg)
         return time
 
-    def _prepare(self, time: float) -> _PreparedFrame:
+    def _prepare(
+        self, time: float, event_window: tuple[float, float] | None = None
+    ) -> _PreparedFrame:
         """Sample, read and lay out every layer and panel; no Qt or artists.
 
         Runs on the worker thread. Decoders and lazy source adapters need not
@@ -838,6 +843,7 @@ class NapariScene:
         share the scene's source lock.
         """
         with self._helper.source_lock:
+            self._helper.event_window = event_window
             return _PreparedFrame(
                 [update.prepare(time) for update in self._updates],
                 self._panels.prepare(time) if self._panels is not None else None,
@@ -847,7 +853,7 @@ class NapariScene:
         """Assign prepared data to the layers and panels, on the GUI thread."""
         for update, prepared in zip(self._updates, samples.layers, strict=True):
             update.apply(prepared)
-        self._time = time
+        self._time, self._shown_generation = time, self._generation
         self.time_control.blockSignals(True)
         try:
             self.time_control.setValue(time)
@@ -863,11 +869,17 @@ class NapariScene:
         self._generation += 1
         self._pending = None
 
-    def seek(self, time: float) -> None:
-        """Synchronously prepare and apply an exact recording-time observation."""
+    def seek(
+        self, time: float, event_window: tuple[float, float] | None = None
+    ) -> None:
+        """Synchronously prepare and apply an exact recording-time observation.
+
+        ``event_window`` is the recording time a captured frame of an export
+        stands for.
+        """
         time = self._validate_time(time)
         self._invalidate_pending()
-        self._apply(time, self._prepare(time))
+        self._apply(time, self._prepare(time, event_window))
         if self.timer.isActive():
             self._play_origin, self._play_started = time, monotonic()
 
@@ -891,7 +903,10 @@ class NapariScene:
 
     def _submit(self, request: tuple[int, float]) -> None:
         generation, time = request
-        future = self._executor.submit(self._prepare, time)
+        # Playback skips recording time between frames; a scrub starts anew.
+        playing = generation == self._shown_generation and self._time <= time
+        window = (self._time, time) if playing else None
+        future = self._executor.submit(self._prepare, time, window)
         self._inflight = future
         bridge = self._bridge
 
@@ -975,13 +990,15 @@ class NapariScene:
             self._capturing = was_capturing
             self.restore_state(state)
 
-    def capture_frame(self, time: float) -> np.ndarray:
+    def capture_frame(
+        self, time: float, event_window: tuple[float, float] | None = None
+    ) -> np.ndarray:
         from qtpy.QtWidgets import QApplication
 
         if not self._capturing:
             with self.capture_session() as capture:
-                return cast("np.ndarray", capture(time))
-        self.seek(time)
+                return cast("np.ndarray", capture(time, event_window))
+        self.seek(time, event_window)
         # Process pending native layer/camera draws before a blocking screenshot.
         QApplication.processEvents()
         frame = np.asarray(self.viewer.screenshot(canvas_only=True))[..., :3].copy()

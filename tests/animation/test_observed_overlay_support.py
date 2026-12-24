@@ -104,11 +104,12 @@ def test_pose_and_heading_missingness_are_independent(env):
             .on_clock(query)
         )
     assert np.isnan(headings.data[1:4]).all()
-    exact = HeadDirectionOverlay(np.array([3 * np.pi, -3.0]), np.array([0.0, 0.2]))
+    unwrapped = np.array([3 * np.pi, 4 * np.pi - 3.0])
+    exact = HeadDirectionOverlay(unwrapped, np.array([0.0, 0.2]))
     clock = np.array([0.0, 0.1, 0.2])
     aligned = exact.convert_to_data(clock, 3, env).on_clock(clock).data
     assert aligned[0] == 3 * np.pi
-    assert abs(aligned[1]) > 3.0
+    assert np.cos(aligned[1]) < np.cos(3.0)
 
 
 def test_object_vectors_follow_missing_position_and_declared_break(env):

@@ -25,12 +25,17 @@ from neurospatial.animation._region_names import shown_region_names
 if TYPE_CHECKING:
     from neurospatial.animation._view import AnimationView
     from neurospatial.animation.overlays import OverlayProtocol
-    from neurospatial.animation.scene import AnimationField
+    from neurospatial.animation.scene import Animation, AnimationField
     from neurospatial.environment import Environment
 
 # Playback speed limits
 MAX_PLAYBACK_FPS: int = 60  # Display refresh rate limit
 DEFAULT_SPEED: float = 1.0  # Real-time by default
+
+# An interval of frame_times this many times the usual one is a gap, and a
+# file with at least this share of its frames in gaps gets a warning.
+_LONG_GAP: float = 10.0
+_GAP_SHARE: float = 0.1
 
 # Options that build the scene's fields and panels; every backend uses them.
 _SCENE_OPTIONS = frozenset(
@@ -416,14 +421,19 @@ def animate_fields(
         Positions, pose, head direction, video, events, signals, spike
         rasters, epochs and object vectors drawn on each field.
     frame_times : ndarray, shape (n_frames,)
-        Strictly increasing time of each field row, in seconds.
+        Strictly increasing time of each field row, in seconds. A row is shown
+        from its time on, so pass the start of the time it stands for. The
+        times of a decoding result are bin centers; animate it with
+        :meth:`Animation.from_decoding`, which shows each row over its bin.
     speed : float, default=1.0
         Playback speed relative to real time.
     max_playback_fps : int, default=60
         Highest frame rate shown or written. Output frames advance
         ``speed / fps`` recording seconds, where ``fps`` is the sampling rate
-        of ``frame_times`` times ``speed``, capped at this value. A capped
-        export keeps ``speed`` and skips the rows between output frames.
+        of ``frame_times``, gaps aside, times ``speed``, capped at this value.
+        A capped export keeps ``speed`` and skips the rows between output
+        frames. A warning says when a file skips rows, or when gaps in
+        ``frame_times`` fill much of it.
     max_gap : float or None, default=1.0
         Longest interval, in seconds, over which a field row is held until
         the next one; across longer gaps the field shows as missing. Pass
@@ -521,8 +531,7 @@ def animate_fields(
 
     # Output frames advance speed / fps recording seconds: one per row at the
     # sampling rate of frame_times, unless that exceeds max_playback_fps.
-    duration = float(frame_times[-1] - frame_times[0])
-    rate = (len(frame_times) - 1) / duration if duration > 0 else None
+    rate = _sampling_rate(frame_times)
     fps = (
         float(max_playback_fps)
         if rate is None
@@ -552,6 +561,7 @@ def animate_fields(
         **scene_options,
     )
     if backend in ("video", "html"):
+        _warn_about_gaps(frame_times, step=speed / fps)
         if rate is not None and rate * speed > max_playback_fps:
             warnings.warn(
                 f"speed={speed:g} would need {rate * speed:.0f} fps; the file is "
@@ -561,14 +571,14 @@ def animate_fields(
                 UserWarning,
                 stacklevel=_external_stacklevel(),
             )
+        options.update(
+            fps=fps, speed=speed, overwrite=bool(options.pop("overwrite", False))
+        )
+        path = options.pop("save_path")
         with scene:
-            return scene.export(
-                options.pop("save_path"),
-                fps=fps,
-                speed=speed,
-                overwrite=bool(options.pop("overwrite", False)),
-                **options,
-            )
+            if rate is None or rate * speed <= max_playback_fps:
+                _warn_about_skipped_rows(scene, path, options)
+            return scene.export(path, **options)
     options.pop("overwrite", None)
     try:
         if backend == "napari":
@@ -587,6 +597,78 @@ def animate_fields(
         scene.__exit__(type(error), error, error.__traceback__)
         raise
     return view
+
+
+def _sampling_rate(frame_times: NDArray[np.float64]) -> float | None:
+    """Rows per second while recording, or None for a single row.
+
+    The mean over the intervals up to 1.5 times the median one, so a pause in
+    the recording does not lower it. The median alone would carry the roundoff
+    of one interval, which at Unix timestamps adds up to skipped rows.
+    """
+    intervals = np.diff(frame_times)
+    if not len(intervals):
+        return None
+    usual = intervals[intervals <= 1.5 * np.median(intervals)]
+    return len(usual) / float(usual.sum())
+
+
+def _warn_about_gaps(frame_times: NDArray[np.float64], *, step: float) -> None:
+    """Warn when much of a file, one frame per ``step`` seconds, is gaps."""
+    intervals = np.diff(frame_times)
+    if not len(intervals):
+        return
+    usual = float(np.median(intervals))
+    gaps = intervals[intervals > _LONG_GAP * usual]
+    # A gap's row keeps its own usual interval.
+    missing = float((gaps - usual).sum())
+    share = missing / float(frame_times[-1] - frame_times[0])
+    if share < _GAP_SHARE:
+        return
+    warnings.warn(
+        f"About {share:.0%} of the file, {missing / step:,.0f} frames, falls in "
+        f"{len(gaps)} gap(s) of frame_times, up to {gaps.max():.4g} s where rows "
+        f"are usually {usual:.4g} s apart: these frames show no new row, and none "
+        "at all across a gap longer than max_gap. To write only the recorded "
+        "parts, build neurospatial.animation.Animation(env, fields, "
+        "frame_times=...) once and export each part with "
+        "scene.export(path, time_range=(start, stop)), or choose events with "
+        "scene.inspect_events(events).",
+        UserWarning,
+        stacklevel=_external_stacklevel(),
+    )
+
+
+def _warn_about_skipped_rows(
+    scene: Animation, path: str | Path, options: Mapping[str, Any]
+) -> None:
+    """Warn when ``scene.export(path, **options)`` shows some rows in no frame."""
+    from neurospatial.animation._export import prepare_export
+
+    clock = scene.frame_times
+    field = next(
+        (f for f in scene.fields.values() if np.array_equal(f.times, clock)), None
+    )
+    if field is None:
+        return
+    drawing = {"dpi", "figsize"}
+    plan = prepare_export(
+        path, clock, **{k: v for k, v in options.items() if k not in drawing}
+    )
+    skipped = len(field) - len(field._rows_shown(plan.times))
+    if not skipped:
+        return
+    warnings.warn(
+        f"{skipped:,} of {len(field):,} field rows are shown in no frame of the "
+        f"file, whose frames are {options['speed'] / options['fps']:.4g} s of recording apart: a row is "
+        "skipped when the next one follows sooner than that, or when a gap "
+        "longer than max_gap follows it, since it then shows at its own time "
+        "only. For a decoding result, Animation.from_decoding(result) shows each "
+        "row over its whole time bin; Animation.export(path, fps=...) sets a "
+        "higher frame rate.",
+        UserWarning,
+        stacklevel=_external_stacklevel(),
+    )
 
 
 def _check_save_path(backend: str, save_path: Any) -> None:

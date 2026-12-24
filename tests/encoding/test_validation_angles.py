@@ -33,7 +33,7 @@ def session() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     ids=["signed", "zero-to-two-pi", "with-nan", "all-nan", "beyond-360"],
 )
 def test_radian_ranges_do_not_warn(angles) -> None:
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
+    from neurospatial._validation import warn_if_angles_look_like_degrees
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -44,7 +44,7 @@ def test_radian_ranges_do_not_warn(angles) -> None:
     "angles", [np.array([0.0, 90.0, 359.0]), np.array([-180.0, 0.0, 179.0])]
 )
 def test_degree_ranges_warn(angles) -> None:
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
+    from neurospatial._validation import warn_if_angles_look_like_degrees
 
     with pytest.warns(UserWarning, match=r"np\.radians\(headings\)"):
         warn_if_angles_look_like_degrees(angles, name="headings", context="f")
@@ -63,7 +63,7 @@ def turning_headings() -> np.ndarray:
 
 def test_unwrapped_radians_do_not_warn(turning_headings) -> None:
     """Unwrapped radians stay continuous: no step between samples exceeds π."""
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
+    from neurospatial._validation import warn_if_angles_look_like_degrees
 
     assert 2 * np.pi < np.abs(turning_headings).max() <= 360.0
     with warnings.catch_warnings():
@@ -83,7 +83,7 @@ def test_unwrapped_radians_do_not_warn(turning_headings) -> None:
 )
 def test_degree_sessions_warn(turning_headings, to_degrees) -> None:
     """Degree headings jump by more than π between samples, wrapped or not."""
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
+    from neurospatial._validation import warn_if_angles_look_like_degrees
 
     with pytest.warns(UserWarning, match="look like degrees"):
         warn_if_angles_look_like_degrees(

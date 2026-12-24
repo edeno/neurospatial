@@ -657,10 +657,10 @@ class _PositionTime:
         for graphic in (self.mesh, self.paths):
             if graphic is not None:
                 self.subplot.delete_graphic(graphic)
-        # Columns a window can hold: the samples within it and the one held
-        # into it from before its start.
-        times = self.field.times
-        self.n_columns = min(len(times), _most_within(times, window) + 1)
+        # Columns a window can hold: the rows whose time starts within it and
+        # the one shown into it from before its start.
+        starts = self.field._starts
+        self.n_columns = min(len(starts), _most_within(starts, window) + 1)
         # Each cell's corners, counterclockwise from its start at its bin's
         # lower edge: the bins are fixed, and each update moves the times.
         n_bins = len(self.lower)
@@ -1754,15 +1754,21 @@ class FastplotlibAnimation:
 
     def _read(self, time: float) -> _Frame:
         """What the slider's ``time`` shows; runs on a worker thread."""
-        return self._prepare(time + self._start)
+        time += self._start
+        # On an uneven clock a played step can pass over a frame.
+        playing = playback_state(self.widget).get("time", False)
+        return self._prepare(time, (time - self._step, time) if playing else None)
 
-    def _prepare(self, time: float) -> _Frame:
+    def _prepare(
+        self, time: float, event_window: tuple[float, float] | None = None
+    ) -> _Frame:
         """Read and sample every layer at recording ``time``.
 
         The scene's source lock serializes these reads with other views,
         exports and this view's own GUI-thread reads.
         """
         with self._source_lock:
+            self._prepared.event_window = event_window
             return _Frame(time, [layer.prepare(time) for layer in self._updates])
 
     def _show(
@@ -1827,7 +1833,7 @@ class FastplotlibAnimation:
         }
 
     @contextmanager
-    def capture_session(self) -> Iterator[Callable[[float], NDArray[np.uint8]]]:
+    def capture_session(self) -> Iterator[Callable[..., NDArray[np.uint8]]]:
         """Capture the native figure synchronously, then restore viewer state.
 
         The yielded callable takes absolute recording times and returns RGB
@@ -1847,7 +1853,9 @@ class FastplotlibAnimation:
         cameras = [(plot.camera, plot.camera.get_state()) for plot in self.figure]
         first, last = (float(t) for t in self._prepared.scene.frame_times[[0, -1]])
 
-        def update(time: float) -> None:
+        def update(
+            time: float, event_window: tuple[float, float] | None = None
+        ) -> None:
             if self._closed:
                 msg = "This animation was closed during capture."
                 raise RuntimeError(msg)
@@ -1856,17 +1864,19 @@ class FastplotlibAnimation:
             time = float(np.clip(time, first, last))
             shown = time - self._start
             self.widget.indices = {"time": shown}
-            self._show(shown, self._prepare(time))
+            self._show(shown, self._prepare(time, event_window))
             mark_displayed(self._frames, shown)
             for graphic, was_paused in zip(graphics, paused, strict=True):
                 if graphic is not self._frames and not was_paused:
                     update_graphic(graphic)
 
-        def capture(time: float) -> NDArray[np.uint8]:
+        def capture(
+            time: float, event_window: tuple[float, float] | None = None
+        ) -> NDArray[np.uint8]:
             if not np.isfinite(time):
                 msg = "time must be a finite recording time in seconds."
                 raise ValueError(msg)
-            update(time)
+            update(time, event_window)
             # force_draw works on GUI, notebook and offscreen canvases. It
             # submits all updated GPU buffers before the snapshot reads back.
             self.figure.canvas.force_draw()

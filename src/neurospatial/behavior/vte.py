@@ -673,7 +673,7 @@ def head_sweep_magnitude(headings: NDArray[np.float64]) -> float:
     >>> head_sweep_magnitude(np.array([0.5, np.nan]))
     nan
     """
-    from neurospatial.encoding._validation import warn_if_angles_look_like_degrees
+    from neurospatial._validation import warn_if_angles_look_like_degrees
 
     headings = np.asarray(headings, dtype=np.float64)
     warn_if_angles_look_like_degrees(

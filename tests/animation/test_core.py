@@ -18,6 +18,7 @@ from PIL import Image
 
 from neurospatial import Environment, Regions
 from neurospatial.animation import AnimationView
+from neurospatial.animation._export import prepare_export
 from neurospatial.animation.core import (
     MAX_PLAYBACK_FPS,
     _auto_reason,
@@ -335,6 +336,99 @@ class TestExports:
                 dpi=20,
             )
         assert not [w for w in record if "max_playback_fps" in str(w.message)]
+
+    @staticmethod
+    def exported(env, times, tmp_path, **options):
+        """The rate of a file and the rows its frames show, and the warnings.
+
+        Each row holds its own number, so a frame tells which row it shows.
+        """
+        import warnings
+
+        calls = []
+
+        def export(scene, path, **kwargs):
+            calls.append((scene, kwargs))
+            plan = prepare_export(path, scene.frame_times, **kwargs)
+            shown = [scene.fields["field"].sample(time)[0] for time in plan.times]
+            calls.append((plan, np.array(shown)))
+            return Path(path)
+
+        rows = np.repeat(np.arange(len(times), dtype=float)[:, None], env.n_bins, 1)
+        with (
+            warnings.catch_warnings(record=True) as record,
+            patch.object(Animation, "export", export),
+        ):
+            warnings.simplefilter("always")
+            animate_fields(
+                env,
+                {"field": rows},
+                frame_times=times,
+                **{"save_path": tmp_path / "a.mp4", **options},
+            )
+        plan, shown = calls[1]
+        return plan, shown, record
+
+    @pytest.mark.parametrize("speed", [1.0, 0.1])
+    def test_pauses_do_not_slow_the_file_down(self, env, tmp_path, speed):
+        """Two runs at 10 Hz with a 5 min pause between them."""
+        run = np.arange(600) / 10
+        times = np.r_[run, 360 + run]
+        plan, shown, record = self.exported(env, times, tmp_path, speed=speed)
+        assert plan.fps == pytest.approx(10 * speed)
+        # The last row before the pause holds at its own time only.
+        assert set(range(1200)) - set(shown[np.isfinite(shown)]) <= {599}
+        (warning,) = [w for w in record if "gap" in str(w.message)]
+        assert warning.filename.endswith("test_core.py")
+        blank = int(np.isnan(shown).sum())
+        assert blank == pytest.approx(3000, abs=2)
+        assert "About 71% of the file, 3,000 frames" in str(warning.message)
+        assert "1 gap(s)" in str(warning.message)
+        assert "time_range=(start, stop)" in str(warning.message)
+
+    def test_rows_in_short_events_are_shown(self, env, tmp_path):
+        """20 ripples of six 20 ms bins, 10 s apart at varying phase."""
+        starts = 10.0 * np.arange(20) + np.random.default_rng(0).uniform(0, 1, 20)
+        times = (starts[:, None] + 0.02 * np.arange(6)).ravel()
+        plan, shown, record = self.exported(env, times, tmp_path, speed=0.1)
+        assert plan.fps == pytest.approx(5.0)
+        rows = set(shown[np.isfinite(shown)])
+        # Every row but the last of an event, which has no row to hold until.
+        assert rows >= {row for row in range(120) if row % 6 != 5}
+        assert any("falls in 19 gap(s)" in str(w.message) for w in record)
+        (skipped,) = [w for w in record if "are shown in no frame" in str(w.message)]
+        assert f"{120 - len(rows)} of 120 field rows" in str(skipped.message)
+        assert "from_decoding" in str(skipped.message)
+
+    def test_the_gap_warning_precedes_the_html_size_refusal(self, env, tmp_path):
+        times = np.r_[np.arange(10) / 10, 1000 + np.arange(10) / 10]
+        with (
+            pytest.warns(UserWarning, match=r"falls in 1 gap\(s\)"),
+            pytest.raises(ValueError, match="max_html_frames"),
+        ):
+            animate_fields(
+                env, _fields(env, 20), frame_times=times, save_path=tmp_path / "a.html"
+            )
+        assert not list(tmp_path.iterdir())
+
+    def test_rows_closer_than_the_frames_are_reported(self, env, tmp_path):
+        """Bins of two widths: the file cannot show each of the short ones."""
+        times = np.r_[0, np.cumsum(np.tile([0.1, 0.1, 0.1, 0.03, 0.03], 20))]
+        _, shown, record = self.exported(env, times, tmp_path)
+        (warning,) = record
+        skipped = len(times) - len(set(shown[np.isfinite(shown)]))
+        assert skipped > 0
+        assert f"{skipped} of 101 field rows are shown in no frame" in str(
+            warning.message
+        )
+
+    @pytest.mark.parametrize("origin", [0.0, 1.7e9])
+    def test_even_sampling_shows_every_row_at_any_origin(self, env, tmp_path, origin):
+        """Roundoff in session timestamps does not add up to a skipped row."""
+        times = origin + np.arange(30_000) * 0.0217
+        _, shown, record = self.exported(env, times, tmp_path)
+        np.testing.assert_array_equal(shown, np.arange(30_000))
+        assert not record
 
     def test_auto_exports_a_gif_suffix_as_video(self, env, tmp_path):
         import imageio.v3 as iio

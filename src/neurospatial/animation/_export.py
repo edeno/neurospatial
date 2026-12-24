@@ -64,6 +64,8 @@ class _ExportPlan:
     times: NDArray[np.float64]
     fps: float
     overwrite: bool
+    # The last recording time the file covers, less than one step after times.
+    until: float
     n_workers: int = 1
     title: str = "Animation"
     # Video encoding.
@@ -99,9 +101,26 @@ class _ExportPlan:
             )
             raise ImportError(msg)
 
-    def write(self, render_frame: Callable[[float], NDArray[np.uint8]]) -> Path:
-        """Render each output time in order, then publish the finished file."""
-        return self.write_frames(render_frame(float(time)) for time in self.times)
+    def steps(self) -> list[tuple[float, tuple[float, float]]]:
+        """Each output time and the recording time its frame stands for.
+
+        ``(after, until]`` runs from the frame before to the frame itself,
+        and for the last frame to the end of the exported range, so together
+        the frames cover the whole range whatever their spacing.
+        """
+        times = [float(time) for time in self.times]
+        after = [times[0], *times[:-1]]
+        until = [*times[:-1], max(times[-1], self.until)]
+        return list(zip(times, zip(after, until, strict=True), strict=True))
+
+    def write(
+        self,
+        render_frame: Callable[[float, tuple[float, float]], NDArray[np.uint8]],
+    ) -> Path:
+        """Render each output step in order, then publish the finished file."""
+        return self.write_frames(
+            render_frame(time, window) for time, window in self.steps()
+        )
 
     def write_frames(self, frames: Iterable[NDArray[np.uint8]]) -> Path:
         """Write frames for ``times`` without publishing a partial file.
@@ -566,6 +585,7 @@ def prepare_export(
         times,
         float(fps),
         overwrite,
+        float(bounds[1] if inclusive else np.nextafter(bounds[1], -np.inf)),
         n_workers=int(n_workers),
         title=title or path.stem,
         codec=resolved_codec,

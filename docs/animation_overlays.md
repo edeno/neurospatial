@@ -6,7 +6,7 @@ Visualize animal behavior alongside spatial field dynamics using flexible overla
 
 ```python
 from neurospatial import Environment
-from neurospatial.animation import PositionOverlay
+from neurospatial.animation import Animation, PositionOverlay
 from neurospatial.decoding import decode_session
 
 # positions: (n_samples, 2) tracking in cm; times: (n_samples,) seconds;
@@ -23,14 +23,16 @@ position_overlay = PositionOverlay(
     trail_length=5,
 )
 
-# One posterior row per 25 ms decoding bin, with the animal drawn over it
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    overlays=[position_overlay],
-    backend="napari",  # or "widget", "fastplotlib", or save_path="clip.mp4"
-)
+# Each posterior over its own 25 ms decoding bin, with the animal drawn over it
+scene = Animation.from_decoding(result, overlays=[position_overlay])
+scene.show(backend="napari")  # or "widget", "fastplotlib"
+scene.export("clip.mp4")
 ```
+
+`result.times` are the centers of the decoding bins, and
+`Animation.from_decoding` shows each posterior over its whole bin. For fields
+you computed yourself, `env.animate_fields(fields, frame_times=...)` holds each
+row from its time until the next one; pass the start of each row's time.
 
 ## Overview
 
@@ -218,6 +220,11 @@ env.animate_fields(
 - `z_order`: Draw order relative to field - `"above"` (default) or `"below"`
 - `crop`: Crop region `(x, y, width, height)` in pixels (default: `None`)
 - `downsample`: Spatial downsampling factor, e.g., 2 = half resolution (default: `1`)
+- `max_gap`: Longest interval between two video frames, in seconds, across which
+  the nearest frame is shown (default: `"auto"`, 1 s or three median frame
+  intervals, whichever is longer). While the camera was off for longer, no
+  frame is shown
+- `break_before`: Boolean array marking frames that start a new recording
 
 **Best practices:**
 
@@ -242,20 +249,18 @@ read against a decoded posterior. Sort the rows by place-field peak to see a
 sequence as a diagonal:
 
 ```python
-from neurospatial.animation import SpikeRasterOverlay
+from neurospatial.animation import Animation, SpikeRasterOverlay
 from neurospatial.encoding import compute_spatial_rates
 
 rates = compute_spatial_rates(env, spike_times, times, positions)
 # Along the track; on a 1-D environment use rates.peak_locations()[:, 0].
 order = np.argsort(env.to_linear(rates.peak_locations()))
 
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    backend="fastplotlib",
+Animation.from_decoding(
+    result,
     window_seconds=1.0,  # every panel drawn against time
     overlays=[SpikeRasterOverlay(spike_times, order=order, rates=rates.firing_rates)],
-)
+).show(backend="fastplotlib")
 ```
 
 `order` lists the units from the bottom row up. Hovering anywhere in a row
@@ -281,15 +286,12 @@ the current time is in ("ripple 3 of 120"), and N and Shift+N
 jump to the start of the next and previous epoch (or event).
 
 ```python
-from neurospatial.animation import EpochOverlay
+from neurospatial.animation import Animation, EpochOverlay, SpikeRasterOverlay
 
 ripples = EpochOverlay(ripple_times, label="ripple")  # (n_ripples, 2) seconds
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
-    backend="fastplotlib",
-    overlays=[ripples, SpikeRasterOverlay(spike_times, order=order)],
-)
+Animation.from_decoding(
+    result, overlays=[ripples, SpikeRasterOverlay(spike_times, order=order)]
+).show(backend="fastplotlib")
 ```
 
 For non-local or replay periods, the lab's decoding figures shade red:
@@ -372,7 +374,11 @@ env.animate_fields(
 - **Linear interpolation** for smooth trajectories
 - **NaN extrapolation** outside overlay time range (scientifically correct)
 - **Warnings** for partial temporal overlap (<50%)
-- **Errors** for zero temporal overlap
+- **Errors** for zero temporal overlap of a sampled overlay (position, pose,
+  heading, object vectors, video)
+- **Warnings** when all of an overlay's events, spikes, epochs or time-series
+  samples lie before or after the animation; no events inside a selected window
+  is otherwise ordinary and says nothing
 
 ### Frame Times
 
@@ -466,6 +472,11 @@ The calibration transform handles the coordinate conversion, including:
 1. **Y-axis flip**: Video origin (top-left) → Environment origin (bottom-left)
 2. **Scale**: Pixels → centimeters → environment metric units
 3. **Rotation/Translation**: If camera and arena are not perfectly aligned
+
+A calibration belongs to one frame size: the full frame of the video it was
+measured on, before any `crop` or `downsample`. An overlay whose video has
+another frame size, such as a downsampled copy of the calibrated recording, is
+refused. Calibrate on the copy, or overlay the original with `downsample=2`.
 
 `VideoCalibration` always stores a pixel-to-centimeter transform. Overlay
 preparation converts it to `env.units`, so the same calibration can be used
@@ -598,6 +609,7 @@ from neurospatial import Regions
 
 from neurospatial import Environment
 from neurospatial.animation import (
+    Animation,
     PositionOverlay,
     BodypartOverlay,
     HeadDirectionOverlay,
@@ -666,15 +678,12 @@ direction_overlay = HeadDirectionOverlay(
 )
 
 # Animate with all overlays; each overlay keeps its own clock
-env.animate_fields(
-    result.posterior,
-    frame_times=result.times,
+Animation.from_decoding(
+    result,
     overlays=[position_overlay, pose_overlay, direction_overlay],
     show_regions=["goal"],
     region_alpha=0.4,
-    colorbar_label="Probability",
-    save_path="behavior_analysis.mp4",
-)
+).export("behavior_analysis.mp4")
 ```
 
 Each frame of the video is labeled with its recording time.
@@ -895,8 +904,9 @@ env.animate_fields(
 **Possible causes:**
 
 1. **The overlay is outside the shown time**
-   - An overlay draws nothing before its first sample, after its last, or
-     across a gap longer than its `max_gap`
+   - A sampled overlay (position, pose, heading, object vectors, time series,
+     video) draws nothing before its first sample, after its last, or across a
+     gap longer than its `max_gap`
 
 2. **Temporal misalignment**
    - Overlay time range doesn't overlap with frame times
@@ -1100,6 +1110,8 @@ class VideoOverlay:
     z_order: Literal["below", "above"] = "above"
     crop: tuple[int, int, int, int] | None = None  # (x, y, w, h)
     downsample: int = 1
+    max_gap: float | Literal["auto"] | None = "auto"    # Longest gap shown (s)
+    break_before: NDArray[np.bool_] | None = None       # Pauses in recording
 ```
 
 ### VideoCalibration
@@ -1145,7 +1157,8 @@ def animate_fields(
 ```
 
 - `overlays`: List of overlay instances, each on its own clock
-- `frame_times`: Time of each field row, in seconds (required)
+- `frame_times`: Time of each field row, in seconds (required); each row is
+  shown from its time on
 - `max_gap`: Longest interval over which a field row is held; longer gaps
   show as missing
 - `show_regions`: Display named regions (bool for all, list for specific)

@@ -34,8 +34,17 @@ if TYPE_CHECKING:
     from neurospatial.animation.scene import Animation, AnimationField
 
 
+# Float64 steps by which repeated addition can miss a recording time.
+_TIME_ROUNDOFF = 4
+
+EventWindow = tuple[float, float]
+
+
 class _EventRecords(NamedTuple):
-    """One event type's located events in time order, with their frames."""
+    """One event type's located events in time order, with their frames.
+
+    ``frames`` holds the first scene frame at or after each event.
+    """
 
     times: NDArray[np.float64]
     frames: NDArray[np.int_]
@@ -164,6 +173,7 @@ def iter_observation_clocks(scene: Animation) -> Iterator[np.ndarray]:
     """
     for field in scene.fields.values():
         yield field.times
+        yield field._starts
     data = scene._overlay_data
     for item in chain(data.sampled(), data.timeseries):
         yield item.times
@@ -344,10 +354,7 @@ class PreparedScene:
                 order = located[np.argsort(times[located], kind="stable")]
                 self._event_records[id(events), name] = _EventRecords(
                     times[order],
-                    np.maximum(
-                        np.searchsorted(scene.frame_times, times[order], "right") - 1,
-                        0,
-                    ),
+                    events.event_frame_indices[name][order],
                     positions[order],
                 )
         data = scene._overlay_data
@@ -383,6 +390,11 @@ class PreparedScene:
         # Seconds every time panel shows; a view may change it, as
         # fastplotlib's [ and ] keys do.
         self.window_seconds = scene.window_seconds
+        # The recording time the next frame stands for, (after, until], when
+        # it follows another one: events in it are shown even if a step this
+        # long passes over the scene frames that would hold them. None for a
+        # frame on its own.
+        self.event_window: EventWindow | None = None
         self.track_env = scene.env if scene.track is None else scene.track
         self.track_extents = _track_extents(self.track_env)
         # The track's mesh rows: their edges, and each bin's row.
@@ -548,6 +560,8 @@ class PreparedScene:
         """Consecutive valid samples in ``[start, stop)`` across a supported gap.
 
         One pair per gap: the interval that ends at a valid sample names it.
+        On a polar environment, samples on either side of the angle range's
+        edge are not joined.
         """
         intervals = np.arange(start, max(start, stop - 1))
         first, _ = self.gap_ends(position.sample_valid)
@@ -555,8 +569,12 @@ class PreparedScene:
             position.interval_valid[intervals] & position.sample_valid[intervals + 1]
         ]
         starts = first[ends]
-        inside = starts >= start
-        return starts[inside], ends[inside] + 1
+        joined = starts >= start
+        if position.angle_center is not None:
+            # A step across the edge of the angle range has no straight line.
+            angles = position.data[:, 1]
+            joined &= np.abs(angles[ends + 1] - angles[starts]) <= np.pi
+        return starts[joined], ends[joined] + 1
 
     def trail_capacity(self, position: Any) -> int:
         """The most samples any trail of ``position`` holds."""
@@ -602,35 +620,40 @@ class PreparedScene:
     def events(self, events: Any, time: float) -> dict[str, VisibleEvents]:
         """Each event type's events shown at ``time``, with their opacity.
 
-        An event shows from its own time on the frame that holds it; with
-        ``decay_frames`` it fades over that many scene frames. Persistence
-        counts frames of the complete scene clock, so a selected export does
-        not reset an earlier event's age. Events without a location are
+        An event shows from its own time, and belongs to the first scene
+        frame at or after it, so stepping through the scene's frames shows
+        every event. It stays until the next frame; with ``decay_frames`` it
+        fades over that many more scene frames, and with None it stays for
+        good. Persistence counts frames of the complete scene clock, so a
+        selected export does not reset an earlier event's age.
+
+        Exports and playback whose steps pass over scene frames set
+        ``event_window``, and the events in it are shown too, at their
+        faintest if they have already faded. Events without a location are
         never shown.
         """
-        from neurospatial.animation._style import _event_visibility
-
+        after, until = self.event_window or (time, time)
+        # A clock stepped to a frame's time can land just before it.
+        until = max(until, time + _TIME_ROUNDOFF * float(np.spacing(abs(time))))
         frame = int(np.searchsorted(self.scene.frame_times, time, side="right")) - 1
         decay = events.decay_frames
         shown = {}
         for name in events.event_positions:
             records = self._event_records[id(events), name]
-            stop = int(np.searchsorted(records.times, time, side="right"))
-            start = (
-                0
-                if decay is None
-                else min(
-                    int(np.searchsorted(records.frames, frame - decay, side="left")),
-                    stop,
-                )
-            )
+            stop = int(np.searchsorted(records.times, until, side="right"))
+            start = 0
+            if decay is not None:
+                kept = np.searchsorted(records.frames, frame - decay, side="left")
+                new = np.searchsorted(records.times, after, side="right")
+                start = min(int(kept), int(new), stop)
             key: tuple[int, ...] = (start, stop)
+            opacity = np.full(stop - start, float(events.opacity))
             if decay:
-                # Fading events change opacity with every frame.
-                _, alphas = _event_visibility(records.frames[start:stop], frame, decay)
-                opacity, key = alphas * events.opacity, (start, stop, frame)
-            else:
-                opacity = np.full(stop - start, float(events.opacity))
+                # Fading events change opacity with every frame: 1 on their
+                # own frame, and the + 1 keeps the oldest visible.
+                age = np.clip(frame - records.frames[start:stop], 0, decay)
+                opacity *= 1 - age / (decay + 1)
+                key = (start, stop, frame)
             shown[name] = VisibleEvents(
                 records.positions[start:stop], opacity, key, slice(start, stop)
             )
@@ -690,14 +713,8 @@ class PreparedScene:
         return origin, direction
 
     def video_frame(self, video: Any, time: float) -> np.ndarray | None:
-        """Read the nearest supported source row through its authoritative map.
-
-        The nearer sample wins and a tie goes to the earlier one; outside the
-        video's samples nothing is shown.
-        """
-        from neurospatial.animation.overlays import _find_nearest_indices
-
-        index = int(_find_nearest_indices(video.times, np.array([time]))[0])
+        """Read the frame ``video`` shows at ``time``, or None in its gaps."""
+        index = int(video.samples_at(np.array([time]))[0])
         if index < 0:
             return None
         previous = self._video_held.get(id(video))
@@ -807,29 +824,30 @@ class PreparedScene:
     def track_window(self, field: AnimationField, time: float) -> TrackWindow:
         """The field along the track and the observed path, in the window.
 
-        Only the field's supported intervals hold its samples; a projected
-        2-D field shows its rows summed into track bins.
+        Each row fills the time it is shown over; a projected 2-D field shows
+        its rows summed into track bins.
         """
         assert self.track_rows is not None
         track_edges, bin_rows = self.track_rows
         left, right = self.bounds(time)
-        first = max(int(np.searchsorted(field.times, left, side="right")) - 1, 0)
-        stop = min(
-            int(np.searchsorted(field.times, right, side="left")), len(field) - 1
+        # The spans of time in the window over which a row is shown.
+        spans = slice(
+            int(np.searchsorted(field._stops, left, side="right")),
+            int(np.searchsorted(field._starts, right, side="left")),
         )
-        selected = np.arange(first, max(first, stop))
-        selected = selected[
-            field.interval_valid[selected] & field.sample_valid[selected]
-        ]
-        # A skipped interval between two shown ones is an empty column.
-        skipped = selected[1:] != selected[:-1] + 1
+        starts, stops = field._starts[spans], field._stops[spans]
+        wide = stops > starts  # not a row shown at one instant
+        starts, stops = starts[wide], stops[wide]
+        selected = field._shown_rows[spans][wide]
+        # Time between two spans is an empty column.
+        skipped = starts[1:] != stops[:-1]
         columns = (
             np.arange(len(selected)) + np.r_[0, np.cumsum(skipped)][: len(selected)]
         )
         # Every edge is set below; with no column, the one edge is the window's start.
         time_edges = np.full(len(selected) + int(skipped.sum()) + 1, left)
-        time_edges[columns] = np.maximum(left, field.times[selected])
-        time_edges[columns + 1] = np.minimum(right, field.times[selected + 1])
+        time_edges[columns] = np.maximum(left, starts)
+        time_edges[columns + 1] = np.minimum(right, stops)
         observed = np.zeros(len(time_edges) - 1, dtype=bool)
         observed[columns] = True
         values = np.full((len(track_edges) - 1, len(time_edges) - 1), np.nan)

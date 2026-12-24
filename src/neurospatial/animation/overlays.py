@@ -61,14 +61,17 @@ from neurospatial._validation import (
     validate_finite,
     validate_instance,
     validate_integer_at_least,
+    warn_if_angles_look_like_degrees,
 )
 from neurospatial._video_io import _validate_frame_processing
 from neurospatial.animation._resources import _OwnedReaders
 from neurospatial.animation._sampling import (
+    clock_support,
     observed_support,
     resample,
     resolve_support,
     sample_at_times,
+    spans_supported,
 )
 from neurospatial.geometry import require_cartesian
 
@@ -235,6 +238,9 @@ class PositionOverlay(_Overlay):
         position at a time point. Dimensionality must match the environment
         (env.n_dims). The animation system handles coordinate transformation
         automatically, including axis swap and Y-axis inversion for proper display.
+        On a polar environment the rows are ``(distance, angle)``: between
+        samples the angle turns the short way, and a trail breaks where it
+        crosses the edge of the angle range.
     times : ndarray of shape (n_samples,), dtype float64, optional
         Timestamps for each position sample, in seconds. If None, samples are
         aligned to animation frames by sample index. Must be monotonically
@@ -403,6 +409,7 @@ class PositionOverlay(_Overlay):
             interp=self.interp,
             sample_valid=sample_valid,
             interval_valid=interval_valid,
+            angle_center=_angle_center(env),
         )
 
 
@@ -815,6 +822,10 @@ class HeadDirectionOverlay(_Overlay):
         validate_finite(
             self.headings, name="HeadDirectionOverlay.headings", allow_nan=True
         )
+        if np.ndim(self.headings) == 1:
+            warn_if_angles_look_like_degrees(
+                self.headings, name="headings", context="HeadDirectionOverlay"
+            )
         times = _sample_clock(
             self.times,
             frame_times,
@@ -840,6 +851,40 @@ class HeadDirectionOverlay(_Overlay):
         )
 
 
+def _positions_by_type(
+    event_positions: Any, names: list[str]
+) -> dict[str, NDArray[np.float64]]:
+    """Explicit positions of each event type in ``names``.
+
+    An array gives every type its positions; a mapping must name exactly the
+    event types, so that a forgotten or misspelled one is never drawn at a
+    place that was not given.
+    """
+    if not isinstance(event_positions, Mapping):
+        return dict.fromkeys(names, np.asarray(event_positions, dtype=np.float64))
+    missing = [name for name in names if name not in event_positions]
+    unknown = [name for name in event_positions if name not in names]
+    if missing or unknown:
+        problems = []
+        if missing:
+            problems.append(f"no positions for event types {missing!r}")
+        if unknown:
+            problems.append(
+                f"positions for {unknown!r}, which event_times does not have"
+            )
+        raise ValueError(
+            _format_error(
+                f"event_positions and event_times name different event types: "
+                f"{' and '.join(problems)}.",
+                why="Why: each event is drawn at its own type's positions, and an "
+                "event type without them has no known place.",
+                fix=f"give event_positions the keys of event_times, {names!r}, or "
+                "pass one array for every type.",
+            )
+        )
+    return dict(event_positions)
+
+
 @dataclass
 class EventOverlay(_Overlay):
     """Overlay for discrete timestamped events at specified spatial positions.
@@ -850,8 +895,9 @@ class EventOverlay(_Overlay):
     - Explicitly provided per event (for rewards, stimuli, zone events)
     - Interpolated from animal trajectory (for spikes, licks, animal-centric events)
 
-    Supports multiple event types with distinct colors and optional temporal
-    persistence (decay) to show recent event history.
+    Supports multiple event types with distinct colors. By default each event
+    stays on screen once it has occurred, so the events accumulate over the
+    animation; ``decay_frames`` shows only the recent ones.
 
     Parameters
     ----------
@@ -869,7 +915,8 @@ class EventOverlay(_Overlay):
 
         - Shape: (n_events, n_dims) for per-event positions
         - Shape: (1, n_dims) to broadcast single position to all events
-        - dict: Mapping event names to position arrays
+        - dict: Mapping event names to position arrays, with the same names as
+          ``event_times``
 
         If provided, positions are used directly (no interpolation).
         Mutually exclusive with ``positions``/``position_times``.
@@ -909,13 +956,17 @@ class EventOverlay(_Overlay):
     size : float, optional
         Marker diameter in logical screen pixels. Default is 8.0.
     decay_frames : int | None, optional
-        Number of frames over which event markers persist and fade.
+        How long an event's marker stays, in scene frames. An event belongs
+        to the first scene frame at or after it.
 
-        - None: Events appear only on their exact frame (instant)
-        - 0: Same as None (instant)
-        - >0: Events persist for N frames with decaying opacity
+        - None: every event stays once it has occurred (cumulative)
+        - 0: an event shows only on its own frame
+        - N > 0: an event stays for N more frames and fades
 
-        Default is None (instant, no decay).
+        Files and playback whose steps pass over scene frames also show the
+        events since the step before, so every event is drawn at least once.
+
+        Default is None.
     markers : str | dict[str, str] | None, optional
         Matplotlib marker code(s) ('o', 's', '^', 'v', 'd'), drawn by every
         backend.
@@ -947,7 +998,7 @@ class EventOverlay(_Overlay):
     size : float
         Marker size.
     decay_frames : int | None
-        Decay frame count.
+        Scene frames an event's marker stays; None keeps every past event.
     markers : str | dict[str, str] | None
         Marker styles.
     border_color : str
@@ -1052,13 +1103,13 @@ class EventOverlay(_Overlay):
             markers={"lick": "o", "reward": "s", "lever_press": "^"},
         )
 
-    With temporal decay (events visible for 5 frames)::
+    Only the recent events, each fading over the 5 frames after its own::
 
         events = EventOverlay(
             event_times=event_times,
             positions=trajectory,
             position_times=timestamps,
-            decay_frames=5,  # Recent events fade over 5 frames
+            decay_frames=5,
         )
     """
 
@@ -1119,11 +1170,13 @@ class EventOverlay(_Overlay):
             }
         object.__setattr__(self, "event_times", event_times)
 
-        # Normalize event_positions to dict format if provided
-        if self.event_positions is not None and isinstance(
-            self.event_positions, np.ndarray
-        ):
-            object.__setattr__(self, "event_positions", {"event": self.event_positions})
+        # One array gives the positions of every event type.
+        if self.event_positions is not None:
+            object.__setattr__(
+                self,
+                "event_positions",
+                _positions_by_type(self.event_positions, list(event_times)),
+            )
 
         # Validate position mode (mutual exclusion)
         has_explicit = self.event_positions is not None
@@ -1177,14 +1230,8 @@ class EventOverlay(_Overlay):
             assert isinstance(self.event_positions, dict)  # Type narrowing for mypy
             assert isinstance(self.event_times, dict)  # Type narrowing for mypy
             for name, pos_arr in self.event_positions.items():
-                # Get matching event times (avoid `or` on numpy arrays)
-                times_arr = self.event_times.get(name)
-                if times_arr is None:
-                    times_arr = self.event_times.get("event")
-                if times_arr is not None and pos_arr.shape[0] not in (
-                    1,
-                    len(times_arr),
-                ):
+                times_arr = self.event_times[name]
+                if pos_arr.shape[0] not in (1, len(times_arr)):
                     msg = (
                         f"event_positions for '{name}' has incompatible shape.\n\n"
                         f"Why: Got {pos_arr.shape[0]} positions for {len(times_arr)} "
@@ -1251,7 +1298,8 @@ class EventOverlay(_Overlay):
 
             - Shape: (n_events, n_dims) for per-event positions
             - Shape: (1, n_dims) to broadcast single position to all events
-            - dict: Mapping event names to position arrays
+            - dict: Mapping event names to position arrays, with the same names
+              as ``event_times``
 
         colors : str | dict[str, str] | None, optional
             Colors for event markers. See EventOverlay for details. Default is None.
@@ -1260,8 +1308,10 @@ class EventOverlay(_Overlay):
         opacity : float, optional
             Base opacity for visible events (0.0-1.0). Default is 0.7.
         decay_frames : int | None, optional
-            Number of frames over which event markers persist and fade.
-            Default is None (instant).
+            How long an event's marker stays, in scene frames: None keeps
+            every event once it has occurred, 0 shows an event only on its
+            own frame, and N > 0 keeps it for N more frames as it fades.
+            Default is None.
         markers : str | dict[str, str] | None, optional
             Marker style(s). Default is None.
         border_color : str, optional
@@ -1374,8 +1424,10 @@ class EventOverlay(_Overlay):
         opacity : float, optional
             Base opacity for visible events (0.0-1.0). Default is 0.7.
         decay_frames : int | None, optional
-            Number of frames over which event markers persist and fade.
-            Default is None (instant).
+            How long an event's marker stays, in scene frames: None keeps
+            every event once it has occurred, 0 shows an event only on its
+            own frame, and N > 0 keeps it for N more frames as it fades.
+            Default is None.
         markers : str | dict[str, str] | None, optional
             Marker style(s). Default is None.
         border_color : str, optional
@@ -1548,26 +1600,18 @@ class EventOverlay(_Overlay):
             # Compute positions
             if self.event_positions is not None:
                 # Mode A: Explicit positions
-                # Type narrowing: __post_init__ normalizes arrays to dict format
+                # Type narrowing: __post_init__ gives every type its positions
                 assert isinstance(self.event_positions, dict)
-                event_pos = self.event_positions.get(event_name)
-                if event_pos is None:
-                    # Single array normalized to dict with "event" key
-                    event_pos = self.event_positions.get("event")
-
-                if event_pos is not None:
-                    # Handle broadcast: single position to all events
-                    if event_pos.shape[0] == 1:
-                        # Broadcast single position to all filtered events
-                        positions_for_events = np.broadcast_to(
-                            event_pos, (len(filtered_times), event_pos.shape[1])
-                        ).copy()
-                    else:
-                        # Use positions for events in range
-                        positions_for_events = event_pos[in_range_mask]
+                event_pos = self.event_positions[event_name]
+                # Handle broadcast: single position to all events
+                if event_pos.shape[0] == 1:
+                    # Broadcast single position to all filtered events
+                    positions_for_events = np.broadcast_to(
+                        event_pos, (len(filtered_times), event_pos.shape[1])
+                    ).copy()
                 else:
-                    # Fallback - should not happen if validation passed
-                    positions_for_events = np.zeros((len(filtered_times), env.n_dims))
+                    # Use positions for events in range
+                    positions_for_events = event_pos[in_range_mask]
             else:
                 # Mode B: Interpolate from trajectory
                 # Type narrowing: validation ensures both are not None in this mode
@@ -1582,6 +1626,7 @@ class EventOverlay(_Overlay):
                     interp=self.interp,
                     sample_valid=rows_valid,
                     interval_valid=rows_intervals,
+                    angle_center=_angle_center(env),
                 )
 
             # Compute frame indices (nearest frame for each event)
@@ -1708,6 +1753,15 @@ class TimeSeriesOverlay(_Overlay):
     vmax : float | None, optional
         Maximum Y-axis value. If None, auto-computed from data.
         Default is None.
+    max_gap : float, "auto" or None, default="auto"
+        Longest interval between two samples, in seconds, that the line
+        crosses. A longer one is a recording gap and breaks the line, as a NaN
+        sample does. ``"auto"`` is 1 s, or three times the median sample
+        interval when that is longer, so a slowly sampled signal keeps its
+        line. ``None`` crosses every interval.
+    break_before : ndarray of bool, shape (n_samples,), optional
+        True at sample k breaks the line between samples k-1 and k, whatever
+        their interval. Entry zero is ignored.
 
     Attributes
     ----------
@@ -1743,8 +1797,9 @@ class TimeSeriesOverlay(_Overlay):
 
     Notes
     -----
-    **NaN handling**: NaN values in ``data`` create gaps in the plotted line.
-    This is useful for handling periods of missing data.
+    **Gaps**: the line breaks at NaN values in ``data``, and where ``times``
+    skips more than ``max_gap`` or ``break_before`` declares a break, so no
+    line is drawn through time that was not recorded.
 
     **Inf handling**: Inf values are NOT allowed and will raise an error.
     Use NaN for missing data instead.
@@ -1833,7 +1888,9 @@ class TimeSeriesOverlay(_Overlay):
     vmin: float | None = None
     vmax: float | None = None
 
-    _owned_arrays: ClassVar[tuple[str, ...]] = ("times",)
+    _: KW_ONLY
+    max_gap: float | Literal["auto"] | None = "auto"
+    break_before: NDArray[np.bool_] | None = None
 
     def __post_init__(self) -> None:
         """Validate inputs after initialization."""
@@ -1944,7 +2001,8 @@ class TimeSeriesOverlay(_Overlay):
     ) -> TimeSeriesData:
         """Convert overlay to internal data representation.
 
-        Computes the y-axis limits and applies normalization.
+        Computes the y-axis limits, applies normalization, and puts a NaN
+        sample inside each recording gap, where every view breaks the line.
 
         Parameters
         ----------
@@ -1987,9 +2045,16 @@ class TimeSeriesOverlay(_Overlay):
             # After normalization, limits become [0, 1]
             global_vmin, global_vmax = 0.0, 1.0
 
+        gaps = np.flatnonzero(
+            ~clock_support(
+                self.times, max_gap=self.max_gap, break_before=self.break_before
+            )
+        )
+        middles = self.times[gaps] + (self.times[gaps + 1] - self.times[gaps]) / 2
+
         return TimeSeriesData(
-            data=output_data,
-            times=self.times,
+            data=np.insert(output_data, gaps + 1, np.nan),
+            times=np.insert(self.times, gaps + 1, middles),
             label=self.label,
             color=self.color,
             linewidth=self.linewidth,
@@ -2620,7 +2685,10 @@ class VideoOverlay(_Overlay):
         the extent of the environment's active cells. On a subset, or a grid
         whose border cells are inactive, that is smaller than the arena the
         camera saw, so a video of the whole arena needs a calibration there.
-        Created using calibrate_from_scale_bar() or calibrate_from_landmarks().
+        Created using calibrate_from_scale_bar() or calibrate_from_landmarks()
+        on frames of this video's size; a calibration measured on another
+        frame size is refused when the animation is built. Give the size
+        before ``crop`` and ``downsample``, which are accounted for.
         Without one the video is scaled to fit the environment bounds and may
         not align accurately with the spatial data; ``overlay.calibration is
         None`` records that no calibration was given. Default is None.
@@ -2650,7 +2718,9 @@ class VideoOverlay(_Overlay):
     interp : {"linear", "nearest"}, optional
         Temporal interpolation method for aligning video to animation frames.
 
-        - "nearest" (default): Use nearest video frame (no interpolation)
+        - "nearest" (default): Use nearest video frame (no interpolation).
+          Between two frames farther apart than ``max_gap``, and between
+          recordings, no frame is shown except at its exact time.
         - "linear": **Not implemented**; raises ``NotImplementedError``
 
         Only "nearest" is supported. Linear interpolation for video would
@@ -2668,6 +2738,16 @@ class VideoOverlay(_Overlay):
         This can improve playback smoothness for file-based video by hiding
         disk I/O latency. Only applies to file-based video sources.
         Default is 0.
+    max_gap : float, "auto" or None, default="auto"
+        Longest interval between two video frames, in seconds, across which
+        the nearest one is shown. In a longer one the camera was not
+        recording, and no frame is shown between the two. ``"auto"`` is 1 s,
+        or three times the median frame interval when that is longer, so a
+        slow camera shows between its frames. ``None`` shows the nearest frame
+        however far away it is.
+    break_before : ndarray of bool, shape (n_frames,), optional
+        True at frame k marks a pause in recording between frames k-1 and k,
+        whatever their interval. Entry zero is ignored.
 
     Attributes
     ----------
@@ -2765,8 +2845,10 @@ class VideoOverlay(_Overlay):
     interp: Literal["linear", "nearest"] = "nearest"
     cache_size: int = 100
     prefetch_ahead: int = 0
+    _: KW_ONLY
+    max_gap: float | Literal["auto"] | None = "auto"
+    break_before: NDArray[np.bool_] | None = None
 
-    _owned_arrays: ClassVar[tuple[str, ...]] = ("times",)
     _owned_objects: ClassVar[tuple[str, ...]] = ("calibration",)
 
     def __post_init__(self) -> None:
@@ -2901,6 +2983,12 @@ class VideoOverlay(_Overlay):
             ``frame_times`` when the overlay has none. A file source is read
             by a reader the caller closes (``data.reader.close()``); an
             ``Animation`` closes the readers its overlays open.
+
+        Raises
+        ------
+        ValueError
+            If the calibration was measured on frames of another size than the
+            source's, or the source's frames do not match ``times``.
         """
         frame_times = _validate_frame_times(frame_times, n_frames)
         _require_allocentric(
@@ -2940,6 +3028,24 @@ class VideoOverlay(_Overlay):
                 n_video_frames = reader.n_frames
                 original_size = reader.original_size_px
                 processed_size = reader.frame_size_px
+
+            if (
+                self.calibration is not None
+                and self.calibration.frame_size_px != original_size
+            ):
+                measured, found = (
+                    f"{size[0]}x{size[1]}"
+                    for size in (self.calibration.frame_size_px, original_size)
+                )
+                msg = _format_error(
+                    f"The VideoOverlay calibration was measured on {measured} "
+                    f"pixel frames, but this video's frames are {found}.",
+                    why="Its pixel coordinates would place these frames at the "
+                    "wrong size and position in the arena.",
+                    fix=f"Calibrate on this video, or overlay the {measured} "
+                    "original with downsample= to draw fewer pixels.",
+                )
+                raise ValueError(msg)
 
             # Each video frame is a sample at its own time.
             if self.times is not None:
@@ -3009,6 +3115,9 @@ class VideoOverlay(_Overlay):
                 self.alpha,
                 self.z_order,
                 times=times,
+                interval_valid=clock_support(
+                    times, max_gap=self.max_gap, break_before=self.break_before
+                ),
             )
             cleanup.pop_all()
             return result
@@ -3113,6 +3222,10 @@ class PositionData(_SampledData):
         How views sample the rows between observations.
     sample_valid, interval_valid : ndarray of bool, optional
         Samples and intervals that may be used; see ``_SampledData``.
+    angle_center : float, optional
+        Middle of the environment's angle range, in radians, when the rows
+        are ``(distance, angle)``: between samples the angle then turns the
+        short way. None for Cartesian rows.
 
     See Also
     --------
@@ -3129,6 +3242,7 @@ class PositionData(_SampledData):
     # None accepts every finite row; __post_init__ always stores an array.
     sample_valid: NDArray[np.bool_] = None  # type: ignore[assignment]
     interval_valid: NDArray[np.bool_] = None  # type: ignore[assignment]
+    angle_center: float | None = None
 
     def __post_init__(self) -> None:
         """Resolve the rows' support."""
@@ -3158,6 +3272,7 @@ class PositionData(_SampledData):
             self.interval_valid,
             clock,
             interp=self.interp,
+            angle_center=self.angle_center,
         )
         return _moved(
             self,
@@ -3473,6 +3588,8 @@ class VideoData:
         Rendering order relative to the spatial field layer.
     times : ndarray of shape (n_samples,), dtype float64
         Times of the samples, in seconds.
+    interval_valid : ndarray of bool, shape (n_samples - 1,), optional
+        Intervals in which the nearest sample is shown; None accepts all.
 
     See Also
     --------
@@ -3495,9 +3612,22 @@ class VideoData:
     z_order: Literal["below", "above"]
     _: KW_ONLY
     times: NDArray[np.float64]
+    # None accepts every interval; __post_init__ always stores an array.
+    interval_valid: NDArray[np.bool_] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
-        """Check the mapping from samples to reader frames."""
+        """Check the mapping from samples to reader frames and the support."""
+        n_intervals = max(len(self.times) - 1, 0)
+        given: NDArray[np.bool_] | None = self.interval_valid
+        if given is None:
+            self.interval_valid = np.ones(n_intervals, dtype=np.bool_)
+        elif np.shape(given) != (n_intervals,):
+            msg = (
+                "VideoData.interval_valid must have one entry per interval "
+                f"between sample times, shape ({n_intervals},); got "
+                f"{np.shape(given)}."
+            )
+            raise ValueError(msg)
         indices = np.asarray(self.frame_indices)
         if indices.shape != (len(self.times),) or not np.issubdtype(
             indices.dtype, np.integer
@@ -3531,12 +3661,32 @@ class VideoData:
                 )
         return result
 
+    def samples_at(self, query: NDArray[np.float64]) -> NDArray[np.int_]:
+        """The sample shown at each time: the nearest one, or -1 for none.
+
+        A tie goes to the earlier sample. None is shown outside the samples'
+        times, or inside an interval that ``interval_valid`` rejects; an exact
+        sample time always shows its sample.
+        """
+        nearest = _find_nearest_indices(self.times, query)
+        before = np.searchsorted(self.times, query, side="right") - 1
+        between = np.flatnonzero((before >= 0) & (before < len(self.times) - 1))
+        rows = before[between]
+        hidden = ~self.interval_valid[rows] & (self.times[rows] != query[between])
+        nearest[between[hidden]] = -1
+        return nearest
+
     def on_clock(self, clock: NDArray[np.float64]) -> VideoData:
-        """The nearest video frame at each of ``clock``; -1 outside the video."""
-        nearest = _find_nearest_indices(self.times, clock)
+        """The video frame shown at each of ``clock``; -1 for none."""
+        shown = self.samples_at(clock)
         indices = np.full(len(clock), -1, dtype=np.int_)
-        indices[nearest >= 0] = self.frame_indices[nearest[nearest >= 0]]
-        return _moved(self, times=clock, frame_indices=indices)
+        indices[shown >= 0] = self.frame_indices[shown[shown >= 0]]
+        return _moved(
+            self,
+            times=clock,
+            frame_indices=indices,
+            interval_valid=spans_supported(self.times, self.interval_valid, clock),
+        )
 
     def pixel_to_env(self, width: int, height: int) -> NDArray[np.float64]:
         """The matrix taking a video pixel ``(column, row, 1)`` to ``(x, y, 1)``.
@@ -4330,6 +4480,17 @@ def _require_allocentric(env: Any, overlay: str, *, why: str) -> None:
     )
 
 
+def _angle_center(env: Any) -> float | None:
+    """The middle of a polar environment's angle range, in radians.
+
+    None on a Cartesian environment, whose rows hold no angle.
+    """
+    if env.coordinate_system.kind != "polar":
+        return None
+    low, high = env.dimension_ranges[1]
+    return float((low + high) / 2)
+
+
 def _validate_video_env(env: Any) -> None:
     """Validate that environment supports video overlay rendering.
 
@@ -4643,6 +4804,48 @@ def _check_adapter_clock(
         _validate_temporal_alignment(times, frame_times, name=name)
 
 
+def _warn_if_off_the_clock(
+    overlay: Any, item: Any, frame_times: NDArray[np.float64]
+) -> None:
+    """Warn when an overlay lies wholly before or wholly after the animation.
+
+    The other sampled overlays refuse this (:func:`_validate_temporal_alignment`).
+    Events, spikes, epochs and signals keep their own times, so one that falls
+    in the animation is enough, and none falling in it is ordinary when they
+    lie on both sides. An overlay entirely on one side draws nothing at all,
+    which is usually a clock in other units or with another zero.
+    """
+    import warnings
+
+    if isinstance(item, EventData):
+        # The conversion has already dropped the events outside the animation.
+        records = overlay if isinstance(overlay, EventOverlay) else item
+        assert isinstance(records.event_times, dict)  # Always dict once built
+        times = list(records.event_times.values())
+    elif isinstance(item, SpikeRasterData):
+        times = item.spike_times
+    elif isinstance(item, EpochData):
+        times = [item.intervals]
+    elif isinstance(item, TimeSeriesData):
+        times = [item.times]
+    else:
+        return
+    ranges = [(np.min(t), np.max(t)) for t in times if np.size(t)]
+    if not ranges:
+        return
+    first, last = min(low for low, _ in ranges), max(high for _, high in ranges)
+    if first <= frame_times[-1] and last >= frame_times[0]:
+        return
+    warnings.warn(
+        f"{type(overlay).__name__} has nothing during the animation: its times run from "
+        f"{first:.3f} to {last:.3f} s and the animation from "
+        f"{frame_times[0]:.3f} to {frame_times[-1]:.3f} s. Check that both are "
+        "in seconds on the same clock.",
+        UserWarning,
+        stacklevel=_external_stacklevel(),
+    )
+
+
 def _check_spatial_dimensions(item: Any, env: Any, *, name: str) -> None:
     """Check converted data against the environment's dimensions.
 
@@ -4726,7 +4929,8 @@ def _convert_overlays_to_data(
     An overlay without ``times`` has one sample per entry of
     ``frame_times``, including nonuniform frame intervals. Samples outside
     the overlay's own time range are missing (NaN) wherever they are shown,
-    and a temporal overlap below 50% warns.
+    and a temporal overlap below 50% warns. Events, spikes, epochs and time
+    series warn when all of them lie before or after the scene clock.
 
     Custom overlays can be created by implementing ``OverlayProtocol``; its
     ``convert_to_data()`` must return one of the internal data types.
@@ -4780,6 +4984,7 @@ def _convert_overlays_to_data(
                 readers.add(cast("VideoData", item).reader)
             if not isinstance(overlay, _Overlay):
                 _check_adapter_clock(item, frame_times, name=type(overlay).__name__)
+            _warn_if_off_the_clock(overlay, item, frame_times)
             _check_spatial_dimensions(item, env, name=type(overlay).__name__)
             # Own the converted metadata; copies share video readers.
             item = copy.deepcopy(item)

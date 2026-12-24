@@ -181,6 +181,7 @@ def test_native_read_uses_recording_time_and_seek_uses_recording_time():
     animation._clock = np.array([0.0, 1.0])
     animation._start = 100.0
     animation.widget = SimpleNamespace(indices={"time": 0.0})
+    animation._prepared = SimpleNamespace()
     layer = Mock()
     animation._updates = [layer]
     frame = animation._read(0.75)

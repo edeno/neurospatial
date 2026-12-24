@@ -16,7 +16,7 @@ import numpy as np
 from matplotlib.colors import to_rgba
 
 from neurospatial._stacklevel import _external_stacklevel
-from neurospatial.animation._prepared import PreparedScene, TrackWindow
+from neurospatial.animation._prepared import EventWindow, PreparedScene, TrackWindow
 from neurospatial.animation._style import (
     _head_direction_color,
     _marker_area,
@@ -200,12 +200,20 @@ class SceneRenderer:
         self.figure.clear()
         self._updates = []
 
-    def render(self, time: float) -> np.ndarray:
+    def render(
+        self, time: float, event_window: EventWindow | None = None
+    ) -> np.ndarray:
+        """The scene at ``time``, as RGB pixels.
+
+        ``event_window`` is the recording time a frame of a sequence stands
+        for (:attr:`PreparedScene.event_window`).
+        """
         if not np.isfinite(time):
             msg = "time must be finite seconds."
             raise ValueError(msg)
         if not self._updates:
             self._build()
+        self.prepared.event_window = event_window
         for update in self._updates:
             update(time)
         self.canvas.draw()  # type: ignore[no-untyped-call]
@@ -270,7 +278,7 @@ class SceneRenderer:
 
     def _below_video(self, time: float) -> bool:
         return any(
-            video.z_order == "below" and video.times[0] <= time <= video.times[-1]
+            video.z_order == "below" and video.samples_at(np.array([time]))[0] >= 0
             for video in self.scene._overlay_data.videos
         )
 
@@ -1042,7 +1050,7 @@ def export_scene(
 
         return plan.write_frames(
             render_in_workers(
-                scene, plan.times, dpi=dpi, figsize=figsize, n_workers=plan.n_workers
+                scene, plan.steps(), dpi=dpi, figsize=figsize, n_workers=plan.n_workers
             )
         )
     renderer = SceneRenderer(scene, dpi=dpi, figsize=figsize)
