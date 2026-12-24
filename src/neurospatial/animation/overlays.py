@@ -67,6 +67,7 @@ from neurospatial._video_io import _validate_frame_processing
 from neurospatial.animation._resources import _OwnedReaders
 from neurospatial.animation._sampling import (
     clock_support,
+    in_angle_range,
     observed_support,
     resample,
     resolve_support,
@@ -388,20 +389,22 @@ class PositionOverlay(_Overlay):
             len(self.positions),
             name="PositionOverlay",
         )
+        angle_center = _angle_center(env)
+        positions = in_angle_range(self.positions, angle_center)
         _validate_bounds(
-            self.positions,
+            positions,
             _overlay_extent(env),
             name="PositionOverlay.positions",
             threshold=0.1,
         )
         sample_valid, interval_valid = observed_support(
             times,
-            self.positions,
+            positions,
             max_gap=self.max_gap,
             break_before=self.break_before,
         )
         return PositionData(
-            self.positions,
+            positions,
             self.color,
             self.size,
             self.trail_length,
@@ -409,7 +412,7 @@ class PositionOverlay(_Overlay):
             interp=self.interp,
             sample_valid=sample_valid,
             interval_valid=interval_valid,
-            angle_center=_angle_center(env),
+            angle_center=angle_center,
         )
 
 
@@ -1573,6 +1576,8 @@ class EventOverlay(_Overlay):
         event_frame_indices_out: dict[str, NDArray[np.int_]] = {}
         event_times_out: dict[str, NDArray[np.float64]] = {}
 
+        angle_center = _angle_center(env)
+
         # Get frame time range for filtering
         frame_t_min = frame_times[0] if len(frame_times) > 0 else 0.0
         frame_t_max = frame_times[-1] if len(frame_times) > 0 else 0.0
@@ -1626,14 +1631,16 @@ class EventOverlay(_Overlay):
                     interp=self.interp,
                     sample_valid=rows_valid,
                     interval_valid=rows_intervals,
-                    angle_center=_angle_center(env),
+                    angle_center=angle_center,
                 )
 
             # Compute frame indices (nearest frame for each event)
             frame_indices = np.searchsorted(frame_times, filtered_times)
             frame_indices = np.clip(frame_indices, 0, n_frames - 1)
 
-            event_positions_out[event_name] = positions_for_events
+            event_positions_out[event_name] = in_angle_range(
+                positions_for_events, angle_center
+            )
             event_frame_indices_out[event_name] = frame_indices.astype(np.int_)
 
         # Resolve colors
