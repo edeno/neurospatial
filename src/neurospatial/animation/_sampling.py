@@ -21,8 +21,11 @@ from numpy.typing import NDArray
 from neurospatial._angles import wrap_angle
 from neurospatial._intervals import (
     DEFAULT_MAX_GAP,
+    IntervalGates,
     gap_endpoints,
+    interval_valid_mask,
     validate_max_gap,
+    warn_excluded_intervals,
 )
 from neurospatial._observation import (
     resolve_sample_support,
@@ -113,10 +116,18 @@ def clock_support(
         intervals = np.diff(times)
         typical = float(np.median(intervals)) if len(intervals) else 0.0
         max_gap = max(DEFAULT_MAX_GAP, 3 * typical)
-    _, interval_valid = observed_support(
-        times, times, max_gap=max_gap, break_before=break_before
-    )
-    return interval_valid
+        del intervals  # a signal has millions
+    max_gap = validate_max_gap(max_gap)
+    breaks = validate_break_before(break_before, len(times), call="overlay")
+    mask = interval_valid_mask(times, max_gap=max_gap, break_before=breaks)
+    if not mask.all():
+        warn_excluded_intervals(
+            IntervalGates(times, mask, max_gap, break_before=breaks),
+            samples="values",
+            result="the overlay has gaps between all its samples",
+            raise_if_empty=False,
+        )
+    return mask
 
 
 def resolve_support(
@@ -165,6 +176,37 @@ def resolve_support(
     return owned, valid, supported
 
 
+def in_angle_range(
+    rows: NDArray[np.float64], angle_center: float | None
+) -> NDArray[np.float64]:
+    """``(distance, angle)`` rows with each angle within π of ``angle_center``.
+
+    An angle and the same one a full turn away name one direction but are drawn
+    at different places, so rows are moved into the environment's own range
+    before they are drawn or interpolated. None, for Cartesian rows, returns
+    ``rows``, and so do rows already in range.
+
+    Parameters
+    ----------
+    rows : ndarray of float64, shape (n_samples, 2)
+        Distances, and angles in radians; NaN marks a missing sample.
+    angle_center : float or None
+        Middle of the environment's angle range, in radians.
+
+    Returns
+    -------
+    ndarray of float64, shape (n_samples, 2)
+    """
+    if angle_center is None:
+        return rows
+    offset = rows[:, 1] - angle_center
+    beyond = np.abs(offset) > np.pi
+    if beyond.any():
+        rows = np.array(rows, dtype=np.float64)
+        rows[beyond, 1] = angle_center + wrap_angle(offset[beyond])
+    return rows
+
+
 def _between(
     times: NDArray[np.float64],
     values: NDArray[np.float64],
@@ -193,12 +235,7 @@ def _between(
         if angle_center is not None:
             # Turn the short way: past the edge of the angle range if need be.
             after[:, 1] = before[:, 1] + wrap_angle(after[:, 1] - before[:, 1])
-        sampled = (1 - weight) * before + weight * after
-        if angle_center is not None:
-            beyond = np.abs(sampled[:, 1] - angle_center) > np.pi
-            sampled[beyond, 1] = angle_center + wrap_angle(
-                sampled[beyond, 1] - angle_center
-            )
+        sampled = in_angle_range((1 - weight) * before + weight * after, angle_center)
     return sampled
 
 
@@ -237,7 +274,7 @@ def sample_at_times(
     as deleted ones. Nearest ties select the earlier observation. Circular
     interpolation takes the short path on the unit circle, and
     ``angle_center`` does the same for the angle column of ``(distance,
-    angle)`` rows, keeping samples within π of it. Queries outside
+    angle)`` rows, which :func:`in_angle_range` brought within π of it. Queries outside
     the observed clock return NaN. The masks describe the rows, as
     :func:`resolve_support` returns them; values are not checked again.
     ``gap_ends`` is ``gap_endpoints(sample_valid)[:2]``, for callers that

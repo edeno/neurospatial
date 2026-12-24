@@ -340,7 +340,9 @@ def test_animation_export_frames(square_recording, tmp_path):
     scene.export(
         tmp_path / "scene.html", fps=10, dpi=30, embed=False, frames_dir=frames
     )
-    assert len(list(frames.glob("frame_*.png"))) == 20
+    # Every 0.1 s from 0 to 1.9 s, and the scene's last time just before 2 s.
+    assert 1.9 < scene.frame_times[-1] < 2.0
+    assert len(list(frames.glob("frame_*.png"))) == 21
 
 
 @pytest.fixture

@@ -131,3 +131,38 @@ class TestAngleAcrossTheEdgeOfTheRange:
             data = position.on_clock(np.array([0.05, 0.15])).data
         # Behind the animal is the middle of this range, not its edge.
         np.testing.assert_allclose(data[:, 1], [3.2, 4.8])
+
+    @pytest.mark.parametrize("low", [0.0, -np.pi, np.pi / 2])
+    @pytest.mark.parametrize("turns", [0, 1, -2])
+    def test_one_direction_is_drawn_at_one_place(self, low, turns):
+        """Samples stored a full turn away, on them, between them and as events."""
+        env = Environment.from_polar_egocentric(
+            distance_range=(0.0, 40.0),
+            angle_range=(low, low + 2 * np.pi),
+            distance_bin_size=10.0,
+            angle_bin_size=np.pi / 4,
+        )
+        inside = low + np.array([5.0, 5.2, 5.4])
+        rows = np.column_stack([np.full(3, 20.0), inside + 2 * np.pi * turns])
+        query = np.array([0.0, 0.05, 0.1, 0.15, 0.2])
+        expected = low + np.array([5.0, 5.1, 5.2, 5.3, 5.4])
+        overlays = [
+            PositionOverlay(rows, times=self.TIMES, trail_length=5),
+            EventOverlay(query, positions=rows, position_times=self.TIMES),
+            EventOverlay(self.TIMES, event_positions=rows),
+        ]
+        original = rows.copy()
+        with self.scene(env, *overlays) as scene:
+            data = scene._overlay_data
+            prepared = PreparedScene(scene)
+            marker = [
+                prepared.sample(data.positions[0], data.positions[0].data, time)[1]
+                for time in query
+            ]
+            segments, _ = prepared.trail(data.positions[0], 0.2)
+        np.testing.assert_allclose(marker, expected)
+        np.testing.assert_allclose(segments[:, :, 1], [inside[:2], inside[1:]])
+        along, fixed = (item.event_positions["event"][:, 1] for item in data.events)
+        np.testing.assert_allclose(along, expected)
+        np.testing.assert_allclose(fixed, inside)
+        np.testing.assert_array_equal(rows, original)

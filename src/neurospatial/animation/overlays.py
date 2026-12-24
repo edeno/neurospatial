@@ -67,6 +67,7 @@ from neurospatial._video_io import _validate_frame_processing
 from neurospatial.animation._resources import _OwnedReaders
 from neurospatial.animation._sampling import (
     clock_support,
+    in_angle_range,
     observed_support,
     resample,
     resolve_support,
@@ -388,20 +389,22 @@ class PositionOverlay(_Overlay):
             len(self.positions),
             name="PositionOverlay",
         )
+        angle_center = _angle_center(env)
+        positions = in_angle_range(self.positions, angle_center)
         _validate_bounds(
-            self.positions,
+            positions,
             _overlay_extent(env),
             name="PositionOverlay.positions",
             threshold=0.1,
         )
         sample_valid, interval_valid = observed_support(
             times,
-            self.positions,
+            positions,
             max_gap=self.max_gap,
             break_before=self.break_before,
         )
         return PositionData(
-            self.positions,
+            positions,
             self.color,
             self.size,
             self.trail_length,
@@ -409,7 +412,7 @@ class PositionOverlay(_Overlay):
             interp=self.interp,
             sample_valid=sample_valid,
             interval_valid=interval_valid,
-            angle_center=_angle_center(env),
+            angle_center=angle_center,
         )
 
 
@@ -1573,6 +1576,8 @@ class EventOverlay(_Overlay):
         event_frame_indices_out: dict[str, NDArray[np.int_]] = {}
         event_times_out: dict[str, NDArray[np.float64]] = {}
 
+        angle_center = _angle_center(env)
+
         # Get frame time range for filtering
         frame_t_min = frame_times[0] if len(frame_times) > 0 else 0.0
         frame_t_max = frame_times[-1] if len(frame_times) > 0 else 0.0
@@ -1626,14 +1631,16 @@ class EventOverlay(_Overlay):
                     interp=self.interp,
                     sample_valid=rows_valid,
                     interval_valid=rows_intervals,
-                    angle_center=_angle_center(env),
+                    angle_center=angle_center,
                 )
 
             # Compute frame indices (nearest frame for each event)
             frame_indices = np.searchsorted(frame_times, filtered_times)
             frame_indices = np.clip(frame_indices, 0, n_frames - 1)
 
-            event_positions_out[event_name] = positions_for_events
+            event_positions_out[event_name] = in_angle_range(
+                positions_for_events, angle_center
+            )
             event_frame_indices_out[event_name] = frame_indices.astype(np.int_)
 
         # Resolve colors
@@ -2019,10 +2026,14 @@ class TimeSeriesOverlay(_Overlay):
             Internal data container with the display settings and limits.
         """
         # Compute global limits for stable y-axis (default behavior)
-        finite_mask = np.isfinite(self.data)
+        # Integers and flags cannot hold the NaN that breaks a line.
+        data = self.data
+        if not np.issubdtype(data.dtype, np.floating):
+            data = data.astype(np.float64)
+        finite_mask = np.isfinite(data)
         if finite_mask.any():
-            global_vmin = float(np.min(self.data[finite_mask]))
-            global_vmax = float(np.max(self.data[finite_mask]))
+            global_vmin = float(np.min(data[finite_mask]))
+            global_vmax = float(np.max(data[finite_mask]))
         else:
             global_vmin, global_vmax = 0.0, 1.0
 
@@ -2033,28 +2044,29 @@ class TimeSeriesOverlay(_Overlay):
             global_vmax = self.vmax
 
         # Apply normalization if requested
-        output_data = self.data.copy()
         if self.normalize:
             range_val = global_vmax - global_vmin
             if range_val > 0:
-                output_data = (self.data - global_vmin) / range_val
+                data = (data - global_vmin) / range_val
             else:
                 # Constant finite observations normalize to zero; missing
                 # observations remain absent from the signal and its plots.
-                output_data = np.where(finite_mask, 0.0, np.nan)
+                data = np.where(finite_mask, 0.0, np.nan)
             # After normalization, limits become [0, 1]
             global_vmin, global_vmax = 0.0, 1.0
 
+        times = np.asarray(self.times, dtype=np.float64)
         gaps = np.flatnonzero(
-            ~clock_support(
-                self.times, max_gap=self.max_gap, break_before=self.break_before
-            )
+            ~clock_support(times, max_gap=self.max_gap, break_before=self.break_before)
         )
-        middles = self.times[gaps] + (self.times[gaps + 1] - self.times[gaps]) / 2
+        if len(gaps):
+            middles = times[gaps] + (times[gaps + 1] - times[gaps]) / 2
+            data = np.insert(data, gaps + 1, np.nan)
+            times = np.insert(times, gaps + 1, middles)
 
         return TimeSeriesData(
-            data=np.insert(output_data, gaps + 1, np.nan),
-            times=np.insert(self.times, gaps + 1, middles),
+            data=data,
+            times=times,
             label=self.label,
             color=self.color,
             linewidth=self.linewidth,

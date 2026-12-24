@@ -761,3 +761,25 @@ class TestSignalAcrossRecordingGaps:
     def test_normalized_values_are_unchanged_by_a_gap(self):
         _, values = self.drawn(self.RUNS, normalize=True)
         np.testing.assert_allclose(values[np.isfinite(values)], np.linspace(0, 1, 8))
+
+    @pytest.mark.parametrize("gap", [0.0, 5.0])
+    @pytest.mark.parametrize("dtype", [np.int16, np.uint8, bool, np.float32, float])
+    def test_any_number_type_is_drawn_and_broken_at_a_gap(self, dtype, gap):
+        from neurospatial.animation.overlays import TimeSeriesOverlay
+
+        data = np.r_[np.zeros(3), np.ones(3)].astype(dtype)
+        times = np.r_[np.arange(3) * 0.1, 0.3 + gap + np.arange(3) * 0.1]
+        signal = TimeSeriesOverlay(data, times).convert_to_data(times, 6, None)
+        expected = [0, 0, 0, np.nan, 1, 1, 1] if gap else [0, 0, 0, 1, 1, 1]
+        np.testing.assert_array_equal(signal.data, expected)
+        assert signal.data.dtype == (np.float32 if dtype is np.float32 else float)
+        assert (signal.global_vmin, signal.global_vmax) == (0.0, 1.0)
+
+    def test_whole_second_times_keep_the_middle_of_a_gap(self):
+        from neurospatial.animation.overlays import TimeSeriesOverlay
+
+        breaks = np.arange(6) == 3
+        signal = TimeSeriesOverlay(
+            np.arange(6.0), np.arange(6), break_before=breaks
+        ).convert_to_data(np.arange(6.0), 6, None)
+        assert signal.times.tolist() == [0, 1, 2, 2.5, 3, 4, 5]

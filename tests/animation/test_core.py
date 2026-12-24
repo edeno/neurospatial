@@ -422,6 +422,46 @@ class TestExports:
             warning.message
         )
 
+    @pytest.mark.parametrize(
+        ("rate", "decimals", "jitter"),
+        [(30, 3, 0), (60, 3, 0), (120, 3, 0), (30, 6, 0), (30, 9, 2e-6), (30, 9, 1e-3)],
+    )
+    def test_rounded_and_jittered_clocks_show_every_row(
+        self, env, tmp_path, rate, decimals, jitter
+    ):
+        """Four runs, so the frames meet the rows of each at another phase."""
+        rng = np.random.default_rng(0)
+        times = np.arange(6000) / rate + np.repeat([0, 0.31, 0.94, 1.27], 1500)
+        times = np.round(times + rng.normal(0, jitter, 6000), decimals)
+        plan, shown, record = self.exported(
+            env, times, tmp_path, max_playback_fps=rate + 1
+        )
+        assert set(shown) == set(range(6000))
+        assert not record
+        # A frame shows a row at most a quarter of a frame before its turn.
+        moved = plan.times[:-1] - times[0] - np.arange(len(plan.times) - 1) / plan.fps
+        assert moved.min() > -1e-9
+        assert moved.max() <= 0.25 / plan.fps + 1e-9
+        assert plan.times[-1] == times[-1]
+
+    @pytest.mark.parametrize("origin", [100.1, 1.7e9])
+    def test_a_clock_at_the_frame_rate_limit_is_not_capped(self, env, tmp_path, origin):
+        plan, shown, record = self.exported(env, origin + np.arange(200) / 60, tmp_path)
+        assert plan.fps == pytest.approx(60)
+        np.testing.assert_array_equal(shown, np.arange(200))
+        assert not record
+
+    def test_a_fast_gif_warns_once(self, env, tmp_path):
+        with pytest.warns(UserWarning, match="GIF") as record:
+            animate_fields(
+                env,
+                _fields(env, 6),
+                frame_times=np.arange(6) / 55,
+                save_path=tmp_path / "a.gif",
+                dpi=20,
+            )
+        assert ["GIF" in str(w.message) for w in record] == [True]
+
     @pytest.mark.parametrize("origin", [0.0, 1.7e9])
     def test_even_sampling_shows_every_row_at_any_origin(self, env, tmp_path, origin):
         """Roundoff in session timestamps does not add up to a skipped row."""

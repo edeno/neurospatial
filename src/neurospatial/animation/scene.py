@@ -93,6 +93,7 @@ class AnimationField:
 
     values: Any
     times: np.ndarray
+    time_bins: np.ndarray | None
     n_bins: int = dataclass_field(init=False)
     cmap: str
     vmin: float | None
@@ -184,10 +185,14 @@ class AnimationField:
         object.__setattr__(
             self, "epochs", None if windows is None else read_only_copy(windows)
         )
-        if time_bins is not None:
-            self._show_time_bins(_checked_time_bins(time_bins, self.times))
-        else:
+        if time_bins is None:
+            object.__setattr__(self, "time_bins", None)
             self._hold_rows()
+        else:
+            roundoff = _spacing(times, self.times)
+            bins = read_only_copy(_checked_time_bins(time_bins, self.times, roundoff))
+            object.__setattr__(self, "time_bins", bins)
+            self._show_time_bins(bins)
         object.__setattr__(self, "_extremes", {})
 
     def _set_shown(
@@ -354,8 +359,23 @@ class AnimationField:
         return self._extremes[key]
 
 
-def _checked_time_bins(time_bins: Any, times: np.ndarray) -> np.ndarray:
-    """``time_bins`` as ``(n_samples, 2)`` rows in order, each holding its time."""
+def _spacing(given: Any, values: np.ndarray) -> np.ndarray:
+    """The step between numbers at ``values`` in the float type ``given`` has."""
+    dtype = getattr(given, "dtype", None)
+    if dtype is None or not np.issubdtype(dtype, np.floating):
+        dtype = np.dtype(np.float64)
+    return np.asarray(np.spacing(np.abs(values).astype(dtype)), dtype=np.float64)
+
+
+def _checked_time_bins(
+    time_bins: Any, times: np.ndarray, times_roundoff: np.ndarray
+) -> np.ndarray:
+    """``time_bins`` as ``(n_samples, 2)`` rows in order, each holding its time.
+
+    Neighbors computed as center ± width / 2 miss each other by roundoff, so
+    edges within four float steps of the type they or ``times`` were given in,
+    and within half a bin, are made to meet.
+    """
     bins = np.array(time_bins, dtype=np.float64)
     problems = []
     if bins.shape != (len(times), 2):
@@ -363,24 +383,24 @@ def _checked_time_bins(time_bins: Any, times: np.ndarray) -> np.ndarray:
     elif not np.isfinite(bins).all():
         problems.append("a start or stop is not finite")
     else:
-        # Edges computed as center ± width / 2 miss each other by roundoff.
-        off = np.abs(bins[1:, 0] - bins[:-1, 1])
-        roundoff = np.maximum(
-            1e-6 * np.abs(np.diff(bins[1:], axis=1)[:, 0]),
-            4 * np.spacing(np.abs(bins[1:, 0])),
-        )
-        bins[1:, 0] = np.where(off <= roundoff, bins[:-1, 1], bins[1:, 0])
-        for bad, what in (
-            (bins[:, 0] > bins[:, 1], "stops before it starts"),
-            (np.r_[False, bins[1:, 0] < bins[:-1, 1]], "starts before the last stops"),
-            ((times < bins[:, 0]) | (times > bins[:, 1]), "does not hold its time"),
+        steps = np.maximum(_spacing(time_bins, bins[:, 0]), times_roundoff)[1:]
+        roundoff = np.minimum(4 * steps, np.diff(bins[1:], axis=1)[:, 0] / 2)
+        meet = np.abs(bins[1:, 0] - bins[:-1, 1]) <= roundoff
+        bins[1:, 0] = np.where(meet, bins[:-1, 1], bins[1:, 0])
+        overlap = np.r_[0.0, bins[:-1, 1] - bins[1:, 0]]
+        outside = np.maximum(bins[:, 0] - times, times - bins[:, 1])
+        for by, what in (
+            (bins[:, 0] - bins[:, 1], "stops {} s before it starts"),
+            (overlap, "starts {} s before the bin before it stops"),
+            (outside, "misses its own time by {} s"),
         ):
+            bad = by > 0
             if bad.any():
                 row = int(np.flatnonzero(bad)[0])
                 problems.append(
                     f"{int(bad.sum())} bin(s) with a start or stop out of place; "
-                    f"bin {row}, [{bins[row, 0]:.6g}, {bins[row, 1]:.6g}) at time "
-                    f"{times[row]:.6g}, {what}"
+                    f"bin {row}, [{bins[row, 0]:.10g}, {bins[row, 1]:.10g}) at time "
+                    f"{times[row]:.10g}, {what.format(f'{by[row]:.3g}')}"
                 )
     if problems:
         msg = _format_error(
@@ -388,8 +408,9 @@ def _checked_time_bins(time_bins: Any, times: np.ndarray) -> np.ndarray:
             + "\n- ".join(problems),
             why="each row is shown over its own bin, and one time shows one row.",
             fix="pass one half-open [start, stop) row per sample, in seconds and "
-            "in order; a decoding result's own bins come from "
-            "Animation.from_decoding(result).",
+            "in order. For overlapping bins, such as decoding bins with a step "
+            "shorter than dt, let neighbors meet halfway between their times, as "
+            "Animation.from_decoding(result) does.",
         )
         raise ValueError(msg)
     return bins
@@ -404,13 +425,16 @@ def _decoded_time_bins(
     """The ``[start, stop)`` time each row of a decoding result covers.
 
     A row's time is its bin's center, so bins that follow on meet halfway
-    between their centers, whether they tile the time or overlap. A bin at the
-    edge of a decoded window reaches half a bin width from its center
-    (``result.dt``), or to the edge of ``result.time_support`` when the width
-    is unknown. With neither, rows follow on unless a gap longer than
-    ``max_gap``, a break or a pause between spike windows lies between them,
-    a row at the edge reaches as far out as it does inward, and a row alone is
-    known at its own time only.
+    between their centers, whether they tile the time or overlap. With a known
+    bin width, ``result.dt``, a bin that starts or ends a run reaches half a
+    width from its center.
+
+    Without one, rows of a decoded window (``result.time_support``, or else a
+    spike window) follow on unless a gap longer than ``max_gap`` or a break
+    lies between them. A row that starts or ends a run reaches as far out as
+    it does inward. A row alone in a ``time_support`` window no longer than
+    ``max_gap`` fills it; any other row alone is known at its own time only.
+    No bin leaves its window.
 
     Returns
     -------
@@ -424,22 +448,27 @@ def _decoded_time_bins(
         linked = window[1:] == window[:-1]
         first, last = support[window].T
     else:
-        linked = interval_valid_mask(
-            times,
-            max_gap=max_gap,
-            epochs=recorded_windows(result.spike_window, name="spike_window"),
-            break_before=break_before,
-        )
+        linked = np.ones(len(steps), dtype=bool)
         first, last = np.full((2, len(times)), [[-np.inf], [np.inf]])
     if dt is not None:
         # As the decoders do, count bins up to half a width apart as touching.
-        linked = linked & (steps <= 1.5 * dt * (1 + 1e-9))
+        linked &= steps <= 1.5 * dt * (1 + 1e-9)
         before = after = np.full(len(times), dt / 2)
-    elif support is not None:
-        before = after = np.full(len(times), np.inf)
     else:
+        spikes = result.spike_window if support is None else None
+        linked &= interval_valid_mask(
+            times,
+            max_gap=max_gap,
+            epochs=recorded_windows(spikes, name="spike_window"),
+            break_before=break_before,
+        )
         inward = np.where(linked, steps / 2, 0.0)
         before, after = np.r_[inward, 0.0], np.r_[0.0, inward]
+        if support is not None:
+            alone = np.bincount(window, minlength=len(support))[window] == 1
+            if max_gap is not None:
+                alone &= last - first <= max_gap
+            before[alone] = after[alone] = np.inf
     middles = times[:-1] + steps / 2
     starts, stops = np.maximum(first, times - before), np.minimum(last, times + after)
     starts[1:] = np.where(linked, middles, np.maximum(starts[1:], middles))
@@ -618,9 +647,10 @@ class Animation:
         windows ``result.spike_window`` bound it instead. It always
         intersects ``epochs`` supplied here, so neither wider epochs nor
         ``max_gap=None`` can fill time that was not decoded. ``max_gap`` and
-        ``break_before`` matter only for a result without ``time_support``,
-        whose bins are inferred from the spacing of its times; a bin with no
-        neighbor is then shown at its center only.
+        ``break_before`` matter only for a result without ``dt``, whose bins
+        are inferred from the spacing of its times: a bin with no neighbor
+        within ``max_gap`` is then shown at its center only, unless it alone
+        fills a decoded window.
         """
         if result.times is None:
             msg = "Decoding result has no times. Decode with times to preserve its physical clock."
@@ -664,10 +694,10 @@ class Animation:
         )
         if (bins[:, 0] == bins[:, 1]).all():
             warnings.warn(
-                "The decoding result has neither dt nor time_support and no two "
-                "of its times follow on, so the width of its time bins is unknown "
-                "and the animation shows exact samples only. Decode with "
-                "decode_session, or pass time_support= to the DecodingResult.",
+                "The decoding result has no dt and no two of its times follow on "
+                "within max_gap, so the width of its time bins is unknown and the "
+                "animation shows exact samples only. Decode with decode_session, "
+                "or pass dt= to the DecodingResult.",
                 UserWarning,
                 stacklevel=_external_stacklevel(),
             )
@@ -730,10 +760,13 @@ class Animation:
     ) -> Path:
         """Write a video, GIF or HTML player at uniform physical-clock intervals.
 
-        Adjacent output frames advance by ``speed / fps`` seconds. A selected
-        half-open range ``[start, stop)`` changes only the output clock; scales
-        and overlay clocks remain those of the complete scene. The file appears
-        only when complete, and an existing file is replaced only with
+        Adjacent output frames advance by ``speed / fps`` seconds. A frame may
+        be up to a quarter of that later, to show a row of ``frame_times`` that
+        would otherwise fall between two frames, and a whole recording ends
+        with a frame at its last time. A selected half-open range
+        ``[start, stop)`` changes only the output clock; scales and overlay
+        clocks remain those of the complete scene. The file appears only when
+        complete, and an existing file is replaced only with
         ``overwrite=True``. Options that do not apply to the container raise
         ``TypeError``.
 
