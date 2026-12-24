@@ -24,11 +24,11 @@ here should be run again.
 - `diba_2007`: laps start and stop where the rat runs, without the waits at the
   platforms.
 - `grosmark_2016`: time off the circular track no longer widens it (Gatsby
-  08282013: 148 cm to 37 cm), and the recording says when the rat was off the
-  track.
+  08282013: 148 cm to 37 cm). The recording says when the rat was off the track,
+  and what share of the samples outside the track comes from that.
 - `shipley_2026`: the maze is placed correctly when the mouse skipped neighboring
   arms (`m4609_2022-05-23` had three arms in the wrong place and a 91 cm wide
-  track). Uneven arms give a watch-out.
+  track). Uneven arms, or a placement that does not settle, give a watch-out.
 - `igata_2021`: LFP times are right in files whose LFP stops early (they were up
   to 13.9 s late), and the missing time is reported. The reference LFP is offered
   only where the files hold one. `events["checkpoint"]` holds only arrivals in the
@@ -47,6 +47,10 @@ here should be run again.
   `grieves_2020` `951_13092018` now load without `accept_failed_checks`.
 - `Recording.recorded_span` (optional) is the span of the file's own table of
   recording epochs. The clock check uses it.
+- `Recording.track_width_left_out` (optional) is the share of tracked samples that
+  did not set a track's width because the animal was off the track. The finding on
+  samples outside the track reports it apart from the share the width leaves out by
+  construction.
 - `rec.plot_overview()` breaks the position line where tracking is missing for
   longer than `max_gap`, and draws spikes per unit below units per region.
 - Downloaded files get the permissions that your umask allows, so a lab can share
