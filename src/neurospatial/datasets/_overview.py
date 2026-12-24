@@ -318,19 +318,26 @@ def _panel_heading(rec: Recording, ax: Axes) -> None:
 
 
 def _panel_units(rec: Recording, ax: Axes) -> None:
+    """Units per region above, spikes per unit below, neither over the other."""
     if rec.n_units == 0:
         _missing(ax, "Units", "no units")
         return
+    ax.set_title("Units per region; spikes per unit")
+    ax.axis("off")
+    top = ax.inset_axes((0.0, 0.58, 1.0, 0.42))
+    bottom = ax.inset_axes((0.0, 0.0, 1.0, 0.42))
     regions = rec.units["brain_region"].fillna("unlabelled").astype(str)
     per_region = regions.value_counts().sort_index()
-    ax.bar(per_region.index, per_region.to_numpy(), width=0.5, color="0.4")
-    ax.set_xlim(-1, max(len(per_region), 2))
-    ax.set_ylabel("units")
-    ax.set_title("Units per region; spikes per unit (inset)")
-    inset = ax.inset_axes((0.55, 0.5, 0.42, 0.42))
-    inset.hist(rec.units["n_spikes"].to_numpy(), bins=20, color="tab:blue")
-    inset.set_xlabel("spikes per unit", fontsize=7)
-    inset.tick_params(labelsize=7)
+    # Numbered bars: Matplotlib places no category names on an inset's axis.
+    rows = np.arange(len(per_region))
+    top.bar(rows, per_region.to_numpy(), width=0.5, color="0.4")
+    top.set_xticks(rows, per_region.index)
+    top.set_xlim(-1, max(len(per_region), 2))
+    top.set_ylabel("units")
+    bottom.hist(rec.units["n_spikes"].to_numpy(), bins=20, color="tab:blue")
+    bottom.set_xlabel("spikes per unit")
+    bottom.locator_params(axis="x", nbins=5)  # room for six-digit counts
+    bottom.set_ylabel("units")
 
 
 #: Brain regions whose units are sorted by place-field peak on a 1-D track.

@@ -78,8 +78,8 @@ def test_heading_only_recording_marks_missing_panels(heading_recording):
     heading = _titled(fig, "Head direction")
     assert not any("not in this dataset" in t for t in _texts(heading))
     assert heading.patches  # the polar bars
-    units = _titled(fig, "Units per region")
-    assert [p.get_height() for p in units.patches][:1] == [heading_recording.n_units]
+    counts, _per_unit = _titled(fig, "Units per region").child_axes
+    assert _bar_heights(counts).tolist() == [heading_recording.n_units]
 
 
 def test_square_recording_without_headings_says_so(square_recording):
@@ -588,11 +588,38 @@ def test_all_nan_headings_are_missing(square_recording):
 
 def test_unit_bars_count_the_regions(two_region_recording):
     ax = _titled(two_region_recording.plot_overview(), "Units per region")
-    labels = [t.get_text() for t in ax.get_xticklabels()]
+    counts, per_unit = ax.child_axes
+    labels = [t.get_text() for t in counts.get_xticklabels()]
     assert labels == ["CA1", "DG"]
-    np.testing.assert_array_equal(_bar_heights(ax), [4, 2])
-    (inset,) = ax.child_axes
-    assert _bar_heights(inset).sum() == two_region_recording.n_units
+    np.testing.assert_array_equal(_bar_heights(counts), [4, 2])
+    assert _bar_heights(per_unit).sum() == two_region_recording.n_units
+
+
+@pytest.mark.parametrize("n_second", [1, 2, 3, 4, 5])
+def test_nothing_covers_a_region_bar(two_region_recording, n_second):
+    """Each region's whole bar shows, whatever share of the units it holds."""
+    regions = ["CA1"] * (6 - n_second) + ["DG"] * n_second
+    rec = dataclasses.replace(
+        two_region_recording,
+        units=two_region_recording.units.assign(brain_region=regions),
+    )
+    fig = rec.plot_overview()
+    fig.canvas.draw()
+    panel = _titled(fig, "Units per region")
+    axes = [panel, *panel.child_axes]
+    bars = [
+        (ax, patch)
+        for ax in axes
+        for patch in ax.patches
+        if patch.get_width() == 0.5  # a region's bar, not the histogram's
+    ]
+    assert sorted(bar.get_height() for _, bar in bars) == sorted(
+        [6 - n_second, n_second]
+    )
+    for ax, bar in bars:
+        for other in axes:
+            if other is not ax and (other is not panel or other.axison):
+                assert not other.get_window_extent().overlaps(bar.get_window_extent())
 
 
 def test_time_panel_skips_leading_nan_positions(square_recording):

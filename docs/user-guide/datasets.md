@@ -188,7 +188,7 @@ environment with the path (on a 1-D track, a histogram of the samples along
 it; in 3-D, a top view, as is occupancy, summed over z), occupancy (never-visited bins drawn as missing), the
 speed histogram up to the 99.9th percentile with `params["min_speed"]` marked
 (the panel counts the faster samples and gives the fastest), head direction beside
-heading minus direction of travel, units per brain region, and the first 60 s
+heading minus direction of travel, units per brain region above spikes per unit, and the first 60 s
 of position (its line broken where tracking is missing for longer than
 `params["max_gap"]`, 1 s by default) beside the spike raster, from the later of the first tracked
 sample and the first spike, so a session whose neural recording starts after
