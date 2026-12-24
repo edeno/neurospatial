@@ -128,6 +128,7 @@ def run_track_editor(
     from napari.components import ViewerModel
     from napari.utils.action_manager import action_manager
     from napari.utils.shortcuts import default_shortcuts
+    from qtpy.QtCore import Qt
     from qtpy.QtWidgets import QApplication, QMainWindow, QMessageBox
 
     from neurospatial.annotation import _session, track_graph
@@ -142,6 +143,8 @@ def run_track_editor(
     class Window:
         def __init__(self) -> None:
             self._qt_window = QMainWindow()
+            # Like napari's own window.
+            self._qt_window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
         def add_dock_widget(self, widget: Any, **_: Any) -> None:
             self._qt_window.setCentralWidget(widget)

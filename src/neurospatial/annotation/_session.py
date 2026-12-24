@@ -66,6 +66,7 @@ def run_annotation_session(
         QEvent,
         QEventLoop,
         QObject,
+        Qt,
         QTimer,
     )
 
@@ -76,7 +77,9 @@ def run_annotation_session(
     loop = QEventLoop()
     # napari's own close handler runs after the guard below and can still cancel
     # the close, for example from its confirm-close dialog. Only an accepted
-    # close deletes the window, so its deletion is what ends the session.
+    # close deletes the window, so its deletion is what ends the session. napari
+    # sets this attribute itself; without it, this would wait for ever.
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     window_deleted = [False]
 
     def on_window_deleted(*_args: object) -> None:
@@ -132,6 +135,9 @@ def run_annotation_session(
             with suppress(RuntimeError):
                 viewer.close()
         else:
+            # Interrupted, for example by Ctrl+C. Qt may delete the window only as
+            # Python exits, when the loop is gone, and an error there aborts.
+            window.destroyed.disconnect(on_window_deleted)
             window.removeEventFilter(guard)
             viewer.close()
     if discarded:

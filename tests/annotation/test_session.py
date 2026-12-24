@@ -305,3 +305,51 @@ def test_view_is_fitted_once_the_window_has_its_final_size(
     )
     assert _annotate(viewer, lambda: "result") == "result"
     assert before_close == [True]
+
+
+def test_a_window_that_does_not_delete_itself_still_ends_the_session(
+    call, when_running
+):
+    from types import SimpleNamespace
+
+    from qtpy.QtWidgets import QMainWindow
+
+    window = QMainWindow()
+    viewer = SimpleNamespace(
+        window=SimpleNamespace(_qt_window=window),
+        reset_view=lambda: None,
+        close=lambda: window.close(),
+    )
+    window.show()
+    when_running(window.close)
+    assert call(lambda: _annotate(viewer, lambda: "result")) == "result"
+
+
+def test_deleting_the_window_after_an_interrupt_does_not_use_the_session_loop(
+    viewer, monkeypatch
+):
+    """After Ctrl+C, Qt may delete the window only as Python exits.
+
+    The loop is gone by then, and an error in a Qt slot aborts Python.
+    """
+    import napari
+    from qtpy import QtCore
+    from qtpy.QtWidgets import QApplication
+
+    used, deleted = [], []
+
+    class Loop(QtCore.QEventLoop):
+        def quit(self):
+            used.append(True)
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(QtCore, "QEventLoop", Loop)
+    monkeypatch.setattr(napari, "run", interrupted)
+    viewer.window._qt_window.destroyed.connect(lambda: deleted.append(True))
+    with pytest.raises(KeyboardInterrupt):
+        _annotate(viewer, lambda: "result")
+    QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete.value)
+    assert deleted
+    assert not used
