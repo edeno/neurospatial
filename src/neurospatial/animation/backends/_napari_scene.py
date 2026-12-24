@@ -210,6 +210,10 @@ class _ScientificPanels:
         return cast("np.ndarray", np.asarray(self.canvas.buffer_rgba())[..., :3].copy())  # type: ignore[no-untyped-call, unused-ignore]
 
 
+#: Every scene, to find the ones that share a viewer.
+_SCENES: weakref.WeakSet[NapariScene] = weakref.WeakSet()
+
+
 class NapariScene:
     """One persistent native viewer and absolute recording-time controls.
 
@@ -271,7 +275,12 @@ class NapariScene:
                 show=options.get("show", True),
             )
         # Before any layer, so the first view already has y pointing up.
-        self._previous_orientation = orient_to_environment(self.viewer)
+        before = orient_to_environment(self.viewer)
+        others = self._sharing_viewer()
+        self._previous_orientation: Any = (
+            others[0]._previous_orientation if others else before
+        )
+        _SCENES.add(self)
         self._layers: list[Any] = []
         self._updates: list[_LayerUpdate] = []
         # Each (owner, signal name, slot) as connected. A profiler such as
@@ -394,6 +403,14 @@ class NapariScene:
     @property
     def time(self) -> float:
         return self._time
+
+    def _sharing_viewer(self) -> list[NapariScene]:
+        """The other open scenes in this scene's viewer."""
+        return [
+            scene
+            for scene in _SCENES
+            if scene is not self and scene.viewer is self.viewer and not scene._closed
+        ]
 
     def _add_close_callback(self, callback: Callable[[], None]) -> None:
         self._close_notification.add(callback)
@@ -1173,7 +1190,7 @@ class NapariScene:
             if widget is not None:
                 yield partial(widget.setParent, None)
                 yield widget.deleteLater
-        if not self._owns_viewer:
+        if not self._owns_viewer and not self._sharing_viewer():
             # The caller's own layers go back to the view they had.
             yield partial(set_orientation, self.viewer, self._previous_orientation)
         yield self._helper.clear_cache

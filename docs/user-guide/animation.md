@@ -441,8 +441,8 @@ playback and waits for pending frame reads before releasing owned readers.
 Use `with Animation(...) as scene:` to give these resources a shared lifetime.
 Closing one view leaves the scene available for another view or export. A
 caller-supplied napari viewer keeps its unrelated layers and controls. It draws
-them with y pointing up while the scene is open, and closing the scene restores
-the direction they had.
+them with y pointing up while a scene is open in it, and closing the last one
+restores the direction they had.
 Closing a native window also closes and unregisters its `AnimationView`.
 `env.animate_fields` builds a scene for each call: it closes the scene after
 writing a file, and closes it with the view it returns.

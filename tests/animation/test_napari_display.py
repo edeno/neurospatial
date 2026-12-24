@@ -130,6 +130,29 @@ def test_closing_restores_the_orientation_of_a_supplied_viewer(canvas_viewer):
     assert [layer.name for layer in viewer.layers] == ["Histology"]
 
 
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_two_scenes_share_a_viewer_until_the_last_one_closes(canvas_viewer, order):
+    env = box_environment((40.0, 60.0))
+    viewer = canvas_viewer()
+    before = scene_camera(viewer).orientation
+    with (
+        Animation(env, np.ones((3, env.n_bins)), frame_times=TIMES) as first,
+        Animation(env, np.zeros((3, env.n_bins)), frame_times=TIMES) as second,
+    ):
+        handles = [NapariScene(scene, viewer=viewer) for scene in (first, second)]
+        upward = scene_camera(viewer).orientation
+        assert upward != before
+        handles[order[0]].close()
+        assert scene_camera(viewer).orientation == upward
+        handles[order[1]].close()
+        assert scene_camera(viewer).orientation == before
+        # A later scene starts over.
+        handle = NapariScene(first, viewer=viewer)
+        assert scene_camera(viewer).orientation == upward
+        handle.close()
+        assert scene_camera(viewer).orientation == before
+
+
 @pytest.mark.parametrize("sizes", [(40.0, 60.0), (40.0, 60.0, 30.0)])
 def test_captured_frame_shows_a_high_y_position_near_its_top(sizes):
     env = box_environment(sizes)

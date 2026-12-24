@@ -102,7 +102,8 @@ points right and, in 3-D, z points toward the viewer at the default angles
 (right-handed axes). Only the camera changes: layer data and affines stay in
 environment coordinates, so the cursor position napari reports is an
 environment `(y, x)`. A viewer passed as `viewer=` shows its other layers in the
-same orientation until the scene closes, which restores the one it had. The
+same orientation while any scene is open in it; closing the last one, in
+whatever order they close, restores the orientation from before the first. The
 annotation editor is a separate viewer in video pixels and keeps rows running
 down.
 
