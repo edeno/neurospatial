@@ -1142,10 +1142,15 @@ def test_save_and_history_shortcuts_reach_the_session(session_factory, tmp_path)
 
     path = tmp_path / "draft.annotation.npz"
     session, viewer, shapes, controls = session_factory(project_path=path)
+    # Qt runs neither command when napari's File menu also has the save key.
+    save_key = QKeySequence(QKeySequence.StandardKey.Save)
+    menu = viewer.window.file_menu
+    assert save_key not in [action.shortcut() for action in menu.actions()]
     window = viewer.window._qt_window
     window.show()
     window.activateWindow()
-    assert QTest.qWaitForWindowActive(window)
+    if not QTest.qWaitForWindowActive(window):
+        pytest.skip("this display cannot activate a window, which shortcuts need")
     canvas = viewer.window._qt_viewer.canvas.native
 
     def press(standard_key):
@@ -1162,8 +1167,5 @@ def test_save_and_history_shortcuts_reach_the_session(session_factory, tmp_path)
     assert len(shapes.data) == 1
 
     # The save key goes back to napari's menu for later viewers.
-    save_key = QKeySequence(QKeySequence.StandardKey.Save)
-    menu = viewer.window.file_menu
-    assert save_key not in [action.shortcut() for action in menu.actions()]
     session.dispose()
     assert save_key in [action.shortcut() for action in menu.actions()]
