@@ -591,7 +591,7 @@ def test_native_async_reads_keep_qt_responsive_and_capture_discards_pending(
         assert handle.time == 0.6
 
         # Native worker errors become inspectable and never escape Qt slots.
-        def fail(time):
+        def fail(time, event_window):
             msg = "decoder read failed"
             raise OSError(msg)
 
