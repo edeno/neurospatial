@@ -99,9 +99,12 @@ here should be run again.
 - The napari view draws y pointing up, so left turns look like left turns and 3-D
   environments are no longer mirrored. It needs napari 0.6.2 or newer.
 - In napari, trails, skeletons, headings, object vectors and region outlines keep
-  the requested width in screen pixels in every unit and zoom, bin-center markers
-  match the bin spacing, and missing bins in 2-D fields are light gray, or clear
-  over a video.
+  the requested width in screen pixels in every unit and zoom, also beside layers in
+  other units, and bin-center markers match the bin spacing.
+- In napari, missing bins in 2-D fields are light gray, or clear over a video, and
+  missing bins in 3-D fields no longer hide the bins behind them.
+- Several scenes can share one napari viewer. Its orientation is restored when the
+  last one closes.
 
 ### Annotation: drawings are kept and exported as drawn
 
